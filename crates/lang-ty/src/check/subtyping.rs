@@ -7,6 +7,7 @@ use lang_source::{
 };
 use lang_syntax::syntax::{Mode, StmtKind};
 
+use crate::display::mismatch_types;
 use crate::{Adt, AdtKind, Callable, GenericValue, Member, MemberMode, Ty, env::Phase};
 
 use super::{Checker, Env};
@@ -1505,12 +1506,11 @@ impl Checker<'_> {
         }
         let actual = self.normalize(actual);
         let expected = self.normalize(expected);
+        let (expected_text, actual_text) = mismatch_types(self.hir, &expected, &actual);
         if let (Ty::Callable(actual_call), Ty::Callable(expected_call)) = (&actual, &expected) {
             let mut diag = self.diagnose_callable_mismatch(env, span, actual_call, expected_call);
             diag = diag.with_note(format!(
-                "expected `{}`\n   found `{}`",
-                expected.display(self.hir),
-                actual.display(self.hir)
+                "expected `{expected_text}`\n   found `{actual_text}`"
             ));
             self.diagnostics.push(diag);
             return false;
@@ -1521,9 +1521,7 @@ impl Checker<'_> {
         ) {
             let mut diag = self.diagnose_callable_mismatch(env, span, &actual_call, &expected_call);
             diag = diag.with_note(format!(
-                "expected `{}`\n   found `{}`",
-                expected.display(self.hir),
-                actual.display(self.hir)
+                "expected `{expected_text}`\n   found `{actual_text}`"
             ));
             self.diagnostics.push(diag);
             return false;
@@ -1531,11 +1529,7 @@ impl Checker<'_> {
         self.error(
             Code::E0301,
             span,
-            format!(
-                "expected {}, found {}",
-                expected.display(self.hir),
-                actual.display(self.hir)
-            ),
+            format!("expected {expected_text}, found {actual_text}"),
         );
         false
     }
@@ -1771,14 +1765,13 @@ impl Checker<'_> {
             let is_writable_mode = matches!(am, Mode::Mut | Mode::Shared)
                 || (am == Mode::Via && !matches!(bm, Mode::Plain | Mode::Ref));
             if !self.fits_nested(env, &b.ty, &a.ty) {
+                let (passed, required) = mismatch_types(self.hir, &b.ty, &a.ty);
                 return Diagnostic::error(
                     Code::E0534,
                     span,
                     format!(
-                        "callable parameter {} type mismatch: target passes {}, but callable requires {}",
+                        "callable parameter {} type mismatch: target passes {passed}, but callable requires {required}",
                         idx + 1,
-                        b.ty.display(self.hir),
-                        a.ty.display(self.hir),
                     ),
                 );
             }
@@ -1801,13 +1794,13 @@ impl Checker<'_> {
             }
         }
         if !self.fits_nested(env, &actual.result, &expected.result) {
+            let (expected_result, actual_result) =
+                mismatch_types(self.hir, &expected.result, &actual.result);
             return Diagnostic::error(
                 Code::E0534,
                 span,
                 format!(
-                    "callable return type mismatch: expected {}, found {}",
-                    expected.result.display(self.hir),
-                    actual.result.display(self.hir),
+                    "callable return type mismatch: expected {expected_result}, found {actual_result}"
                 ),
             );
         }

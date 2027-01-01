@@ -5,6 +5,45 @@ use lang_test::{Stage, Unit, VirtualPackage};
 use super::run_aot;
 
 #[test]
+fn mismatched_types_only_qualify_ambiguous_names() {
+    let mut package = VirtualPackage::new(Unit::Lib);
+    for path in ["pkg/http.ril", "pkg/net.ril"] {
+        package.insert(
+            path.into(),
+            b"pub type sum Error { Failed }\npub sub Wire { pub type nom Error(int) }\n".to_vec(),
+        );
+    }
+    package.insert(
+        package.entry.clone(),
+        br#"
+use pkg/http
+use pkg/net
+
+fn direct(value: Net::Error) -> Http::Error { value }
+fn nested(value: !<int, Net::Error>) -> !<int, Http::Error> { value }
+fn deep(value: Net::Wire::Error) -> Http::Wire::Error { value }
+fn ordinary(value: str) -> int { value }
+"#
+        .to_vec(),
+    );
+    let diagnostics = Driver.check(&package, Stage::Type).result.diagnostics;
+    for message in [
+        "expected Http::Error, found Net::Error",
+        "expected !<int, Http::Error>, found !<int, Net::Error>",
+        "expected Http::Wire::Error, found Net::Wire::Error",
+        "expected int, found str",
+    ] {
+        assert!(
+            diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.code == Some(Code::E0301)
+                    && diagnostic.message == message),
+            "missing {message}: {diagnostics:?}"
+        );
+    }
+}
+
+#[test]
 fn wave_c_soundness_static_checks_narrowing_patterns_and_nominals() -> Result<(), String> {
     let source = r#"
 use std/test::assert

@@ -1,6 +1,9 @@
-use std::fmt;
+use std::{
+    collections::{HashMap, HashSet},
+    fmt,
+};
 
-use lang_hir::Program;
+use lang_hir::{DefinitionId, Program};
 use lang_syntax::syntax::Mode;
 
 use crate::{
@@ -14,12 +17,75 @@ pub struct Display<'a> {
     pub(crate) qualified: bool,
 }
 
+/// Only qualify colliding declarations. The ordinary display and the fully
+/// qualified names used by interfaces remain independent of diagnostics.
+pub(crate) fn mismatch_types(hir: &Program, expected: &Ty, actual: &Ty) -> (String, String) {
+    let mut groups = HashMap::<&str, HashSet<DefinitionId>>::new();
+    for ty in [expected, actual] {
+        crate::subst::visit_ty(ty, &mut |part| {
+            if let Ty::Adt(adt) = part {
+                let name = &hir.definition(adt.definition).name.value;
+                groups.entry(name).or_default().insert(adt.definition);
+            }
+            true
+        });
+    }
+    let mut names = HashMap::new();
+    for definitions in groups.values().filter(|definitions| definitions.len() > 1) {
+        let paths: Vec<_> = definitions
+            .iter()
+            .map(|&id| (id, hir.diagnostic_type_path(id)))
+            .collect();
+        for (id, path) in &paths {
+            let distinct = (0..path.len())
+                .rev()
+                .filter_map(|start| path.get(start..))
+                .find(|suffix| {
+                    paths
+                        .iter()
+                        .all(|(other, candidate)| other == id || !candidate.ends_with(suffix))
+                });
+            let name = if let Some(suffix) = distinct {
+                suffix.join("::")
+            } else {
+                // Local declarations in distinct functions can share a module path.
+                let span = hir.definition(*id).name.span;
+                let file = hir.file(span.file);
+                let mut name = hir.export_name(*id);
+                if let Some(location) = file.source().location(span.start) {
+                    name.push_str(&format!(" at {}:{}", location.line, location.column));
+                }
+                name
+            };
+            names.insert(*id, name);
+        }
+    }
+    let render = |ty: &Ty| {
+        fmt::from_fn(|formatter| ty.display(hir).format_with_names(formatter, Some(&names)))
+            .to_string()
+    };
+    (render(expected), render(actual))
+}
+
 impl fmt::Display for Display<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let show = |t| Display {
-            ty: t,
-            hir: self.hir,
-            qualified: self.qualified,
+        self.format_with_names(f, None)
+    }
+}
+
+impl Display<'_> {
+    fn format_with_names(
+        &self,
+        f: &mut fmt::Formatter<'_>,
+        names: Option<&HashMap<DefinitionId, String>>,
+    ) -> fmt::Result {
+        let show = |ty| {
+            let nested = Display {
+                ty,
+                hir: self.hir,
+                qualified: self.qualified,
+            };
+            fmt::from_fn(move |formatter| nested.format_with_names(formatter, names))
         };
         match self.ty {
             Ty::Unit => f.write_str("()"),
@@ -55,7 +121,9 @@ impl fmt::Display for Display<'_> {
                 if let Some((ok, err)) = self.ty.as_result(self.hir) {
                     return write!(f, "!<{}, {}>", show(ok), show(err));
                 }
-                if self.qualified {
+                if let Some(name) = names.and_then(|map| map.get(&adt.definition)) {
+                    f.write_str(name)?;
+                } else if self.qualified {
                     f.write_str(&self.hir.export_name(adt.definition))?;
                 } else {
                     f.write_str(&self.hir.definition(adt.definition).name.value)?;

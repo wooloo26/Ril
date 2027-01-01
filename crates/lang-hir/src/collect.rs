@@ -302,6 +302,31 @@ pub(crate) fn module_name(name: &Name) -> Result<Name, Diagnostic> {
 }
 
 impl Program {
+    /// Declaration path for disambiguating equal type names in diagnostics.
+    /// Keep the module stem even when package lookup folds a root file into its mount.
+    pub fn diagnostic_type_path(&self, id: DefinitionId) -> Vec<String> {
+        let definition = self.definition(id);
+        let mut parts = vec![definition.name.value.clone()];
+        let mut scope = definition.scope;
+        while let Some(parent) = self.scope(scope).parent {
+            if let Some(&owner) = self.namespace_owner.get(&scope) {
+                parts.push(self.definition(owner).name.value.clone());
+            }
+            scope = parent;
+        }
+        let span = definition.name.span;
+        if let Some(file) = self.files.get(&span.file.0)
+            && let Some(stem) = module_stem(&file.path)
+        {
+            for component in file.path.with_file_name(stem).iter().rev() {
+                let name = Name::new(component.to_string_lossy().into_owned(), span);
+                parts.push(module_name(&name).unwrap_or(name).value);
+            }
+        }
+        parts.reverse();
+        parts
+    }
+
     /// A file's public type is selected by its own stem, before package folding
     /// or import aliasing. Inline namespaces require their own explicit binding.
     pub fn file_module_type(&self, module: ScopeId) -> Option<DefinitionId> {
