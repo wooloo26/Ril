@@ -1,0 +1,60 @@
+-- @suite bit_updates
+-- @default_stage access
+
+-- @case stable_index_and_failed_operand_preserve_the_previous_value run-pass backend=both
+use std/test::assert
+
+mut fn index(mut trace: []int) -> 0..2 {
+    Array::push(mut trace, 1)
+    1
+}
+
+mut fn operand(mut trace: []int, fail: bool) -> ?int {
+    Array::push(mut trace, 2)
+    if fail { None } else { Some(3) }
+}
+
+mut fn update(mut values: [2]int, mut trace: []int, fail: bool) -> ?() {
+    let slot = index(mut trace)
+    let previous = values[slot]
+    values[slot] = macro(bits { integer xor {previous} {^operand(mut trace, fail)} })
+    Some(())
+}
+
+fn main() -> () {
+    let mut trace: []int = []
+    let mut values: [2]int = [7, 11]
+    assert(update(mut values, mut trace, true) == None)
+    assert(trace == [1, 2] && values == [7, 11])
+    assert(update(mut values, mut trace, false) == Some(()))
+    assert(trace == [1, 2, 1, 2] && values == [7, 8])
+    let mut mapping: [str: int] = ["flag": 25]
+    if in("flag", mapping) {
+        mapping["flag"] = macro(bits { integer and {mapping["flag"]} 15 })
+        mapping["flag"] = macro(bits { integer or {mapping["flag"]} 2 })
+        mapping["flag"] = macro(bits { integer shift_left {mapping["flag"]} 3 })
+        mapping["flag"] = macro(bits { integer shift_right {mapping["flag"]} 2 })
+        assert(mapping["flag"] == 22)
+    } else {
+        panic("missing key")
+    }
+}
+
+-- @case update_requires_a_present_key compile-fail E0362
+mut fn change(mut values: [str: int], key: str) -> () {
+    values[key] = macro(bits { integer and {values[key]} 255 })
+}
+
+-- @case bit_update_obeys_writable_paths compile-fail E0501
+fn change(value: int) -> () {
+    value = macro(bits { integer or {value} 1 })
+}
+
+-- @case path_update_yields_unit run-pass backend=both
+use std/test::assert
+type Frame = .{ var flags: U8 }
+fn main() -> () {
+    let mut frame = Frame.{ var flags: 3 }
+    let result: () = frame.flags = macro(bits { xor {frame.flags} 15 })
+    assert(frame.flags == 12 && result == ())
+}
