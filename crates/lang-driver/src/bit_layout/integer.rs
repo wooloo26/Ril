@@ -1,0 +1,212 @@
+//! Unbounded integer expressions. The host proves the shift domain and performs
+//! arithmetic shifts. No fixed-width masks or zero-extension are inserted.
+
+use std::collections::HashMap;
+
+use lang_source::{
+    diag::{Code, Diagnostic},
+    span::{SourceFile, Span},
+};
+use lang_syntax::{lexer::Kind, macro_syntax::TokenTree};
+use lang_ty::tir::TirBinaryOp;
+
+use super::{Expression, Input, number, strict_input};
+
+/// Parse the explicit `integer` prefix and its expression. Slot widths do not
+/// affect this mode. Width zero marks an input requiring an ordinary Ril int.
+pub fn integer_plan(
+    source: &SourceFile,
+    span: Span,
+    inputs: &[Input],
+    nodes: &[TokenTree],
+) -> Result<Expression, Diagnostic> {
+    let mut names = HashMap::new();
+    for (index, input) in inputs.iter().enumerate() {
+        if let Some(name) = input.name.as_deref() {
+            if index != names.len() {
+                return Err(Diagnostic::error(
+                    Code::E0120,
+                    span,
+                    "expected named inputs before brace inputs",
+                ));
+            }
+            if names.insert(name, index).is_some() {
+                return Err(Diagnostic::error(
+                    Code::E0832,
+                    span,
+                    format!("duplicate bit input {name}"),
+                ));
+            }
+        }
+    }
+    let mut parser = Parser {
+        source,
+        inputs,
+        next: names.len(),
+        names,
+    };
+    let Some((first, rest)) = skip_lines(nodes).split_first() else {
+        return Err(Diagnostic::error(
+            Code::E0120,
+            span,
+            "expected integer mode",
+        ));
+    };
+    if !matches!(first, TokenTree::Token(token) if token.span.file == source.id()
+        && token.kind.word().is_some() && token.text(source) == "integer")
+    {
+        return Err(Diagnostic::error(
+            Code::E0120,
+            first.span(),
+            "expected integer mode",
+        ));
+    }
+    let result = parser.expression(rest, first.span())?;
+    if parser.next != inputs.len() {
+        return Err(Diagnostic::error(
+            Code::E0314,
+            span,
+            "brace input count differs from its bindings",
+        ));
+    }
+    Ok(result)
+}
+
+fn skip_lines(mut nodes: &[TokenTree]) -> &[TokenTree] {
+    while let [TokenTree::Token(token), rest @ ..] = nodes
+        && token.kind == Kind::Newline
+    {
+        nodes = rest;
+    }
+    nodes
+}
+
+struct Parser<'a> {
+    source: &'a SourceFile,
+    inputs: &'a [Input],
+    names: HashMap<&'a str, usize>,
+    next: usize,
+}
+
+impl Parser<'_> {
+    fn expression(&mut self, nodes: &[TokenTree], origin: Span) -> Result<Expression, Diagnostic> {
+        let terms: Vec<_> = nodes
+            .iter()
+            .filter(|tree| !matches!(tree, TokenTree::Token(token) if token.kind == Kind::Newline))
+            .collect();
+        let Some((first, rest)) = terms.split_first() else {
+            return Err(Diagnostic::error(
+                Code::E0120,
+                origin,
+                "expected an integer expression",
+            ));
+        };
+        let head = match first {
+            TokenTree::Token(token)
+                if token.span.file == self.source.id() && token.kind.word().is_some() =>
+            {
+                token.text(self.source)
+            }
+            _ => "",
+        };
+        match (head, rest) {
+            ("not", [value]) => Ok(Expression::BitNot(Box::new(self.operand(value)?))),
+            ("shift_left" | "shift_right", [value, count]) => {
+                let operator = if head == "shift_left" {
+                    TirBinaryOp::Shl
+                } else {
+                    TirBinaryOp::Shr
+                };
+                Ok(Expression::Binary(
+                    operator,
+                    Box::new(self.operand(value)?),
+                    Box::new(self.operand(count)?),
+                ))
+            }
+            ("and" | "or" | "xor", [_, _, ..]) => {
+                let operator = match head {
+                    "and" => TirBinaryOp::BitAnd,
+                    "or" => TirBinaryOp::BitOr,
+                    _ => TirBinaryOp::BitXor,
+                };
+                self.combine(operator, rest, first.span())
+            }
+            ("not" | "and" | "or" | "xor" | "shift_left" | "shift_right", _) => {
+                Err(Diagnostic::error(
+                    Code::E0314,
+                    first.span(),
+                    format!("wrong operand count for {head}"),
+                ))
+            }
+            (_, []) => self.operand(first),
+            (_, [extra, ..]) => Err(Diagnostic::error(
+                Code::E0120,
+                extra.span(),
+                "unexpected token in integer expression",
+            )),
+        }
+    }
+
+    // The variadic operations are associative. Keep the input order while
+    // bounding the depth of subsequent recursive lowering passes.
+    fn combine(
+        &mut self,
+        operator: TirBinaryOp,
+        terms: &[&TokenTree],
+        origin: Span,
+    ) -> Result<Expression, Diagnostic> {
+        match terms {
+            [] => Err(Diagnostic::error(
+                Code::E0314,
+                origin,
+                "missing integer operand",
+            )),
+            [single] => self.operand(single),
+            _ => {
+                let (first, second) = terms.split_at(terms.len().div_ceil(2));
+                let left = self.combine(operator, first, origin)?;
+                let right = self.combine(operator, second, origin)?;
+                Ok(Expression::Binary(
+                    operator,
+                    Box::new(left),
+                    Box::new(right),
+                ))
+            }
+        }
+    }
+
+    fn operand(&mut self, node: &TokenTree) -> Result<Expression, Diagnostic> {
+        let span = node.span();
+        let invalid = || {
+            Diagnostic::error(
+                Code::E0120,
+                span,
+                "expected an integer, input or grouped operation",
+            )
+        };
+        if span.file != self.source.id() || self.source.text().get(span.start..span.end).is_none() {
+            return Err(invalid());
+        }
+        match node {
+            TokenTree::Token(token) => match token.kind {
+                Kind::Int => Ok(Expression::Constant(number(self.source, *token)?)),
+                Kind::Ident(_) => {
+                    let name = token.text(self.source);
+                    let index = self.names.get(name).ok_or_else(|| {
+                        Diagnostic::error(Code::E0832, span, format!("unknown bit input {name}"))
+                    })?;
+                    Ok(Expression::Input(*index, 0))
+                }
+                _ => Err(invalid()),
+            },
+            TokenTree::Group(group) => match group.open.kind {
+                Kind::LParen => self.expression(&group.content, span),
+                Kind::LBrace => {
+                    let (index, _) = strict_input(self.source, group, self.inputs, &mut self.next)?;
+                    Ok(Expression::Input(index, 0))
+                }
+                _ => Err(invalid()),
+            },
+        }
+    }
+}

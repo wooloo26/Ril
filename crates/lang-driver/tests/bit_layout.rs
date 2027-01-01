@@ -210,3 +210,145 @@ fn invalid_inputs_and_layouts_report_original_source_positions() -> Result<(), S
     }
     Ok(())
 }
+
+fn integer_input(name: Option<&str>) -> Input {
+    Input {
+        name: name.map(str::to_string),
+        width: None,
+        required_width: None,
+    }
+}
+
+#[test]
+fn integer_mode_retains_signed_inputs_dynamic_counts_and_unary_complement() -> Result<(), String> {
+    use lang_driver::bit_layout::integer_plan;
+
+    let (source, group) =
+        body("integer xor (not {-3}) (shift_left value {count})\n(shift_right value count)")?;
+    let inputs = [
+        byte(Some("value")),
+        integer_input(Some("count")),
+        integer_input(None),
+        integer_input(None),
+    ];
+    let result = integer_plan(&source, group.span(), &inputs, &group.content)
+        .map_err(|error| error.message)?;
+    let raw = |index| Box::new(Expression::Input(index, 0));
+    let left = Expression::Binary(TirBinaryOp::Shl, raw(0), raw(3));
+    let right = Expression::Binary(TirBinaryOp::Shr, raw(0), raw(1));
+    let complement = Expression::BitNot(raw(2));
+    let pair = Expression::Binary(TirBinaryOp::BitXor, Box::new(complement), Box::new(left));
+    assert_eq!(
+        result,
+        Expression::Binary(TirBinaryOp::BitXor, Box::new(pair), Box::new(right))
+    );
+
+    // The host must see the original shift count to prove its domain.
+    let (source, group) = body("integer shift_left (and 0x1_0000_0000_0000_0000 0b111) 65537")?;
+    let result =
+        integer_plan(&source, group.span(), &[], &group.content).map_err(|error| error.message)?;
+    let pair = Expression::Binary(
+        TirBinaryOp::BitAnd,
+        Box::new(Expression::Constant(BigInt::from(1) << 64)),
+        Box::new(Expression::Constant(7.into())),
+    );
+    assert_eq!(
+        result,
+        Expression::Binary(
+            TirBinaryOp::Shl,
+            Box::new(pair),
+            Box::new(Expression::Constant(65537.into()))
+        )
+    );
+    Ok(())
+}
+
+#[test]
+fn integer_mode_rejects_layouts_and_unbound_inputs() -> Result<(), String> {
+    use lang_driver::bit_layout::integer_plan;
+
+    for text in [
+        "integer",
+        "not 1",
+        "integer not",
+        "integer not 1 2",
+        "integer 1 | 2",
+        "integer 1 -> 1",
+        "integer 1:8",
+        "integer 1[0..1]",
+        "integer or (1 | 2) 3",
+        "integer shift_right 1",
+        "integer shift_left 1 2 3",
+        "integer xor 7",
+        "integer -3",
+        "integer 1.5",
+        "integer true",
+        "integer \"text\"",
+        "integer unknown",
+        "integer {missing}",
+        "integer macro[read()]",
+    ] {
+        let (source, group) = body(text)?;
+        let Err(error) = integer_plan(&source, group.span(), &[], &group.content) else {
+            return Err(format!("unexpectedly accepted {text}"));
+        };
+        assert_eq!(
+            error.primary.map(|position| position.file),
+            Some(source.id())
+        );
+    }
+
+    let (source, group) = body("integer or number number")?;
+    let input = integer_input(Some("number"));
+    let result = integer_plan(
+        &source,
+        group.span(),
+        std::slice::from_ref(&input),
+        &group.content,
+    )
+    .map_err(|error| error.message)?;
+    assert_eq!(
+        result,
+        Expression::Binary(
+            TirBinaryOp::BitOr,
+            Box::new(Expression::Input(0, 0)),
+            Box::new(Expression::Input(0, 0))
+        )
+    );
+    for inputs in [
+        vec![input.clone(), input.clone()],
+        vec![input.clone(), integer_input(None)],
+        vec![integer_input(None), input],
+    ] {
+        assert!(integer_plan(&source, group.span(), &inputs, &group.content).is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn variadic_integer_operands_keep_source_order_in_a_balanced_tree() -> Result<(), String> {
+    fn inspect(expression: &Expression, next: &mut usize) -> Result<usize, String> {
+        match expression {
+            Expression::Input(index, 0) if index == next => {
+                *next += 1;
+                Ok(0)
+            }
+            Expression::Binary(TirBinaryOp::BitOr, left, right) => {
+                let left_depth = inspect(left, next)?;
+                let right_depth = inspect(right, next)?;
+                Ok(1 + left_depth.max(right_depth))
+            }
+            _ => Err(format!("unexpected operand at slot {next}")),
+        }
+    }
+    let count = 1024;
+    let (source, group) = body(&format!("integer or{}", " {read()}".repeat(count)))?;
+    let inputs = vec![integer_input(None); count];
+    let result =
+        lang_driver::bit_layout::integer_plan(&source, group.span(), &inputs, &group.content)
+            .map_err(|error| error.message)?;
+    let mut next = 0;
+    assert_eq!(inspect(&result, &mut next)?, 10);
+    assert_eq!(next, count);
+    Ok(())
+}

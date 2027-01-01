@@ -1,6 +1,10 @@
 //! Data boundary between the host's bound integer expressions and `std/bit_layout`.
-//! The Ril module owns the DSL grammar, width checks, and layout optimization.
+//! The Ril module owns the fixed-width grammar, width checks, and layout optimization.
 //! This module never evaluates host expressions or marks an operation as proved.
+
+mod integer;
+
+pub use integer::integer_plan;
 
 use std::{
     collections::HashSet,
@@ -15,7 +19,7 @@ use lang_source::{
 };
 use lang_syntax::{
     lexer::{self, Kind},
-    macro_syntax::TokenTree,
+    macro_syntax::{TokenGroup, TokenTree},
     parser::{self, FileKind},
     syntax::{Literal, LiteralKind, Visibility},
 };
@@ -56,8 +60,9 @@ pub struct Plan {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Expression {
     Constant(BigInt),
-    /// Index and width required of the strictly evaluated input.
+    /// Index and required unsigned width. Zero requests an unbounded integer.
     Input(usize, usize),
+    BitNot(Box<Expression>),
     Binary(TirBinaryOp, Box<Expression>, Box<Expression>),
 }
 
@@ -137,6 +142,54 @@ impl View {
     }
 }
 
+fn number(source: &SourceFile, token: lexer::Token) -> Result<BigInt, Diagnostic> {
+    let literal = Literal {
+        kind: LiteralKind::Int,
+        text: token.text(source).to_owned(),
+    };
+    match lang_ty::literal(&literal) {
+        Ok(Value::Int(value)) if value.sign() != Sign::Minus => Ok(value),
+        _ => Err(Diagnostic::error(
+            Code::E0120,
+            token.span,
+            "expected an unsigned integer literal",
+        )),
+    }
+}
+
+fn strict_input<'a>(
+    source: &SourceFile,
+    group: &TokenGroup,
+    inputs: &'a [Input],
+    next: &mut usize,
+) -> Result<(usize, &'a Input), Diagnostic> {
+    let mut contents = group
+        .content
+        .iter()
+        .filter(|item| !matches!(item, TokenTree::Token(token) if token.kind == Kind::Newline));
+    let first = contents.next().ok_or_else(|| {
+        Diagnostic::error(Code::E0120, group.span(), "expected a strict bit input")
+    })?;
+    if matches!(first, TokenTree::Token(token) if token.text(source) == "quote")
+        && contents.next().is_some_and(|node| match node {
+            TokenTree::Token(token) => !token.tight_left,
+            TokenTree::Group(group) => !group.open.tight_left,
+        })
+    {
+        return Err(Diagnostic::error(
+            Code::E0120,
+            group.span(),
+            "bit layouts require strict inputs",
+        ));
+    }
+    let index = *next;
+    let input = inputs.get(index).ok_or_else(|| {
+        Diagnostic::error(Code::E0314, group.span(), "missing strict input binding")
+    })?;
+    *next += 1;
+    Ok((index, input))
+}
+
 fn convert_tokens(
     source: &SourceFile,
     nodes: &[TokenTree],
@@ -154,16 +207,7 @@ fn convert_tokens(
         let value = match node {
             TokenTree::Token(token) => match token.kind {
                 Kind::Newline => continue,
-                Kind::Int => {
-                    let literal = Literal {
-                        kind: LiteralKind::Int,
-                        text: token.text(source).to_owned(),
-                    };
-                    let Ok(Value::Int(number)) = lang_ty::literal(&literal) else {
-                        return Err(invalid());
-                    };
-                    Token::Number(number)
-                }
+                Kind::Int => Token::Number(number(source, *token)?),
                 Kind::Ident(_) => {
                     let name = token.text(source);
                     if unproved_names.contains(name) {
@@ -196,30 +240,7 @@ fn convert_tokens(
                     next,
                 )?),
                 Kind::LBrace => {
-                    let mut contents = group.content.iter().filter(|item| {
-                        !matches!(item, TokenTree::Token(token) if token.kind == Kind::Newline)
-                    });
-                    let first = contents.next().ok_or_else(invalid)?;
-                    if matches!(first, TokenTree::Token(token) if token.text(source) == "quote")
-                        && contents.next().is_some_and(|node| match node {
-                            TokenTree::Token(token) => !token.tight_left,
-                            TokenTree::Group(group) => !group.open.tight_left,
-                        })
-                    {
-                        return Err(Diagnostic::error(
-                            Code::E0120,
-                            span,
-                            "bit layouts require strict inputs",
-                        ));
-                    }
-                    let index = *next;
-                    let Some(input) = inputs.get(index) else {
-                        return Err(Diagnostic::error(
-                            Code::E0314,
-                            span,
-                            "missing strict input binding",
-                        ));
-                    };
+                    let (index, input) = strict_input(source, group, inputs, next)?;
                     if input.required_width.is_none() {
                         return Err(Diagnostic::error(
                             Code::E0832,
@@ -227,7 +248,6 @@ fn convert_tokens(
                             "expected a bounded unsigned input",
                         ));
                     }
-                    *next += 1;
                     Token::Input(index)
                 }
                 _ => return Err(invalid()),
