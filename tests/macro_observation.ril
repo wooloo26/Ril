@@ -1,0 +1,70 @@
+-- @suite macro_observation
+-- @default_stage access
+
+-- @prelude
+use std/test::assert
+type Cell = .{ var count: int }
+mut fn update(mut cell: Cell) -> int { cell.count += 1; cell.count }
+linear type nom Ticket(int)
+fn finish(ticket: Ticket) -> int { let Ticket::(id) = ticket; id }
+macro fn ignore(quote value: int) -> int { macro { 0 } }
+macro fn skip(body: Macro::Block<int>) -> int { macro { 0 } }
+
+-- @case quoted_write_needs_authority compile-fail E0520
+fn bad(cell: Cell) -> int { macro(ignore(quote update(mut cell))) }
+
+-- @case unused_block_write_needs_authority compile-fail E0520
+fn bad(cell: Cell) -> int { macro(skip { update(mut cell) }) }
+
+-- @case quoted_consumption_after_transfer compile-fail E0549
+fn bad(ticket: Ticket) -> int {
+    let _ = finish(ticket)
+    macro(ignore(quote finish(ticket)))
+}
+
+-- @case quoted_write_without_mode_still_rejected compile-fail E0405
+fn bad(cell: Cell) -> int { macro(ignore(quote update(cell))) }
+
+-- @case nested_quote_in_binding_needs_authority compile-fail E0520
+fn bad(cell: Cell) -> int {
+    let result = macro(ignore(quote update(mut cell)))
+    result
+}
+
+-- @case unused_quote_does_not_write run-pass backend=both
+fn main() -> () {
+    let mut cell = Cell.{ var count: 1 }
+    let _ = macro(ignore(quote update(mut cell)))
+    assert(update(mut cell) == 2)
+}
+
+-- @case unused_quote_does_not_consume run-pass backend=both
+fn main() -> () {
+    let ticket = Ticket::(42)
+    let _ = macro(ignore(quote finish(ticket)))
+    assert(finish(ticket) == 42)
+}
+
+-- @case quote_can_be_read_repeatedly run-pass backend=both
+fn main() -> () {
+    let ticket = Ticket::(42)
+    let _ = macro(ignore(quote finish(ticket)))
+    let _ = macro(ignore(quote finish(ticket)))
+    assert(finish(ticket) == 42)
+}
+
+-- @case hypothetical_exit_keeps_outer_linear_obligations compile-pass
+fn f(ticket: Ticket) -> int {
+    let _ = macro(skip { return 0 })
+    finish(ticket)
+}
+
+-- @case quoted_update_and_read_only_control compile-pass
+fn f(cell: Cell) -> int { macro(ignore(quote cell.count)) }
+
+-- @case latent_effect_is_not_required_by_caller compile-pass
+eff Read { fn fetch() -> int }
+fn f() @no(io, ctl, panic) -> int { macro(ignore(quote Read::fetch())) }
+
+-- @case unused_consuming_expression_cannot_discharge_an_obligation compile-fail E0625
+fn f(ticket: Ticket) -> int { macro(ignore(quote finish(ticket))) }

@@ -423,6 +423,40 @@ impl Analyzer<'_> {
         );
     }
 
+    /// Check the authored expression against its caller's live authority.
+    /// Only diagnostics cross the boundary. In particular, a transfer or
+    /// an effect in the syntax cannot act on the enclosing computation.
+    pub(super) fn check_quoted_inputs(&mut self, ctx: &Context, ledger: &Ledger, id: ExprId) {
+        for input in self.program.hir.file(ctx.file).quoted_inputs(id) {
+            if input.is_static {
+                continue;
+            }
+            let mut probe = Self::new(
+                self.program,
+                self.imports,
+                self.no,
+                self.tainted_defs,
+                BTreeMap::new(),
+                BTreeMap::new(),
+            );
+            probe.match_instances.clone_from(&self.match_instances);
+            probe.callback_results.clone_from(&self.callback_results);
+            let mut local = ctx.clone();
+            local.defers.clear();
+            local.return_values.clear();
+            let mut state = ledger.clone();
+            // A hypothetical return here is not an exit for the caller.
+            // Keep its revocations, holds and reserved inputs visible.
+            state.clear_result_obligations();
+            state.linear_obligations.clear();
+            state.linear_mixed_disarm.clear();
+            probe.expr(&mut local, &mut state, input.expression);
+            for diagnostic in probe.diagnostics {
+                self.error_diag(diagnostic);
+            }
+        }
+    }
+
     pub(super) fn expr(&mut self, ctx: &mut Context, ledger: &mut Ledger, id: ExprId) -> Datum {
         self.expr_with_truth(ctx, ledger, id, None)
     }
@@ -679,7 +713,10 @@ impl Analyzer<'_> {
             Expr::Block {
                 statements,
                 helpers,
-            } => self.check_block_expr(ctx, ledger, statements, helpers, span),
+            } => {
+                self.check_quoted_inputs(ctx, ledger, id);
+                self.check_block_expr(ctx, ledger, statements, helpers, span)
+            }
             Expr::Derive {
                 base, draft, body, ..
             } => self.check_derive_expr(ctx, ledger, *base, draft, *body, span),

@@ -804,6 +804,7 @@ impl Analyzer<'_> {
                 statements,
                 helpers,
             } => {
+                self.check_quoted_inputs(ctx, ledger, id);
                 let mut local_ctx = ctx.clone();
                 local_ctx.scope = span;
                 for &helper in helpers {
