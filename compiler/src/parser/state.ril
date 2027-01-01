@@ -466,7 +466,7 @@ fn static_kind_for(want: str) @no(gc) -> ?Kind {
         "_" -> Some(Kind::Ident(IdentKind::Wildcard))
         _ -> match Token::kw_parse(want) {
             Some(kw) -> Some(Kind::Keyword(kw))
-            None -> Option::map(Token::prim_parse(want), \pr -> Kind::Primitive(pr))
+            None -> Option::map(Token::prim_parse(want), Kind::Primitive)
         }
     }
 }

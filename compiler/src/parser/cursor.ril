@@ -11,8 +11,7 @@ pub type sum FileKind {
     Snippet
 }
 
-pub type(sub) nom TokenCursor(.{ tokens: []Token, var pos: int = 0 })
-    |> 0 <= pos && pos <= Len<tokens>
+pub type(sub) nom TokenCursor(.{ tokens: []Token, var pos: int = 0 }) |> in(pos, 0..=Len<tokens>)
 
 pub fn make_cursor(tokens: []Token) -> new TokenCursor {
     TokenCursor::(.{ tokens })

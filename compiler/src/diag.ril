@@ -1,5 +1,6 @@
 -- Diagnostic codes and syntax diagnostics for the self-hosted compiler frontend.
 
+use std/template
 use pkg/spans::(Span)
 
 pub type sum Code {
@@ -57,10 +58,14 @@ pub fn error(code: Code, span: Span, message: str) -> Diagnostic {
     Diagnostic::(.{ code, span, message })
 }
 
+macro fn diagnostic_names() -> Macro::Arms<Code, str> {
+    Meta::sum_tags(<Code>) |> Template::each(\tag -> macro {
+        Code::[tag] -> tag
+    })
+}
+
 pub fn code_str(code: Code) @no(gc) -> str {
     match code {
-        meta per Meta::sum_tags(<Code>) as tag {
-            Code::[tag] -> tag
-        }
+        macro(diagnostic_names())
     }
 }

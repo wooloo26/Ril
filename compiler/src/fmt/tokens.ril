@@ -126,7 +126,7 @@ pub fn paren_depth(ti: TokenIndex, sp: Span, self_is_parens: bool) @no(gc) -> U6
         return 0
     }
     let depth = loop start_lo as lo, start_hi as hi, 0 as d
-    where 0 <= hi && hi <= start_hi && 0 <= d && d <= start_hi - hi {
+    where in(hi, 0..=start_hi) && in(d, 0..=start_hi - hi) {
         if lo < hi && kind(ti, lo) == Some(Kind::LeftParen) && match_close_raw(ti, lo) == hi {
             recur(lo + 1, hi - 1, d + 1)
         } else {
@@ -356,7 +356,7 @@ pub fn attr_group_start_before(ti: TokenIndex, first_attr_start: int) -> int {
     let start_scan = if idx < nt { idx } else { nt - 1 }
     var depth = 0
     loop start_scan as cur
-    where 0 <= cur && cur <= start_scan {
+    where in(cur, 0..=start_scan) {
         if cur == 0 {
             return first_attr_start
         }

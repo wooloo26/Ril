@@ -259,7 +259,7 @@ fn leading_hashes_at(data: bytes, offset: int) @no(gc) -> Nat {
         return 0
     }
     loop offset..n as i, 0 as count
-    where count >= 0 && count <= i - offset {
+    where in(count, 0..=i - offset) {
         if data[i] == '#' {
             recur(i + 1, count + 1)
         } else {

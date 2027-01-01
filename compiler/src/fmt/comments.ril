@@ -20,7 +20,7 @@ pub type nom Comment(.{
 pub type(sub) nom CommentStore(.{
     comments: []Comment,
     var cursor: int,
-}) |> 0 <= cursor && cursor <= Len<comments>
+}) |> in(cursor, 0..=Len<comments>)
 
 fn has_blank_line_before(data: bytes, start: int) @no(gc) -> bool {
     let n = len(data)

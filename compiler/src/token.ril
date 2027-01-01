@@ -1,5 +1,6 @@
 -- Lexical token kinds, keywords, primitives, trivia, and identifier classifiers.
 
+use std/template
 use pkg/spans::(SourceFile, Span)
 use pkg/spans
 
@@ -538,6 +539,19 @@ pub fn sigil_modifier_at(
     Option::map(sigil_modifier_kind_at(tokens, source, idx), \m -> (m, 2))
 }
 
+macro fn token_names() -> Macro::Arms<Kind, str> {
+    Meta::sum_cases(<Kind>) |> Template::each(\variant -> {
+        if variant.arity == 0 {
+            macro {
+                Kind::[variant.tag] ->
+                    meta(Meta::attributes(<Kind::[variant.tag]>, <DebugName>)?[0]._ ?? variant.tag)
+            }
+        } else {
+            macro {}
+        }
+    })
+}
+
 -- Debug spelling matching Rust `lang_syntax::Kind` Debug names for differential `lex` checks.
 pub fn kind_name(kind: Kind) -> str {
     match kind {
@@ -546,10 +560,6 @@ pub fn kind_name(kind: Kind) -> str {
         Kind::Ident(IdentKind::Value) -> "Ident(Value)"
         Kind::Ident(IdentKind::Pascal) -> "Ident(Pascal)"
         Kind::Ident(IdentKind::Wildcard) -> "Ident(Wildcard)"
-        meta per Meta::sum_cases(<Kind>) as c {
-            meta if c.arity == 0 {
-                Kind::[c.tag] -> meta(Meta::attributes(<Kind::[c.tag]>, <DebugName>)?[0]._ ?? c.tag)
-            }
-        }
+        macro(token_names())
     }
 }
