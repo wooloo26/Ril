@@ -18,6 +18,7 @@ use lang_source::{
 use lang_syntax::{
     doc::{extract_doc_comment, extract_module_doc},
     lexer,
+    macro_syntax::MacroDefinition,
     parser::{self, FileKind},
     syntax::{
         Ast, Import, ImportTarget, Pattern, StmtId, StmtKind, TypeDefinition, TypeKind, Variant,
@@ -27,6 +28,9 @@ use lang_syntax::{
 use serde::Serialize;
 
 use crate::{Compiler, collect_ril_files_checked};
+
+#[cfg(test)]
+mod tests;
 
 #[derive(Clone, Debug, Default)]
 pub struct DocQuery {
@@ -136,7 +140,7 @@ impl DocReport {
                 let mut reexports = 0usize;
                 for item in &module.items {
                     match item.kind {
-                        "fn" | "meta fn" | "with fn" | "op" => fns += 1,
+                        "fn" | "meta fn" | "macro fn" | "with fn" | "op" => fns += 1,
                         "type" | "type nom" | "type sum" | "type fn" => types += 1,
                         "eff" => effs += 1,
                         "reexport" => reexports += 1,
@@ -625,6 +629,7 @@ fn render_prelude_overview_block() -> Option<String> {
                 }
             }
             StmtKind::Function(fun) => direct_items.push(fun.name.value.clone()),
+            StmtKind::Macro(definition) => direct_items.push(definition.name.value.clone()),
             _ => {}
         }
     }
@@ -747,6 +752,32 @@ fn extract_file_doc(
     }
 }
 
+/// Preserve input modes and higher-order parameters without including the template.
+pub fn macro_signature(text: &str, declaration: Span, definition: &MacroDefinition) -> String {
+    slice_trimmed(text, declaration.start, definition.body.open.span.start)
+}
+
+fn macro_item(
+    text: &str,
+    declaration: Span,
+    definition: &MacroDefinition,
+    prefix: &str,
+    exposed_name: &str,
+    visibility: &'static str,
+) -> DocItem {
+    DocItem {
+        kind: "macro fn",
+        name: exposed_name.to_owned(),
+        qualified: format!("{prefix}::{exposed_name}"),
+        visibility,
+        signature: macro_signature(text, declaration, definition),
+        doc: extract_doc_comment(text, declaration.start, false),
+        gc_class: None,
+        inherited_no: Vec::new(),
+        effects: Vec::new(),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn collect_stmt_docs(
     ast: &Ast,
@@ -777,6 +808,22 @@ fn collect_stmt_docs(
         let doc = extract_doc_comment(text, node.span.start, false);
 
         match &stmt.kind {
+            StmtKind::Macro(definition) if allowed_by_no.is_none() => {
+                let item = macro_item(
+                    text,
+                    node.span,
+                    definition,
+                    prefix,
+                    &definition.name.value,
+                    vis_str,
+                );
+                // A macro and an ordinary function can share a spelling.
+                if matches_query(&item, query)
+                    && seen_qualified.insert(format!("macro {}", item.qualified))
+                {
+                    out.push(item);
+                }
+            }
             StmtKind::Function(fun) => {
                 let kind = if in_effect {
                     "op"
@@ -1054,7 +1101,7 @@ fn expand_import(
                             continue;
                         }
                         match &st.value.kind {
-                            StmtKind::Function(_) => fns += 1,
+                            StmtKind::Function(_) | StmtKind::Macro(_) => fns += 1,
                             StmtKind::Type(_) => types += 1,
                             _ => {}
                         }
@@ -1165,6 +1212,22 @@ fn expand_symbol(
     let Some((items, inherited_no)) = doc_scope(ast, text, key) else {
         return;
     };
+    if allowed_by_no.is_none() {
+        for &statement in items {
+            let node = ast.stmt(statement);
+            if node.value.visibility == Visibility::Public
+                && let StmtKind::Macro(definition) = &node.value.kind
+                && definition.name.value == target_name
+            {
+                let item = macro_item(text, node.span, definition, prefix, exposed_name, "pub");
+                if matches_query(&item, query)
+                    && seen_qualified.insert(format!("macro {}", item.qualified))
+                {
+                    out.push(item);
+                }
+            }
+        }
+    }
     for &stmt_id in items {
         let node = ast.stmt(stmt_id);
         let stmt = &node.value;

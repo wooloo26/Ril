@@ -207,6 +207,10 @@ pub(crate) fn span_to_file_range(file: &SourceFile, span: Span) -> Option<Value>
     }))
 }
 
+pub(crate) fn authored_range(file: &lang_hir::File, span: Span) -> Option<Value> {
+    span_to_file_range(file.original().source(), file.authored_span(span))
+}
+
 pub(crate) fn zero_range() -> Value {
     json!({
         "start": { "line": 0, "character": 0 },

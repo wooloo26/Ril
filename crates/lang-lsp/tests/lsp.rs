@@ -2163,6 +2163,112 @@ fn lsp_hover_on_expression_hole_renders_interactive_probe_card()
 }
 
 #[test]
+fn macro_navigation_uses_call_paths_and_respects_sub_visibility() -> Result<(), String> {
+    let uri = "file:///workspace/pkg/expand.ril";
+    let text = concat!(
+        "fn choose(value: int) -> int { value }\n",
+        "-- Outer macro documentation.\n",
+        "macro fn choose(value: int) -> int { macro { value } }\n",
+        "sub Helpers {\n",
+        "    -- Nested macro documentation.\n",
+        "    pub macro fn choose(quote value: int) -> int { macro { body_only } }\n",
+        "    macro fn child_only() -> int { macro { 1 } }\n",
+        "    fn local() -> int { macro(choose(quote 3)) }\n",
+        "    fn outer() -> int { macro(Super::choose(3)) }\n",
+        "}\n",
+        "fn demo() -> int { macro(Helpers::choose(quote 3)) }\n",
+        "macro(choose) fn domain() -> int { choose }\n",
+    );
+    let mut input =
+        frame_lsp(&json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}));
+    input.extend(frame_lsp(&json!({"jsonrpc": "2.0", "method": "textDocument/didOpen",
+        "params": {"textDocument": { "uri": uri, "languageId": "ril", "version": 1, "text": text }}})));
+    for (id, method, line, marker) in [
+        (2, "hover", 2, "cho"),
+        (3, "hover", 10, "cho"),
+        (4, "definition", 7, "cho"),
+        (5, "definition", 8, "cho"),
+        (6, "definition", 10, "cho"),
+        (7, "definition", 11, "cho"),
+        (8, "completion", 10, "Helpers::ch"),
+        (9, "documentSymbol", 10, "cho"),
+    ] {
+        let character = text
+            .lines()
+            .nth(line)
+            .and_then(|s| s.find(marker))
+            .ok_or("missing test token")?
+            + marker.len();
+        input.extend(frame_lsp(&json!({
+            "jsonrpc": "2.0", "id": id, "method": format!("textDocument/{method}"),
+            "params": {"textDocument": {"uri": uri}, "position": {"line": line, "character": character}}
+        })));
+    }
+    let incomplete = text.replace("macro(Helpers::choose(quote 3))", "macro(Helpers::ch");
+    input.extend(frame_lsp(&json!({"jsonrpc": "2.0", "method": "textDocument/didChange",
+        "params": {"textDocument": {"uri": uri, "version": 2}, "contentChanges": [{"text": incomplete}]}})));
+    input.extend(frame_lsp(&json!({
+        "jsonrpc": "2.0", "id": 10, "method": "textDocument/completion",
+        "params": {"textDocument": {"uri": uri}, "position": {"line": 10, "character": "fn demo() -> int { macro(Helpers::ch".len()}}
+    })));
+    input.extend(frame_lsp(
+        &json!({"jsonrpc": "2.0", "id": 11, "method": "shutdown", "params": null}),
+    ));
+    input.extend(frame_lsp(&json!({"jsonrpc": "2.0", "method": "exit"})));
+    let mut output = Vec::new();
+    lang_lsp::handle_session(Cursor::new(input), &mut output)?;
+    let frames = parse_lsp_frames(&output)?;
+    let result = |id: usize| {
+        frames
+            .iter()
+            .find(|frame| frame.get("id") == Some(&json!(id)))
+            .and_then(|frame| frame.get("result"))
+            .ok_or_else(|| format!("missing result {id}"))
+    };
+    for (id, expected) in [(2, "Outer"), (3, "Nested")] {
+        let hover = result(id)?
+            .pointer("/contents/value")
+            .and_then(Value::as_str)
+            .ok_or("missing hover")?;
+        assert!(
+            hover.contains("macro fn choose") && hover.contains(expected),
+            "{hover}"
+        );
+        assert!(!hover.contains("body_only"));
+    }
+    for (id, line) in [(4, 5), (5, 2), (6, 5), (7, 2)] {
+        assert_eq!(
+            result(id)?.pointer("/range/start/line"),
+            Some(&json!(line)),
+            "request {id}"
+        );
+    }
+    let items = result(8)?
+        .get("items")
+        .and_then(Value::as_array)
+        .ok_or("missing completions")?;
+    let [item] = items.as_slice() else {
+        return Err(format!("unexpected completions {items:?}"));
+    };
+    assert_eq!(item.get("label"), Some(&json!("choose")));
+    assert_eq!(
+        item.get("detail"),
+        Some(&json!("pub macro fn choose(quote value: int) -> int"))
+    );
+    let symbols = result(9)?.as_array().ok_or("missing document symbols")?;
+    assert!(
+        symbols
+            .iter()
+            .any(|symbol| symbol.get("detail") == Some(&json!("macro fn")))
+    );
+    assert_eq!(
+        result(10)?.pointer("/items/0/label"),
+        Some(&json!("choose"))
+    );
+    Ok(())
+}
+
+#[test]
 fn guarded_cleanup_hover_reports_binding_and_disarm_rule() -> Result<(), Box<dyn std::error::Error>>
 {
     let uri = "file:///cleanup_hover.ril";

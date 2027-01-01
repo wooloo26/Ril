@@ -11,7 +11,10 @@ use serde_json::{Value, json};
 use crate::{
     analysis::LspState,
     pipeline::{callable_params_for_sig_help, is_ident_byte},
-    protocol::{extract_doc_comment, extract_position, line_col_to_offset, span_to_file_range},
+    protocol::{
+        authored_range, extract_doc_comment, extract_position, line_col_to_offset,
+        span_to_file_range,
+    },
 };
 
 pub(crate) fn hover(state: &mut LspState, params: &Value) -> Option<Value> {
@@ -21,14 +24,31 @@ pub(crate) fn hover(state: &mut LspState, params: &Value) -> Option<Value> {
     let (ws, typed, analysis) = state.best_analysis(uri)?;
     let file = typed.hir.files().find(|f| f.path == ws.entry_logical)?;
     let file_id = file.id;
+    if file.original().source_text() == text
+        && let Some((declaration, reference)) = crate::macros::at(&file.original().ast, offset)
+    {
+        let mut markdown = format!("```ril\n{}\n```", declaration.signature(&text));
+        if let Some(documentation) = declaration.documentation(&text) {
+            markdown.push_str("\n\n");
+            markdown.push_str(&documentation);
+        }
+        return Some(json!({
+            "contents": { "kind": "markdown", "value": markdown },
+            "range": span_to_file_range(file.original().source(), reference),
+        }));
+    }
 
+    let offset = file.expanded_offset(offset)?;
     // Use the resolved identity even when the cleanup target is inferred from a call.
     for (statement, target) in &typed.defer_targets {
         if statement.file == file_id
             && (statement.start..statement.start + "defer?".len()).contains(&offset)
         {
             let name = &typed.hir.definition(*target).name;
-            let declaration = file.source().location(name.span.start)?;
+            let declaration = file
+                .original()
+                .source()
+                .location(file.authored_span(name.span).start)?;
             let marker = file
                 .source()
                 .span(statement.start, statement.start + "defer?".len());
@@ -37,7 +57,7 @@ pub(crate) fn hover(state: &mut LspState, params: &Value) -> Option<Value> {
                     "Cleanup for `{}` (line {}). The whole action is disarmed when this binding is consumed, destructured or returned.",
                     name.value, declaration.line
                 ) },
-                "range": span_to_file_range(file.source(), marker)
+                "range": authored_range(file, marker)
             }));
         }
     }
@@ -49,7 +69,7 @@ pub(crate) fn hover(state: &mut LspState, params: &Value) -> Option<Value> {
             && offset <= def.name.span.end
         {
             let markdown = render_definition_hover(&typed, analysis.as_deref(), def_id)?;
-            let range = span_to_file_range(file.source(), def.name.span);
+            let range = authored_range(file, def.name.span);
             return Some(json!({
                 "contents": { "kind": "markdown", "value": markdown },
                 "range": range
@@ -92,7 +112,7 @@ pub(crate) fn hover(state: &mut LspState, params: &Value) -> Option<Value> {
                     markdown = format!("```ril\n{snippet} = {evaluated}\n```\n\n---\n\n{markdown}");
                 }
             }
-            let range = span_to_file_range(file.source(), *span);
+            let range = authored_range(file, *span);
             return Some(json!({
                 "contents": { "kind": "markdown", "value": markdown },
                 "range": range
@@ -100,7 +120,7 @@ pub(crate) fn hover(state: &mut LspState, params: &Value) -> Option<Value> {
         }
         if let Some(mod_scope) = res.module() {
             let mod_file = typed.hir.file(typed.hir.scope_file(mod_scope));
-            let range = span_to_file_range(file.source(), *span);
+            let range = authored_range(file, *span);
             return Some(json!({
                 "contents": {
                     "kind": "markdown",
@@ -179,7 +199,7 @@ pub(crate) fn hover(state: &mut LspState, params: &Value) -> Option<Value> {
             }
             sections.push(format!("**Signature**: `{}`", parts.join(" ")));
         }
-        let range = span_to_file_range(file.source(), *hole_span);
+        let range = authored_range(file, *hole_span);
         return Some(json!({
             "contents": { "kind": "markdown", "value": sections.join("\n\n") },
             "range": range
@@ -231,7 +251,7 @@ pub(crate) fn hover(state: &mut LspState, params: &Value) -> Option<Value> {
             markdown.push_str(&line);
         }
     }
-    let range = span_to_file_range(file.source(), *span);
+    let range = authored_range(file, *span);
     Some(json!({
         "contents": { "kind": "markdown", "value": markdown },
         "range": range

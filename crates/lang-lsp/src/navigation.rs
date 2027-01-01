@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 use crate::{
     analysis::LspState,
-    protocol::{extract_position, line_col_to_offset, span_to_file_range},
+    protocol::{authored_range, extract_position, line_col_to_offset, span_to_file_range},
     workspace::{WorkspacePackage, canonicalize_uri, logical_path_to_uri},
 };
 
@@ -18,7 +18,14 @@ pub(crate) fn definition(state: &mut LspState, params: &Value) -> Option<Value> 
     let (ws, typed) = state.best_typed(uri)?;
     let file = typed.hir.files().find(|f| f.path == ws.entry_logical)?;
     let file_id = file.id;
+    if file.original().source_text() == text
+        && let Some((declaration, _)) = crate::macros::at(&file.original().ast, offset)
+    {
+        let range = span_to_file_range(file.original().source(), declaration.definition.name.span)?;
+        return Some(json!({ "uri": uri, "range": range }));
+    }
 
+    let offset = file.expanded_offset(offset)?;
     // 0. If cursor is on the path argument of `Meta::embed_text("assets/...")` or
     //    `Meta::embed_bytes("assets/...")`, jump directly to the embedded resource file on disk.
     for (&path_span, (norm_rel, _)) in &typed.staging.embedded_resources {
@@ -55,7 +62,7 @@ pub(crate) fn definition(state: &mut LspState, params: &Value) -> Option<Value> 
             return None;
         }
         let target_file = typed.hir.file(def.name.span.file);
-        let range = span_to_file_range(target_file.source(), def.name.span)?;
+        let range = authored_range(target_file, def.name.span)?;
         let target_uri =
             logical_path_to_uri(state.workspace_root.as_deref(), &ws, &target_file.path, uri);
         return Some(json!({ "uri": target_uri, "range": range }));
@@ -101,6 +108,9 @@ pub(crate) fn references(state: &mut LspState, params: &Value) -> Value {
     let Some(file) = typed.hir.files().find(|f| f.path == ws.entry_logical) else {
         return json!([]);
     };
+    let Some(offset) = file.expanded_offset(offset) else {
+        return json!([]);
+    };
     let Some(target_id) = symbol_under_cursor(&typed, file.id, offset) else {
         return json!([]);
     };
@@ -109,7 +119,7 @@ pub(crate) fn references(state: &mut LspState, params: &Value) -> Value {
     let mut locations: Vec<Value> = Vec::new();
     for span in collect_symbol_spans(&typed, target_id, include_decl) {
         let f = typed.hir.file(span.file);
-        if let Some(range) = span_to_file_range(f.source(), span) {
+        if let Some(range) = authored_range(f, span) {
             let target_uri =
                 logical_path_to_uri(state.workspace_root.as_deref(), &ws, &f.path, uri);
             if seen_locs.insert((canonicalize_uri(&target_uri), span.start, span.end)) {
@@ -152,7 +162,7 @@ pub(crate) fn references(state: &mut LspState, params: &Value) -> Value {
             };
             for span in collect_symbol_spans(&cand_typed, cand_id, include_decl) {
                 let f = cand_typed.hir.file(span.file);
-                if let Some(range) = span_to_file_range(f.source(), span) {
+                if let Some(range) = authored_range(f, span) {
                     let target_uri = logical_path_to_uri(
                         state.workspace_root.as_deref(),
                         &cand_ws,
@@ -175,12 +185,16 @@ pub(crate) fn prepare_rename(state: &mut LspState, params: &Value) -> Option<Val
     let offset = line_col_to_offset(&text, line, character)?;
     let (ws, typed) = state.best_typed(uri)?;
     let file = typed.hir.files().find(|f| f.path == ws.entry_logical)?;
-    let (target_id, hit_span) = symbol_and_span_under_cursor(&typed, file.id, offset)?;
+    let (target_id, hit_span) =
+        symbol_and_span_under_cursor(&typed, file.id, file.expanded_offset(offset)?)?;
     if !is_renameable(&typed, target_id) {
         return None;
     }
     let name_span = trailing_ident_span(file.source_text(), hit_span);
-    let range = span_to_file_range(file.source(), name_span)?;
+    let range = span_to_file_range(
+        file.original().source(),
+        file.authored_source_span(name_span)?,
+    )?;
     let placeholder = typed.hir.definition(target_id).name.value.clone();
     Some(json!({ "range": range, "placeholder": placeholder }))
 }
@@ -199,7 +213,7 @@ pub(crate) fn rename(state: &mut LspState, params: &Value) -> Option<Value> {
     let offset = line_col_to_offset(&text, line, character)?;
     let (ws, typed) = state.best_typed(uri)?;
     let file = typed.hir.files().find(|f| f.path == ws.entry_logical)?;
-    let target_id = symbol_under_cursor(&typed, file.id, offset)?;
+    let target_id = symbol_under_cursor(&typed, file.id, file.expanded_offset(offset)?)?;
     if !is_renameable(&typed, target_id) {
         return None;
     }
@@ -280,11 +294,8 @@ fn canonical_def_key(
     }
     let f = typed.hir.file(def.name.span.file);
     let uri = logical_path_to_uri(state.workspace_root.as_deref(), ws, &f.path, active_uri);
-    Some((
-        canonicalize_uri(&uri),
-        def.name.span.start,
-        def.name.span.end,
-    ))
+    let authored = f.authored_source_span(def.name.span)?;
+    Some((canonicalize_uri(&uri), authored.start, authored.end))
 }
 
 fn find_def_by_canonical_key(
@@ -297,13 +308,16 @@ fn find_def_by_canonical_key(
     target_end: usize,
 ) -> Option<DefinitionId> {
     for (id, def) in typed.hir.definitions() {
-        if def.name.span.start != target_start
-            || def.name.span.end != target_end
-            || def.name.span.file == FileId::BUILTIN
-        {
+        if def.name.span.file == FileId::BUILTIN {
             continue;
         }
         let f = typed.hir.file(def.name.span.file);
+        let Some(authored) = f.authored_source_span(def.name.span) else {
+            continue;
+        };
+        if authored.start != target_start || authored.end != target_end {
+            continue;
+        }
         let uri = logical_path_to_uri(state.workspace_root.as_deref(), ws, &f.path, active_uri);
         if canonicalize_uri(&uri) == target_uri {
             return Some(id);
@@ -443,7 +457,9 @@ fn append_rename_changes(
 ) {
     for span in spans {
         let file = typed.hir.file(span.file);
-        if let Some(range) = span_to_file_range(file.source(), span) {
+        if let Some(span) = file.authored_source_span(span)
+            && let Some(range) = span_to_file_range(file.original().source(), span)
+        {
             let target_uri = logical_path_to_uri(workspace_root, ws, &file.path, active_uri);
             if seen.insert((canonicalize_uri(&target_uri), span.start, span.end)) {
                 changes.entry(target_uri).or_default().push(json!({

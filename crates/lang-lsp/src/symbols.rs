@@ -36,6 +36,7 @@ pub(crate) fn document_symbols(state: &mut LspState, params: &Value) -> Value {
         && let Some(ref typed) = cached.latest_typed
         && let Some(file) = typed.hir.files().find(|f| f.path == ws.entry_logical)
     {
+        let file = file.original();
         return json!(collect_stmt_symbols(
             file.source(),
             &file.ast,
@@ -73,6 +74,18 @@ fn collect_stmt_symbols(source: &SourceFile, ast: &Ast, items: &[StmtId]) -> Vec
             continue;
         };
         match &node.value.kind {
+            StmtKind::Macro(definition) => {
+                let selection = span_to_file_range(source, definition.name.span)
+                    .unwrap_or_else(|| full_range.clone());
+                out.push(json!({
+                    "name": definition.name.value,
+                    "detail": "macro fn",
+                    "kind": 12,
+                    "range": full_range,
+                    "selectionRange": selection,
+                    "children": [],
+                }));
+            }
             StmtKind::Function(fun) => {
                 let sel =
                     span_to_file_range(source, fun.name.span).unwrap_or_else(|| full_range.clone());
@@ -243,6 +256,17 @@ fn collect_workspace_symbols_from_ast(
     for &stmt_id in items {
         let node = ast.stmt(stmt_id);
         match &node.value.kind {
+            StmtKind::Macro(definition) => {
+                if matches_query(&definition.name.value)
+                    && let Some(range) = span_to_file_range(source, definition.name.span)
+                {
+                    out.push(json!({
+                        "name": definition.name.value,
+                        "kind": 12,
+                        "location": { "uri": uri, "range": range }
+                    }));
+                }
+            }
             StmtKind::Function(fun) => {
                 if matches_query(&fun.name.value)
                     && let Some(range) = span_to_file_range(source, fun.name.span)
@@ -367,6 +391,7 @@ pub(crate) fn workspace_symbols(state: &mut LspState, params: &Value) -> Value {
             && let Some(ref typed) = cached.latest_typed
             && let Some(file) = typed.hir.files().find(|f| f.path == ws.entry_logical)
         {
+            let file = file.original();
             collect_workspace_symbols_from_ast(
                 uri,
                 file.source(),

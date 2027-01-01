@@ -51,6 +51,11 @@ const KEYWORDS: &[(&str, &str)] = &[
     ("linear type sum", "linear type sum ${1:Name} {\n    $0\n}"),
     ("ffi", "ffi(${1:c}) ${2:Lib} {\n    $0\n}"),
     ("meta[]", "meta[$0]"),
+    (
+        "macro fn",
+        "macro fn ${1:name}(${2}) -> ${3:()} {\n    macro { $0 }\n}",
+    ),
+    ("macro", "macro(${1:name}($0))"),
     ("eff", "eff ${1:Name} {\n    fn ${2:op}(${3}) -> ${4:()}\n}"),
     ("eff(sub)", "eff(sub) ${1:Name}"),
     ("eff(pkg)", "eff(pkg) ${1:Name}"),
@@ -99,6 +104,10 @@ pub(crate) fn complete(state: &mut LspState, params: &Value) -> Value {
     let Some(offset) = line_col_to_offset(&text, line, character) else {
         return json!([]);
     };
+
+    if let Some(items) = crate::macros::complete(state, uri, &text, offset) {
+        return json!({ "isIncomplete": false, "items": items });
+    }
 
     // 1. Pipeline completion (`expr |> `, `expr |> ^`, `expr |> mut `, `expr |> Array::`).
     if let Some(pipe_ctx) = detect_pipeline_context(&text, offset) {

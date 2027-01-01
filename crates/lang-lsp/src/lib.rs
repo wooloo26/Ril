@@ -16,6 +16,7 @@ mod code_actions;
 mod completion;
 mod hover;
 mod inlay_hints;
+mod macros;
 mod navigation;
 mod pipeline;
 mod protocol;

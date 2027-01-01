@@ -8,7 +8,8 @@ use lang_syntax::{
         self, ContextualTypeModifier, IdentKind, Kind, KwSemanticRole, SigilModifier, Token,
         Trivia, TriviaKind, contextual_type_modifier_at, sigil_modifier_at,
     },
-    syntax::{Expr, Member, Pattern, StmtKind, Type},
+    macro_syntax::MacroExpression,
+    syntax::{Ast, Expr, Member, Pattern, StmtKind, Type},
 };
 use lang_ty::TypedProgram;
 use serde_json::{Value, json};
@@ -24,7 +25,7 @@ pub(crate) const TOKEN_TYPES: &[&str] = &[
     "variable",      // 5
     "property",      // 6
     "enumMember",    // 7
-    "macro",         // 8 (effects: @io, @Eff, eff decls)
+    "macro",         // 8 (macro declarations and calls, @io, @Eff, eff decls)
     "keyword",       // 9
     "modifier",      // 10 (mut, ^mut, ref, new, via, pub, pkg, meta, linear, &...)
     "comment",       // 11
@@ -102,7 +103,7 @@ pub(crate) fn semantic_tokens_full(state: &mut LspState, params: &Value) -> Valu
     // byte-for-byte; otherwise fall back cleanly to the live lexer+trivia pass (zero stale drift).
     let data = if let Some((ws, typed, analysis)) = state.best_analysis(uri)
         && let Some(file) = typed.hir.files().find(|f| f.path == ws.entry_logical)
-        && file.source_text() == live_text
+        && file.original().source_text() == live_text
     {
         compute_tokens_for_file(&typed, analysis.as_deref(), file.id, &live_source)
     } else {
@@ -115,8 +116,69 @@ fn compute_lexical_tokens_only(source: &SourceFile) -> Vec<u32> {
     let text = source.text();
     let lexed = lexer::lex_with_recovery(source);
     let mut tokens_by_start: BTreeMap<usize, RawToken> = BTreeMap::new();
+    if lexed
+        .tokens
+        .iter()
+        .any(|token| token.kind == Kind::Keyword(lexer::Kw::Macro))
+    {
+        let kind = lang_syntax::parser::infer_file_kind(source, &lexed.tokens);
+        let parsed = lang_syntax::parser::parse_with_recovery(source, &lexed.tokens, kind);
+        collect_macro_roles(&parsed.ast, text, &mut tokens_by_start);
+    }
     collect_lexical_tokens(text, &lexed.tokens, &lexed.trivia, &mut tokens_by_start);
     encode_tokens(text, &tokens_by_start)
+}
+
+fn collect_macro_roles(tree: &Ast, text: &str, tokens: &mut BTreeMap<usize, RawToken>) {
+    for statement in tree.statements() {
+        if let StmtKind::Macro(definition) = &statement.value.kind {
+            insert_token(
+                tokens,
+                text,
+                definition.name.span,
+                TT_MACRO,
+                MOD_DECLARATION,
+            );
+            for parameter in &definition.parameters {
+                insert_token(
+                    tokens,
+                    text,
+                    parameter.name.span,
+                    TT_PARAMETER,
+                    MOD_DECLARATION,
+                );
+            }
+            for generic in &definition.generics {
+                insert_token(
+                    tokens,
+                    text,
+                    generic.name.span,
+                    TT_TYPE_PARAM,
+                    MOD_DECLARATION,
+                );
+            }
+        }
+    }
+    for expression in tree.expressions() {
+        let Some(path) = crate::macros::call_path(&expression.value) else {
+            continue;
+        };
+        if let Some((name, namespaces)) = path.segments.split_last() {
+            for namespace in namespaces {
+                insert_token(tokens, text, namespace.name.span, TT_NAMESPACE, 0);
+            }
+            insert_token(tokens, text, name.name.span, TT_MACRO, 0);
+        }
+        if let Expr::Macro(expression) = &expression.value
+            && let MacroExpression::Call(call) = expression.as_ref()
+        {
+            for argument in &call.arguments {
+                if let Some(quote) = argument.quote {
+                    insert_token(tokens, text, quote, TT_MODIFIER, 0);
+                }
+            }
+        }
+    }
 }
 
 pub(crate) fn compute_tokens_for_file(
@@ -195,6 +257,26 @@ pub(crate) fn compute_tokens_for_file(
             }
         }
     }
+
+    // Only project real tokens. A template-generated name can refer to an
+    // entire invocation, which must stay available to the original AST.
+    let text = live_source.text();
+    if !std::ptr::eq(file, file.original()) {
+        let expanded = std::mem::take(&mut tokens_by_start);
+        for token in expanded.into_values() {
+            let span = Span::new(file_id, token.start, token.end);
+            if let Some(authored) = file.authored_source_span(span) {
+                insert_token(
+                    &mut tokens_by_start,
+                    text,
+                    authored,
+                    token.token_type,
+                    token.modifiers,
+                );
+            }
+        }
+    }
+    collect_macro_roles(&file.original().ast, text, &mut tokens_by_start);
 
     // Layer 2 (lexical fill): exact `lang-syntax` lexer tokens & trivia (comments, strings,
     // interpolations, numbers, keywords, modifiers, @effects, &state clauses, operators).
@@ -831,6 +913,35 @@ mod tests {
             out.push((line, col, len, tt, mods, slice));
         }
         out
+    }
+
+    #[test]
+    fn macro_tokens_distinguish_calls_from_ordinary_names_and_domain_words() -> Result<(), String> {
+        let text = "macro fn select(quote item: int) -> int { macro { item } }\n\
+                    fn select(item: int) -> int { item }\n\
+                    fn demo() -> int { macro(select(quote select(7)) { select }) }\n\
+                    macro(select) fn generated() -> int { select }";
+        let source =
+            SourceFile::from_bytes(FileId(1), PathBuf::from("pkg/test.ril"), text.as_bytes())
+                .map_err(|error| error.to_string())?;
+        let tokens = decode(text, &compute_lexical_tokens_only(&source));
+        let names = tokens
+            .iter()
+            .filter(|token| token.3 == TT_MACRO && token.5 == "select")
+            .map(|token| (token.0, token.4))
+            .collect::<Vec<_>>();
+        assert_eq!(names, [(0, super::MOD_DECLARATION), (2, 0), (3, 0)]);
+        assert!(
+            tokens
+                .iter()
+                .any(|token| token.3 == TT_MODIFIER && token.5 == "quote")
+        );
+        assert!(
+            tokens
+                .iter()
+                .any(|token| token.3 == super::TT_PARAMETER && token.5 == "item")
+        );
+        Ok(())
     }
 
     #[test]
