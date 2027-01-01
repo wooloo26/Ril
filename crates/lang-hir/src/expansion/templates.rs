@@ -77,6 +77,7 @@ enum Value {
         arity: usize,
     },
     Type(Span),
+    InferredType(Span, usize),
     Slot {
         expression: ExprId,
         name: Span,
@@ -472,6 +473,14 @@ impl Evaluator<'_> {
             return Err(error(path.span, "missing macro path"));
         };
         if segment.arguments.is_empty() {
+            if self.active.is_empty() {
+                for parameter in &definition.generics {
+                    environment.insert(
+                        parameter.name.value.clone(),
+                        Value::InferredType(parameter.name.span, self.generated.context),
+                    );
+                }
+            }
             return Ok(TypeBindings::new());
         }
         if segment.arguments.len() != definition.generics.len() {
@@ -519,13 +528,17 @@ impl Evaluator<'_> {
             InputKind::Value => {
                 matches!(value, Value::Slot { ty, .. } if self.compatible_type(*ty, input.ty))
             }
-            InputKind::Quote => {
-                matches!(value, Value::Quoted { ty, .. } if self.compatible_type(*ty, input.ty))
-                    || matches!(
-                        value,
-                        Value::Fragment(_) | Value::Captured { quoted: true, .. }
-                    )
-            }
+            InputKind::Quote => match value {
+                Value::Quoted { ty, .. } => self.compatible_type(*ty, input.ty),
+                Value::Fragment(index) => match self.observed_fragments.get(index) {
+                    Some(Value::Slot { ty, .. } | Value::Quoted { ty, .. }) => {
+                        self.compatible_type(*ty, input.ty)
+                    }
+                    _ => true,
+                },
+                Value::Captured { quoted: true, .. } => true,
+                _ => false,
+            },
             InputKind::Static => self.matches_static(input.ty, value),
         }
     }

@@ -721,6 +721,9 @@ impl<'a> Evaluator<'a> {
                         explicit: false,
                     });
                 }
+                ("Meta", query @ ("sum_tags" | "sum_cases"), [Value::InferredType(ty, owner)]) => {
+                    return Ok(self.reflected_sequence(*ty, query == "sum_tags", *owner));
+                }
                 ("Meta", query @ ("sum_tags" | "sum_cases"), [Value::Type(ty)]) => {
                     return self.sum_entries(*ty, query == "sum_tags", context);
                 }

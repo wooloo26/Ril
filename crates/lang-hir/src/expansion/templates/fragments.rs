@@ -331,6 +331,10 @@ impl Evaluator<'_> {
                 output.push(Piece::Nested(*expression));
                 return Ok(());
             }
+            Value::InferredType(_, owner) => {
+                output.push(Piece::Source(token, *owner));
+                return Ok(());
+            }
             Value::Type(span) => {
                 for (index, source) in self.file.tokens_in(*span).iter().enumerate() {
                     let mut actual = *source;

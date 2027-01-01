@@ -158,3 +158,8 @@ fn main() -> () {
     let miss = macro(cached { {None} else {quote { count += 1; 42 }} })
     assert(hit == 7 && miss == 42 && count == 1)
 }
+
+-- @case static_helper_checks_a_quoted_binding_even_if_unused compile-fail E0301
+meta fn ignore(value: quote<int>) -> quote<int> { quote(1) }
+quote fn forward(value: str) -> int { quote[ignore(quote(value))] }
+fn run() -> int { macro(forward("bad")) }

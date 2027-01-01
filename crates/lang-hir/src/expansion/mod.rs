@@ -432,6 +432,49 @@ fn expand_call(
         generated,
     );
     writer.punctuation(Kind::RBrace, generated);
+    // A reflected type can be needed after type checking the strict
+    // bindings. Bind its template spelling in this invocation only, using
+    // the same type variable as the ordinary input and result annotations.
+    if call
+        .path
+        .segments
+        .last()
+        .is_some_and(|segment| segment.arguments.is_empty())
+    {
+        let mut first = true;
+        for parameter in &definition.generics {
+            if parameter.is_effect
+                || parameter.default.is_some()
+                || !file.tokens_in(definition.body.span()).iter().any(|token| {
+                    token.kind == Kind::Ident(IdentKind::Pascal)
+                        && token.text(file.source()) == parameter.name.value
+                })
+            {
+                continue;
+            }
+            if first {
+                writer.push(Kind::Newline, "\n", false, generated);
+                writer.push(Kind::Keyword(Kw::Where), "where", false, generated);
+                first = false;
+            } else {
+                writer.punctuation(Kind::Semi, generated);
+            }
+            writer.push(Kind::Keyword(Kw::Type), "type", false, generated);
+            let kind = Kind::Ident(IdentKind::Pascal);
+            writer.push(kind, &parameter.name.value, false, generated);
+            writer.punctuation(Kind::Eq, generated);
+            writer.push(
+                kind,
+                &parameter.name.value,
+                false,
+                Origin {
+                    authored: file.origin(parameter.name.span).authored,
+                    inferred: true,
+                    ..generated
+                },
+            );
+        }
+    }
     writer.punctuation(Kind::RBrace, generated);
     Ok(())
 }

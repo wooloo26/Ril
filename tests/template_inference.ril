@@ -67,3 +67,27 @@ quote fn wrong(value: quote<int>) -> str { quote[value] }
 
 -- @case direct_splice_does_not_hide_unresolved_names compile-fail E0204
 quote fn wrong(value: quote<int>) -> int { quote[value] + missing }
+
+-- @case reflection_can_use_the_inferred_type_of_a_strict_slot run-pass backend=both
+use std/macro
+type sum State { On; Off }
+quote fn name<Source |> Meta::Sum>(item: Source) -> str {
+    match item {
+        quote[Meta::sum_tags(<Source>) |> Macro::each(\tag -> quote { Source::[tag](_) -> tag })]
+    }
+}
+fn run(item: State) -> str { macro(name(item)) }
+fn main() -> () {
+    assert(run(State::Off) == "Off")
+    assert(macro(name(State::On)) == "On")
+}
+
+-- @case local_annotations_share_the_formal_type run-pass backend=both
+quote fn duplicate<T>(value: T) -> (T, T) {
+    let saved: T = value
+    (saved, saved)
+}
+fn main() -> () {
+    assert(macro(duplicate(42)) == (42, 42))
+    assert(macro(duplicate(true)) == (true, true))
+}

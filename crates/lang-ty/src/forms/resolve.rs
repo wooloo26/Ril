@@ -53,6 +53,12 @@ impl Checker<'_> {
                     let key = (env.ctx.file, context, parameter);
                     if let Some(ty) = self.infer.template_parameters.get(&key) {
                         ty.clone()
+                    } else if let Some(actual) = self.types.get(&node.span).cloned()
+                        && !matches!(actual, Ty::Unknown | Ty::Infer(_))
+                    {
+                        // Replay uses the solved annotation from the typed
+                        // program, never a fresh variable in a new arena.
+                        self.substitute_ty(&actual, &env.generics.values)
                     } else {
                         let ty = self.fresh();
                         self.infer.template_parameters.insert(key, ty.clone());
