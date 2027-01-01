@@ -10,6 +10,7 @@ use lang_source::{
     fix::{Fix, FixKind, FixSafety, TextEdit},
     span::{FileId, Span},
 };
+use lang_syntax::macro_syntax::MacroExpression;
 use lang_syntax::syntax::{
     Ast, Expr, ExprId, Import, ImportTarget, Mode, Pattern, PatternId, StmtId, StmtKind, Type,
     TypeDefinition, Visibility,
@@ -405,6 +406,45 @@ fn check_imports_in_block(
         file_path,
         ..
     } = env;
+    if !stmts
+        .iter()
+        .any(|&id| matches!(ast.stmt(id).value.kind, StmtKind::Import(_)))
+    {
+        return;
+    }
+    // Expanded calls no longer have a runtime reference to their macro.
+    // A template may also refer to an import only in an unselected branch.
+    // A possible reference is enough to rule out a destructive import fix.
+    let original = hir.file(file_id).original();
+    let mut macro_names = BTreeSet::new();
+    for expression in original.ast.expressions() {
+        if let Expr::Macro(expression) = &expression.value {
+            let path = match expression.as_ref() {
+                MacroExpression::Call(call) => &call.path,
+                MacroExpression::FunctionBody { path, .. } => path,
+                _ => continue,
+            };
+            if let Some(first) = path.segments.first() {
+                macro_names.insert(first.name.value.as_str());
+            }
+        }
+    }
+    for statement in original.ast.statements() {
+        if let StmtKind::Macro(definition) = &statement.value.kind {
+            let tokens = original.tokens();
+            let start = tokens.partition_point(|token| token.span.start < definition.name.span.end);
+            for token in tokens
+                .get(start..)
+                .unwrap_or_default()
+                .iter()
+                .take_while(|token| token.span.end <= definition.body.span().end)
+            {
+                if matches!(token.kind, lang_syntax::lexer::Kind::Ident(_)) {
+                    macro_names.insert(token.text(original.source()));
+                }
+            }
+        }
+    }
     let mut seen_modules: BTreeMap<(Visibility, String, bool), Span> = BTreeMap::new();
     for &stmt_id in stmts {
         let spanned = ast.stmt(stmt_id);
@@ -607,15 +647,17 @@ fn check_imports_in_block(
                 };
                 // Check if any resolution outside this `use` statement references a symbol/module
                 // spelled via `bound` (or whose target scope/def came from this module).
-                let used = file_refs.iter().any(|&(ref_span, _res)| {
-                    if ref_span.start >= spanned.span.start && ref_span.end <= spanned.span.end {
-                        return false;
-                    }
-                    let tok = src.get(ref_span.start..ref_span.end).unwrap_or("");
-                    tok == bound
-                        || tok.starts_with(&format!("{bound}::"))
-                        || tok.starts_with(&format!("{bound}<"))
-                });
+                let used = macro_names.contains(bound.as_str())
+                    || file_refs.iter().any(|&(ref_span, _res)| {
+                        if ref_span.start >= spanned.span.start && ref_span.end <= spanned.span.end
+                        {
+                            return false;
+                        }
+                        let tok = src.get(ref_span.start..ref_span.end).unwrap_or("");
+                        tok == bound
+                            || tok.starts_with(&format!("{bound}::"))
+                            || tok.starts_with(&format!("{bound}<"))
+                    });
                 if !used {
                     let remove_span = line_removal_span(src, spanned.span);
                     let fix = Fix {
@@ -641,27 +683,29 @@ fn check_imports_in_block(
                 let mut unused_names = Vec::new();
                 for (name, alias) in items {
                     let bound = alias.as_ref().unwrap_or(name);
-                    let is_used = file_refs.iter().any(|&(ref_span, res)| {
-                        if ref_span.start >= spanned.span.start && ref_span.end <= spanned.span.end
-                        {
-                            return false;
-                        }
-                        let tok = src.get(ref_span.start..ref_span.end).unwrap_or("");
-                        if tok == bound.value
-                            || tok.starts_with(&format!("{}::", bound.value))
-                            || tok.starts_with(&format!("{}<", bound.value))
-                        {
-                            return true;
-                        }
-                        if let Some(def_id) = res.definition()
-                            && referenced_defs.contains(&def_id)
-                            && hir.definition(def_id).name.value == name.value
-                            && tok == bound.value
-                        {
-                            return true;
-                        }
-                        false
-                    });
+                    let is_used = macro_names.contains(bound.value.as_str())
+                        || file_refs.iter().any(|&(ref_span, res)| {
+                            if ref_span.start >= spanned.span.start
+                                && ref_span.end <= spanned.span.end
+                            {
+                                return false;
+                            }
+                            let tok = src.get(ref_span.start..ref_span.end).unwrap_or("");
+                            if tok == bound.value
+                                || tok.starts_with(&format!("{}::", bound.value))
+                                || tok.starts_with(&format!("{}<", bound.value))
+                            {
+                                return true;
+                            }
+                            if let Some(def_id) = res.definition()
+                                && referenced_defs.contains(&def_id)
+                                && hir.definition(def_id).name.value == name.value
+                                && tok == bound.value
+                            {
+                                return true;
+                            }
+                            false
+                        });
                     if is_used {
                         all_unused = false;
                     } else {

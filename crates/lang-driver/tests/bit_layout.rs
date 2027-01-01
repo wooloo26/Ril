@@ -350,3 +350,34 @@ fn variadic_integer_operands_keep_source_order_in_a_balanced_tree() -> Result<()
     assert_eq!(next, count);
     Ok(())
 }
+
+#[test]
+fn generated_integer_expressions_do_not_require_a_registered_layout_planner() -> Result<(), String>
+{
+    let source = SourceFile::from_bytes(
+        FileId(421),
+        "pkg/user.ril".into(),
+        br#"
+macro fn complement(value: int) -> int {
+    macro { macro(bits { integer not {value} }) }
+}
+pub fn invert(value: int) -> int { macro(complement(value)) }
+"#,
+    )
+    .map_err(|error| error.message)?;
+    let tokens = lexer::lex(&source).map_err(|error| error.message)?;
+    let syntax =
+        parser::parse(&source, &tokens, FileKind::Module).map_err(|error| error.message)?;
+    let file = lang_hir::File::new(source, FileKind::Module, syntax, tokens);
+    let program =
+        lang_hir::lower(vec![file], FileId(421)).map_err(|errors| format!("{errors:?}"))?;
+    let typed = lang_ty::check(program, None).map_err(|errors| format!("{errors:?}"))?;
+    let expanded = typed.hir.file(typed.hir.entry);
+    assert!(
+        expanded
+            .ast
+            .expressions()
+            .any(|node| matches!(&node.value, Expr::Unary { op, .. } if op.value == "~"))
+    );
+    Ok(())
+}

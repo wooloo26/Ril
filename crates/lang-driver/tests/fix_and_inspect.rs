@@ -426,3 +426,32 @@ fn fix_syncs_where_helper_up_adds_live_and_strips_immutable() -> Result<(), Stri
     );
     Ok(())
 }
+
+#[test]
+fn macro_only_imports_remain_available_after_fixes() {
+    let source = r#"
+use std/template
+type sum State { Ready; Waiting }
+macro fn branches() -> Macro::Arms<State, str> {
+    Meta::sum_tags(<State>) |> Template::each(\tag -> macro { State::[tag] -> tag })
+}
+fn describe(state: State) -> str {
+    match state { macro(branches()) }
+}
+fn main() -> () { let _ = describe(State::Ready) }
+"#;
+    let package = make_pkg(Unit::Bin, source);
+    let report = Compiler::default().lint_package(&package, &LintConfig::default());
+    assert!(
+        report.partial.diagnostics.is_empty(),
+        "{:?}",
+        report.partial.diagnostics
+    );
+    assert!(
+        !report
+            .lint
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.rule == "unused_import")
+    );
+}
