@@ -23,6 +23,7 @@ use sha2::{Digest, Sha256};
 use crate::{Analysis, Summary, ViaDomain};
 
 mod labels;
+mod macros;
 use labels::EffectSlots;
 
 const BINARY_MAGIC: &[u8; 5] = b"RILI\x00";
@@ -257,7 +258,7 @@ impl Interface {
                 },
             );
         }
-        let declarations = program
+        let mut declarations = program
             .hir
             .definitions()
             .filter_map(|(id, def)| {
@@ -916,7 +917,8 @@ impl Interface {
                 )
             })
             .collect();
-        let eval_items = collect_eval_items(program, &blobs);
+        let mut eval_items = collect_eval_items(program, &blobs);
+        macros::collect(program, &mut declarations, &mut eval_items);
         let mut result = Self {
             format_version: FORMAT_VERSION,
             abi_hash: String::new(),
@@ -1317,6 +1319,9 @@ fn declaration_source(
                         blobs,
                     );
                     if let Some(body) = function.body {
+                        if let Some(prefix) = macros::function_prefix(file, stmt.span, body) {
+                            replacements.push((prefix, String::new()));
+                        }
                         let repl = if function.helpers.is_empty() {
                             String::new()
                         } else {
@@ -1334,6 +1339,10 @@ fn declaration_source(
                             rewrite_embedded(&embedded, replacements, blobs);
                         }
                     }
+                }
+                StmtKind::Macro(_) => {
+                    let embedded = span_embedded(stmt.span, embedded_resources);
+                    rewrite_embedded(&embedded, replacements, blobs);
                 }
                 StmtKind::Binding(binding) if binding.is_meta => {
                     let embedded = span_embedded(stmt.span, embedded_resources);
@@ -1435,6 +1444,9 @@ fn seal_opaque_representations(path: &str, text: &str) -> String {
     ) {
         for &item in items {
             match &ast.stmt(item).value.kind {
+                StmtKind::Macro(definition) => {
+                    replacements.push((definition.body.span(), ""));
+                }
                 StmtKind::Function(function) if function.is_meta || function.is_with => {
                     if let Some(body) = function.body {
                         replacements.push((ast.expr(body).span, ""));

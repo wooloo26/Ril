@@ -11,7 +11,12 @@ use std::{
 
 use lang_session::Unit;
 use lang_source::span::{FileId, SourceFile};
-use lang_syntax::lexer::{self, Kind, Kw, Token};
+use lang_syntax::{
+    lexer::{self, Kind, Kw, Token},
+    macro_syntax::MacroExpression,
+    parser,
+    syntax::{Ast, Expr, StmtKind},
+};
 
 use loader::resolve_dep_root;
 pub use loader::{
@@ -50,12 +55,57 @@ pub(super) struct MountInfo {
     pub(super) dep_mounts: BTreeMap<String, String>,
 }
 
+fn macro_source(source: &SourceFile, tokens: &[Token]) -> Option<Ast> {
+    tokens
+        .iter()
+        .any(|token| token.kind == Kind::Keyword(Kw::Macro))
+        .then(|| {
+            let kind = parser::infer_file_kind(source, tokens);
+            parser::parse_with_recovery(source, tokens, kind).ast
+        })
+}
+
+/// Domain text has no host meaning until the macro identifies its inputs.
+/// Explicit arguments and the implementation's static helpers are host code.
+fn opaque_macro_inputs(source: &SourceFile, tokens: &[Token]) -> Vec<lang_source::span::Span> {
+    let Some(ast) = macro_source(source, tokens) else {
+        return Vec::new();
+    };
+    let mut spans = Vec::new();
+    for node in ast.expressions() {
+        let Expr::Macro(expression) = &node.value else {
+            continue;
+        };
+        match expression.as_ref() {
+            MacroExpression::Call(call) => {
+                spans.extend(call.body.iter().map(|body| body.span()));
+                for argument in &call.arguments {
+                    if argument.quote.is_some() {
+                        spans.push(ast.expr(argument.argument.value).span);
+                    }
+                }
+            }
+            MacroExpression::FunctionBody { body, .. } => spans.push(body.span()),
+            MacroExpression::Template(_) | MacroExpression::Splice(_) => {}
+        }
+    }
+    spans.sort_unstable_by_key(|span| span.start);
+    spans
+}
+
 /// Lightweight token-stream scanner collecting plain literal string arguments to
 /// `Meta::embed_text("...")` / `Meta::embed_bytes("...")` (or imported `embed_text` / `embed_bytes`).
 pub fn scan_embed_resources(source: &SourceFile, tokens: &[Token]) -> Vec<String> {
     let mut out = Vec::new();
+    let mut opaque = opaque_macro_inputs(source, tokens).into_iter().peekable();
     let mut i = 0usize;
     while let Some(tok) = tokens.get(i) {
+        if let Some(group) = opaque.next_if(|span| span.start <= tok.span.start) {
+            i = tokens
+                .partition_point(|token| token.span.start < group.end)
+                .max(i);
+            continue;
+        }
         if matches!(tok.kind, Kind::Ident(lexer::IdentKind::Value))
             && matches!(tok.text(source), "embed_text" | "embed_bytes")
             && tokens.get(i + 1).is_some_and(|t| t.kind == Kind::LParen)
@@ -90,15 +140,11 @@ pub fn scan_embed_resources(source: &SourceFile, tokens: &[Token]) -> Vec<String
                 }
                 Kind::RawString => {
                     let raw = arg.text(source);
-                    if let Some(after_r) = raw.strip_prefix('r') {
-                        let hashes = after_r.bytes().take_while(|&b| b == b'#').count();
-                        let inner = &after_r[hashes..];
-                        if inner.starts_with('"') && inner.len() >= 2 + hashes {
-                            let content = &inner[1..inner.len() - 1 - hashes];
-                            if !content.is_empty() {
-                                out.push(content.to_owned());
-                            }
-                        }
+                    let delimiter = raw.bytes().take_while(|&byte| byte == b'#').count() + 1;
+                    if raw.len() > 2 * delimiter
+                        && let Some(path) = raw.get(delimiter..raw.len() - delimiter)
+                    {
+                        out.push(path.to_owned());
                     }
                     i += 3;
                     continue;
@@ -160,6 +206,24 @@ pub(super) fn resolve_dep_mount(
 /// Lightweight token-stream scanner collecting module `use` import paths (both single-segment
 /// package roots like `use json` / `use pkg::(...)` and multi-segment paths like `use a/b/c`).
 pub(crate) fn scan_use_imports(source: &SourceFile, tokens: &[Token]) -> Vec<Vec<String>> {
+    if let Some(ast) = macro_source(source, tokens) {
+        return ast
+            .statements()
+            .filter_map(|statement| {
+                let StmtKind::Import(import) = &statement.value.kind else {
+                    return None;
+                };
+                Some(
+                    import
+                        .file
+                        .as_ref()?
+                        .iter()
+                        .map(|name| name.value.clone())
+                        .collect(),
+                )
+            })
+            .collect();
+    }
     let mut out = Vec::new();
     let mut i = 0;
     while let Some(tok) = tokens.get(i) {
@@ -534,5 +598,38 @@ mod tests {
         let lexed = super::lexer::lex_with_recovery(&src);
         let found = super::scan_embed_resources(&src, &lexed.tokens);
         assert_eq!(found, vec!["assets/a.txt", "assets/b.bin"]);
+    }
+
+    #[test]
+    fn macro_domains_do_not_invent_imports_or_resource_reads() {
+        let source = super::SourceFile::from_bytes(
+            super::FileId::from_path(super::Path::new("pkg/lib.ril")),
+            "pkg/lib.ril".into(),
+            br##"use dep/library
+meta fn resource() -> str { Meta::embed_text(#"assets/helper.txt"#) }
+macro fn original(value: int) -> int { macro { value } }
+pub fn first() -> int {
+    macro(example(Meta::embed_bytes("assets/input.bin"), quote Meta::embed_text("ignored")) {
+        use false_package/missing
+        (Meta::embed_text("also-ignored"))
+    })
+}
+pub macro(example) fn second(value: int) -> int {
+    use another/missing
+    Meta::embed_bytes("unused")
+}
+use pkg/afterwards
+"##,
+        )
+        .unwrap();
+        let tokens = super::lexer::lex(&source).unwrap();
+        assert_eq!(
+            super::scan_embed_resources(&source, &tokens),
+            ["assets/helper.txt", "assets/input.bin"]
+        );
+        assert_eq!(
+            super::scan_use_imports(&source, &tokens),
+            [vec!["dep", "library"], vec!["pkg", "afterwards"]]
+        );
     }
 }

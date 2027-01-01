@@ -334,3 +334,38 @@ fn disk_incremental_cache_persists_across_sessions_and_invalidates_on_changes() 
     );
     assert_eq!(invalid.stats().unwrap().disk_misses, 1);
 }
+
+#[test]
+fn macro_body_changes_in_an_interface_invalidate_downstream_checks() {
+    let library = |body: &str| {
+        let mut package = VirtualPackage::new(Unit::Lib);
+        package.entry = PathBuf::from("pkg/library.ril");
+        package.insert(
+            package.entry.clone(),
+            format!("pub macro fn label() -> str {{ {body} }}\npub fn value() -> int {{ 1 }}\n")
+                .into_bytes(),
+        );
+        Driver.interface(&package).unwrap()
+    };
+    let first = library("macro { \"text\" }");
+    let revised = library("macro { -- comment\n\"text\" }");
+    assert_eq!(first.abi_hash, revised.abi_hash);
+    assert_ne!(first.eval_hash, revised.eval_hash);
+    let compiler = Driver.incremental(CompileOptions::default());
+    let mut client = VirtualPackage::new(Unit::Bin);
+    client.insert(
+        client.entry.clone(),
+        b"use dep/library\nfn main() -> () { let _ = Library::value() }".to_vec(),
+    );
+    for (interface, expected_hits) in [(&first, 0), (&revised, 0), (&revised, 1)] {
+        client.insert("dep/library.rili".into(), interface.encode().unwrap());
+        compiler.reset_stats();
+        let checked = compiler.check(&client, Stage::Access);
+        assert!(
+            checked.result.diagnostics.is_empty(),
+            "{:?}",
+            checked.result.diagnostics
+        );
+        assert_eq!(compiler.stats().unwrap().check_hits, expected_hits);
+    }
+}

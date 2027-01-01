@@ -2283,3 +2283,90 @@ fn inclusive_length_range_contract_preserves_all_endpoint_checks() -> Result<(),
     }
     Ok(())
 }
+
+#[test]
+fn public_macro_preserves_its_template_without_becoming_a_runtime_symbol() -> Result<(), String> {
+    fn build(body: &str, parameter: &str) -> Result<Interface, String> {
+        let source = format!(
+            "pub sub Labels {{\n    pub macro fn label({parameter}: int) -> str {{ {body} }}\n}}\npub fn ordinary() -> int {{ 42 }}\n"
+        );
+        Driver
+            .interface(&lib_package(&source))
+            .map_err(|errors| format!("{errors:?}"))
+    }
+    let template = "macro { \"label\" }";
+    let current = build(template, "value")?;
+    let edited = build("macro {  \"label\" }", "value")?;
+    let commented = build("macro { -- note\n        \"label\" }", "value")?;
+    for revision in [&edited, &commented] {
+        assert_eq!(current.abi_hash, revision.abi_hash);
+        assert_eq!(current.codegen_abi_hash, revision.codegen_abi_hash);
+        assert_eq!(current.behavior, revision.behavior);
+        assert_ne!(current.eval_hash, revision.eval_hash);
+        assert!(current.compare(revision).is_empty());
+    }
+    let quoted = build(template, "quote value")?;
+    assert_ne!(current.abi_hash, quoted.abi_hash);
+    assert!(
+        current
+            .compare(&quoted)
+            .iter()
+            .any(|error| error.code == Some(lang_source::diag::Code::E0552))
+    );
+    let key = "macro pkg/lib.ril::Labels::label";
+    assert!(current.eval_items.contains_key(key));
+    assert!(current.declarations.contains_key(key));
+    assert_eq!(current.functions.len(), 1);
+    assert!(current.functions.contains_key("pkg/lib.ril::ordinary"));
+    let bytes = commented.encode().map_err(|error| error.to_string())?;
+    let decoded = Interface::decode(&bytes)?;
+    let source = decoded.modules.get("pkg/lib.ril").ok_or("missing module")?;
+    assert!(source.contains("macro { -- note\n        \"label\" }"));
+    assert!(!source.contains("42"));
+    let mut consumer = bin_package("use dep/lib\nfn main() -> () { let _ = Lib::ordinary() }");
+    consumer.insert("dep/lib.rili".into(), bytes);
+    let diagnostics = Driver.check(&consumer, Stage::Access).result.diagnostics;
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    Ok(())
+}
+
+#[test]
+fn private_static_macro_helpers_affect_evaluation_only() -> Result<(), String> {
+    fn build(offset: i32, runtime: i32) -> Result<Interface, String> {
+        let library = lib_package(&format!(
+            "meta fn offset() -> int {{ {offset} }}\n\
+             pub macro fn add(value: int) -> int {{ let amount = offset(); macro {{ value + amount }} }}\n\
+             fn unrelated() -> int {{ {runtime} }}\n"
+        ));
+        Driver
+            .interface(&library)
+            .map_err(|errors| format!("{errors:?}"))
+    }
+    let original = build(1, 10)?;
+    let edited = build(2, 10)?;
+    assert_eq!(original.abi_hash, edited.abi_hash);
+    assert_ne!(original.eval_hash, edited.eval_hash);
+    assert_eq!(original.eval_hash, build(1, 20)?.eval_hash);
+    assert!(edited.functions.is_empty());
+    Ok(())
+}
+
+#[test]
+fn expanding_one_function_preserves_the_authored_macro_in_its_interface() -> Result<(), String> {
+    const DEFINITION: &str = "pub macro fn identity(value: int) -> int {\n    macro { -- retain this comment\n        value\n    }\n}";
+    let library = lib_package(&format!(
+        "{DEFINITION}\npub fn answer() -> int {{ macro(identity(42)) }}\n"
+    ));
+    let interface = Driver
+        .interface(&library)
+        .map_err(|errors| format!("{errors:?}"))?;
+    let module = interface
+        .modules
+        .get("pkg/lib.ril")
+        .ok_or("missing module")?;
+    assert!(module.contains(DEFINITION), "{module}");
+    assert!(!module.contains("42"), "{module}");
+    assert!(interface.functions.contains_key("pkg/lib.ril::answer"));
+    assert!(!interface.functions.contains_key("pkg/lib.ril::identity"));
+    Ok(())
+}
