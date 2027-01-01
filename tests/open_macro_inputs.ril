@@ -136,3 +136,14 @@ fn main() -> () {
     let callback: fn(int) -> int = identity
     assert(callback(42) == 42)
 }
+
+-- @case fresh_declaration_and_expression_in_the_same_template run-pass backend=both
+macro fn keep(site: Macro::Call) -> int {
+    let name = Macro::fresh()
+    let value = Macro::input(site, 0)
+    macro {
+        let macro[name] = macro[value]
+        macro[name]
+    }
+}
+fn main() -> () { assert(macro(keep(42)) == 42) }
