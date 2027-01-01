@@ -3,6 +3,7 @@
 //! by the caller. They cannot participate in static decisions.
 mod evaluate;
 mod fragments;
+mod shapes;
 
 use super::{File, MacroCall, MacroDefinition, Origin, Writer};
 use lang_source::{
@@ -62,6 +63,7 @@ struct Generator {
 struct Evaluator<'a> {
     file: &'a File,
     generated: Origin,
+    position: Option<MacroPosition>,
     remaining: &'a mut u64,
     next_context: &'a mut usize,
     parsed: BTreeMap<Span, (Arc<Ast>, ExprId)>,
@@ -84,6 +86,7 @@ pub(super) fn expand(
     let mut evaluator = Evaluator {
         file,
         generated,
+        position,
         remaining,
         next_context: context,
         parsed: BTreeMap::new(),
@@ -95,7 +98,7 @@ pub(super) fn expand(
         return Err(error(body.span(), "this template takes no domain body"));
     }
     let expected = result_position(&file.ast, definition.result);
-    if expected != position {
+    if expected != position && !evaluator.generic_parameter(definition.result) {
         return Err(Diagnostic::error(
             Code::E0301,
             call.path.span,
@@ -241,6 +244,7 @@ impl Evaluator<'_> {
             ));
         }
         let (body, expression) = self.parse(span)?;
+        self.check_shapes(definition, &body, expression, &environment)?;
         self.active.push(span);
         let result = self.evaluate(&body, expression, &environment, context);
         self.active.pop();
@@ -359,7 +363,10 @@ impl Evaluator<'_> {
             (MacroParameterType::Generator { inputs, result }, Value::Generator(callback)) => {
                 let valid = callback.parameters.len() == inputs.len()
                     && callback.signature.as_ref().is_none_or(|(previous, _)| {
-                        previous.iter().zip(inputs).all(|(a, b)| a.kind == b.kind)
+                        previous
+                            .iter()
+                            .zip(inputs)
+                            .all(|(a, b)| a.kind == b.kind && self.compatible_type(a.ty, b.ty))
                     });
                 if valid {
                     Rc::make_mut(callback).signature = Some((inputs.clone(), *result));
@@ -373,7 +380,8 @@ impl Evaluator<'_> {
                         || result_position(&self.file.ast, definition.result)
                             == result_position(&self.file.ast, *result))
                     && definition.parameters.iter().zip(inputs).all(|(parameter, expected)| {
-                        matches!(&parameter.ty, MacroParameterType::Input(actual) if actual.kind == expected.kind)
+                        matches!(&parameter.ty, MacroParameterType::Input(actual)
+                            if actual.kind == expected.kind && self.compatible_type(actual.ty, expected.ty))
                     })
             }
             _ => false,

@@ -46,6 +46,7 @@ mod native;
 mod package;
 #[cfg(feature = "native")]
 pub mod py;
+mod template_constraints;
 #[cfg(feature = "native")]
 pub mod test_runner;
 

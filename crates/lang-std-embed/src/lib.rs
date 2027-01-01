@@ -258,6 +258,12 @@ pub const STD_SOURCES: &[(&str, &str, &str, &str)] = &[
         )),
     ),
     (
+        "Macro",
+        "std/macro",
+        "std/macro.ril",
+        include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../std/macro.ril")),
+    ),
+    (
         "Template",
         "std/template",
         "std/template.ril",

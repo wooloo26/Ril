@@ -381,6 +381,93 @@ pub(crate) fn named_import(
     Ok(true)
 }
 
+impl Program {
+    /// Resolve simple predicate bounds in the lexical scope of each authored
+    /// macro. They are not runtime references in the expanded caller.
+    pub fn template_predicates(&self) -> Vec<(Span, crate::DefinitionId, ScopeId)> {
+        fn visit(
+            program: &Program,
+            file: &File,
+            scope: ScopeId,
+            items: &[StmtId],
+            output: &mut Vec<(Span, crate::DefinitionId, ScopeId)>,
+        ) {
+            for &item in items {
+                match &file.ast.stmt(item).value.kind {
+                    StmtKind::Sub { name, items, .. } => {
+                        if let Ok(target) = program.lookup(scope, scope, name, Code::E0204)
+                            && let Some(child) = program.namespace(target)
+                        {
+                            visit(program, file, child, items, output);
+                        }
+                    }
+                    StmtKind::Macro(definition) => {
+                        for parameter in &definition.generics {
+                            for &bound in &parameter.bound {
+                                let guards = file.ast.refined_named_guards(bound);
+                                let [guard] = guards.as_slice() else { continue };
+                                if let Some(target) = program.template_predicate(scope, guard) {
+                                    output.push((file.ast.ty(bound).span, target, scope));
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        let mut predicates = Vec::new();
+        for file in self.files() {
+            let file = file.original();
+            if file
+                .ast
+                .statements()
+                .any(|item| matches!(item.value.kind, StmtKind::Macro(_)))
+            {
+                visit(
+                    self,
+                    file,
+                    self.module_scope(file.id),
+                    &file.ast.items,
+                    &mut predicates,
+                );
+            }
+        }
+        predicates
+    }
+
+    fn template_predicate(
+        &self,
+        scope: ScopeId,
+        path: &lang_syntax::syntax::Path,
+    ) -> Option<crate::DefinitionId> {
+        if path
+            .segments
+            .iter()
+            .any(|segment| !segment.arguments.is_empty())
+        {
+            return None;
+        }
+        let (root, tail) = path.segments.split_first()?;
+        let mut target = self
+            .lookup(scope, scope, &root.name, Code::E0204)
+            .or_else(|_| self.lookup_prelude(scope, &root.name))
+            .ok()?;
+        for part in tail {
+            let namespace = self.namespace(target)?;
+            target = self
+                .lookup_member(scope, namespace, &part.name, Code::E0204)
+                .ok()?
+                .target;
+        }
+        match target {
+            crate::Target::Def(id) | crate::Target::TypeAndModule(id, _) => Some(id),
+            crate::Target::Module(_) => None,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

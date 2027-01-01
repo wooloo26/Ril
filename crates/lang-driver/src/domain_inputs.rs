@@ -110,6 +110,7 @@ pub(super) fn resolve(
     files: &mut [File],
     context: Context<'_>,
 ) {
+    super::template_constraints::prepare(package, entry, files, &context);
     for (position, input, value) in observe(package, entry, files, context) {
         if let Some(file) = files.get_mut(position) {
             file.set_input_widths(

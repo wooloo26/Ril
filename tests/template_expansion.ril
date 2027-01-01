@@ -262,3 +262,142 @@ macro fn unbound() -> int {
     macro { macro[slot]() }
 }
 fn test() -> int { macro(unbound()) }
+
+-- @case template_empty_generic_fold_needs_a_declared_constraint compile-fail E0365
+macro fn gather<Fragment>(meta names: []str, generate: macro fn(meta str) -> Fragment)
+    -> Fragment {
+    per names as name, macro {} as previous {
+        let current = generate(name)
+        macro { macro[previous] macro[current] }
+    }
+}
+macro fn members() -> Macro::Variants {
+    gather([], \name -> macro { Ready })
+}
+type sum Output { Start; macro(members()) }
+
+-- @case template_other_parameter_cannot_lend_an_empty_constraint compile-fail E0365
+use std/macro
+macro fn gather<Ready |> Macro::Sequence, Output>(
+    meta names: []str,
+    generate: macro fn(meta str) -> Output,
+) -> Output {
+    per names as name, macro {} as previous {
+        let current = generate(name)
+        macro { macro[previous] macro[current] }
+    }
+}
+macro fn members() -> Macro::Variants {
+    gather([], \name -> macro { Ready })
+}
+type sum Outcome { Start; macro(members()) }
+
+-- @case template_empty_fold_rejects_a_non_fragment_callback compile-fail E0301
+macro fn extras(meta names: []str) -> Macro::Variants {
+    names |> Template::each(\name -> 1)
+}
+type sum Empty { Start; macro(extras([])) }
+
+-- @case template_empty_fold_rejects_an_expression_template compile-fail E0301
+macro fn extras(meta names: []str) -> Macro::Variants {
+    names |> Template::each(\name -> macro { 7 })
+}
+type sum Empty { Start; macro(extras([])) }
+
+-- @case template_incompatible_arm_contracts compile-fail E0301
+macro fn by_name() -> Macro::Arms<State, str> {
+    macro { State::Idle -> "idle" }
+}
+macro fn by_rank() -> Macro::Arms<State, int> {
+    let first = by_name()
+    macro { macro[first] }
+}
+fn rank(state: State) -> int { match state { macro(by_rank()) } }
+
+-- @case template_allocates_distinct_generic_positions compile-fail E0301
+use std/macro
+macro fn gather<Left |> Macro::Sequence, Right |> Macro::Sequence>(
+    meta names: []str,
+    generate: macro fn(meta str) -> Right,
+) -> Left {
+    per names as name, macro {} as previous {
+        let current = generate(name)
+        macro { macro[previous] macro[current] }
+    }
+}
+macro fn members() -> Macro::Variants {
+    gather([], \name -> macro { Ready })
+}
+type sum Outcome { Start; macro(members()) }
+
+-- @case template_nonempty_variants_allow_empty_generation compile-pass
+use std/macro
+macro fn gather<Output |> Macro::Sequence>(
+    meta names: []str,
+    generate: macro fn(meta str) -> Output,
+) -> Output {
+    per names as name, macro {} as previous {
+        let current = generate(name)
+        macro { macro[previous] macro[current] }
+    }
+}
+macro fn members() -> Macro::Variants {
+    gather([], \name -> {
+        let identifier = Macro::identifier("not valid")
+        macro { macro[identifier] }
+    })
+}
+type sum Outcome { Start; macro(members()) }
+
+-- @case custom_descriptor_predicate_proves_sequence_capability run-pass backend=both
+use std/macro
+type fn Compatible<shape: Macro::Shape> -> bool {
+    shape.can_append && shape.minimum == 0
+}
+macro fn gather<Output |> Compatible>(
+    meta names: []str,
+    generate: macro fn(meta str) -> Output,
+) -> Output {
+    per names as name, macro {} as previous {
+        let current = generate(name)
+        macro { macro[previous] macro[current] }
+    }
+}
+macro fn members() -> Macro::Variants {
+    gather(["Left", "Right"], \name -> {
+        let identifier = Macro::identifier(name)
+        macro { macro[identifier] }
+    })
+}
+type sum Side { macro(members()) }
+fn main() -> () { assert(Side::Left != Side::Right) }
+
+-- @case empty_collection_still_checks_generator_input_mode compile-fail E0301
+macro fn gather(meta names: []str, generate: macro fn(str) -> Macro::Variants)
+    -> Macro::Variants {
+    per names as name, macro {} as previous {
+        let current = generate(name)
+        macro { macro[previous] macro[current] }
+    }
+}
+type sum Output { Start; macro(gather([], \name -> macro { Ready })) }
+
+-- @case empty_collection_still_checks_named_callback_input_type compile-fail E0301
+macro fn variant(meta number: int) -> Macro::Variants { macro { Ready } }
+macro fn gather(meta names: []str, generate: macro fn(meta str) -> Macro::Variants)
+    -> Macro::Variants {
+    per names as name, macro {} as previous {
+        let current = generate(name)
+        macro { macro[previous] macro[current] }
+    }
+}
+type sum Output { Start; macro(gather([], variant)) }
+
+-- @case empty_callback_must_match_inferred_use_after_let compile-fail E0301
+macro fn members(meta names: []str) -> Macro::Variants {
+    let fragments = names |> Template::each(\name -> macro {
+        fn read() @io -> U32
+    })
+    macro { macro[fragments] }
+}
+type sum Output { Start; macro(members([])) }

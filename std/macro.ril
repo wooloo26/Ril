@@ -1,0 +1,18 @@
+-- Static descriptions of template insertion positions.
+
+-- The kind of syntax accepted by an insertion position.
+pub type sum ShapeKind {
+    Expression
+    Statements
+    MatchArms
+    Variants
+    ForeignFunctions
+}
+
+-- Read-only structural information about an insertion position.
+pub type Shape = .{ kind: ShapeKind, minimum: Nat, can_append: bool }
+
+-- A sequence admits an empty template and concatenation within its category.
+pub type fn Sequence<shape: Shape> -> bool {
+    shape.minimum == 0 && shape.can_append
+}

@@ -616,6 +616,7 @@ pub struct File {
     trivia: Option<Arc<Vec<Trivia>>>,
     original: Option<Arc<File>>,
     expansion_budget: u64,
+    pub(crate) template_constraints: Arc<BTreeMap<Span, [bool; 5]>>,
     domain_planner: Option<domain::Planner>,
     input_widths: Arc<domain::InputWidths>,
     quote_checks: Arc<expansion::QuoteChecks>,
@@ -634,6 +635,7 @@ impl File {
             trivia: None,
             original: None,
             expansion_budget: lang_source::DEFAULT_STATIC_BUDGET,
+            template_constraints: Arc::default(),
             domain_planner: None,
             input_widths: Arc::default(),
             quote_checks: Arc::default(),
@@ -644,6 +646,12 @@ impl File {
     /// Syntax as supplied by the caller, before macro expansion.
     pub fn original(&self) -> &Self {
         self.original.as_deref().unwrap_or(self)
+    }
+
+    /// Admissibility of expression, statement, match arm, variant and
+    /// foreign declaration fragments at a resolved static constraint.
+    pub fn set_template_constraint(&mut self, guard: Span, accepted: [bool; 5]) {
+        Arc::make_mut(&mut self.template_constraints).insert(guard, accepted);
     }
 
     pub fn set_expansion_budget(&mut self, budget: Option<u64>) {

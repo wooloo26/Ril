@@ -1,19 +1,130 @@
 //! Static calls from compiler clients with an already resolved function and data arguments.
 
-use lang_hir::{DefinitionId, DefinitionKind};
+use lang_hir::{DefinitionId, DefinitionKind, ScopeId};
 use lang_source::{
     diag::{Code, Diagnostic},
     span::Span,
 };
-use lang_syntax::syntax::{Mode, StmtKind, Visibility};
+use lang_syntax::syntax::{Mode, StmtKind, TypeDefinition, TypeFnReturn, Visibility};
 
-use super::{Budget, Eval, Signal};
+use super::{Budget, Eval, Frame, Signal};
 use crate::{
-    AdtKind, BoundExpr, MemberMode, Ty, TypeRefinement, TypedProgram, Value,
+    AdtKind, BoundExpr, GenericValue, MemberMode, Ty, TypeRefinement, TypedProgram, Value,
     check::{Checker, Env, Phase},
 };
 
 impl TypedProgram {
+    /// Evaluate the actual predicates on macro generics, using only ordinary
+    /// static data. No callable or executable template crosses this boundary.
+    pub fn template_constraints<const N: usize>(
+        &self,
+        descriptor: DefinitionId,
+        shapes: &[Value; N],
+    ) -> Vec<(Span, [bool; N])> {
+        let definition = self.hir.definition(descriptor);
+        let owner = definition.name.span.file;
+        let Some(StmtKind::Type(declaration)) = definition
+            .stmt
+            .map(|statement| &self.hir.file(owner).ast.stmt(statement).value.kind)
+        else {
+            return Vec::new();
+        };
+        let TypeDefinition::Data(body) = declaration.definition else {
+            return Vec::new();
+        };
+        let mut checker = Checker::for_static_evaluation(self);
+        let mut environment = Env::new(owner, definition.scope);
+        environment.ctx.phase = Phase::TypeEval;
+        let descriptor = checker.type_expr(&mut environment, body);
+        if !checker.diagnostics.is_empty() {
+            return Vec::new();
+        }
+        let mut decisions = std::collections::HashMap::new();
+        let mut constraints = Vec::new();
+        for (guard, predicate, scope) in self.hir.template_predicates() {
+            let table = decisions.entry((predicate, scope)).or_insert_with(|| {
+                self.template_predicate_table(guard, predicate, scope, &descriptor, shapes)
+            });
+            if let Some(accepted) = *table {
+                constraints.push((guard, accepted));
+            }
+        }
+        constraints
+    }
+
+    fn template_predicate_table<const N: usize>(
+        &self,
+        guard: Span,
+        predicate: DefinitionId,
+        scope: ScopeId,
+        descriptor: &Ty,
+        shapes: &[Value; N],
+    ) -> Option<[bool; N]> {
+        let definition = self.hir.definition(predicate);
+        let owner = definition.name.span.file;
+        let statement = definition.stmt?;
+        let declaration = self.hir.file(owner).ast.stmt(statement);
+        let StmtKind::Type(declaration) = &declaration.value.kind else {
+            return None;
+        };
+        let TypeDefinition::Function(parameters, TypeFnReturn::Type(result), body) =
+            &declaration.definition
+        else {
+            return None;
+        };
+        let [parameter] = parameters.as_slice() else {
+            return None;
+        };
+        if !crate::forms::is_value_generic_param(parameter) {
+            return None;
+        }
+        let mut checker = Checker::for_static_evaluation(self);
+        let mut environment = Env::new(owner, definition.scope);
+        environment.ctx.phase = Phase::TypeEval;
+        environment.ctx.caller_scope = Some(scope);
+        environment.ctx.error_span = Some(guard);
+        environment.flags.require_concrete_types = true;
+        checker.check_target_availability(&environment, predicate, guard, None);
+        let domain = checker.value_generic_param_type(&mut environment, parameter)?;
+        if !matches!(domain, Ty::Record(_, false))
+            || !checker.equiv(&environment, &domain, descriptor)
+            || checker.type_expr(&mut environment, *result) != Ty::Bool
+            || !checker.diagnostics.is_empty()
+        {
+            return None;
+        }
+        let parameter_id = checker.resolve(parameter.name.span)?;
+        let mut budget = Budget::new(checker.budget);
+        let mut accepted = [false; N];
+        for (shape, answer) in shapes.iter().zip(&mut accepted) {
+            checker
+                .check_static_data(self, shape, &domain, guard, &mut budget)
+                .ok()?;
+            let value = GenericValue::Data(shape.clone());
+            let mut local = environment.clone();
+            local
+                .generics_mut()
+                .values
+                .insert(parameter_id, value.clone());
+            local
+                .generics_mut()
+                .value_param_tys
+                .insert(parameter_id, domain.clone());
+            checker.validate_static_checks(&mut local, parameter, &value, guard);
+            if !checker.diagnostics.is_empty() {
+                return None;
+            }
+            checker.guards.stack.push(predicate);
+            let evaluated = checker.evaluate(&mut local, &mut Frame::default(), *body, &mut budget);
+            checker.guards.stack.pop();
+            *answer = match evaluated {
+                Ok(Value::Bool(value)) | Err(Signal::Return(Value::Bool(value))) => value,
+                _ => return None,
+            };
+        }
+        checker.diagnostics.is_empty().then_some(accepted)
+    }
+
     /// Invoke an imported or local public module-level `meta fn` in this checked program.
     /// The caller supplies the resolved identity and a source location for diagnostics.
     /// The entry contract is deliberately first-order. Arguments are ordinary data,
