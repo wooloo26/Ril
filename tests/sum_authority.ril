@@ -1,0 +1,175 @@
+-- @suite sum_authority
+-- @default_stage access
+
+-- @prelude
+use std/test::assert
+
+type Cell = .{ var n: int }
+type sum Small { A(mut Cell) }
+type sum Large { ..Small; B }
+
+fn fresh(n: int) -> new Small { Small::A(Cell.{ var n }) }
+ref fn read(ref value: Small) -> int { match ref value { Small::A(ref cell) -> cell.n } }
+ref fn inspect(ref value: Large) -> int {
+    match ref value {
+        Small::A(ref cell) -> cell.n
+        Large::B -> -1
+    }
+}
+mut fn bump(mut value: Large) -> () {
+    match mut value {
+        Small::A(mut cell) -> cell.n += 1
+        Large::B -> ()
+    }
+}
+^mut fn share(^mut source: Small) -> ^mut(source) Large { source }
+
+-- @case widening_and_subset_matching_preserve_the_original_root run-pass backend=both
+type Alias = Small
+ref fn view(ref source: Alias) -> ref(source) Large {
+    let ref wider: Large = source
+    wider
+}
+ref fn narrow(ref source: Large) -> ref(source) Small {
+    match ref source {
+        Small as ref value -> value
+        Large::B -> panic("expected a subset")
+    }
+}
+fn main() -> () {
+    let mut source = fresh(7)
+    let ref wider = view(ref source)
+    let ref original = narrow(ref wider)
+    let ^mut writer = share(^mut source)
+    bump(mut writer)
+    assert(read(ref source) == 8)
+    assert(inspect(ref wider) == 8)
+    assert(read(ref original) == 8)
+}
+
+-- @case rebinding_a_wider_slot_does_not_change_the_original_tag run-pass backend=both
+fn main() -> () {
+    let mut source = fresh(7)
+    var ^mut wider = share(^mut source)
+    bump(mut wider)
+    let mut replacement: Large = Large::B
+    wider = ^mut replacement
+    bump(mut wider)
+    assert(read(ref source) == 8)
+    assert(inspect(ref wider) == -1)
+}
+
+-- @case fresh_values_and_new_containers_preserve_their_distinct_sources run-pass backend=both
+fn build() -> new Large { fresh(1) }
+ref fn hold(ref source: Small) -> new(ref source) .{ ref item: Large } {
+    .{ ref item: source }
+}
+^mut fn pair(^mut source: Small) -> new(^mut source) (^mut Large, int) {
+    (^mut source, 2)
+}
+fn main() -> () {
+    let mut own = build()
+    bump(mut own)
+    assert(inspect(ref own) == 2)
+    let mut source = fresh(12)
+    let ref holder = hold(ref source)
+    let (^mut writer, _) = pair(^mut source)
+    bump(mut writer)
+    assert(inspect(ref holder.item) == 13)
+    assert(read(ref source) == 13)
+}
+
+-- @case cannot_write_a_wider_tag_through_a_narrow_slot compile-fail E0301
+fn invalid() -> () {
+    let mut source = fresh(1)
+    let mut holder = .{ var ^mut item: source }
+    var ^mut wider = share(^mut source)
+    bump(mut wider)
+    let mut other: Large = Large::B
+    wider = ^mut other
+    bump(mut wider)
+    holder.item = ^mut wider
+}
+
+-- @case cannot_pass_a_narrow_slot_to_a_wider_writer compile-fail E0301
+type Narrow = .{ var ^mut item: Small }
+type Wide = .{ var ^mut item: Large }
+^mut fn replace(mut holder: Wide, ^mut replacement: Large) -> () {
+    holder.item = ^mut replacement
+}
+fn invalid() -> () {
+    let mut source = fresh(1)
+    let mut holder = Narrow.{ var ^mut item: source }
+    let mut replacement: Large = Large::B
+    replace(mut holder, ^mut replacement)
+}
+
+-- @case writer_cannot_replace_its_pinned_parameter compile-fail E0501
+mut fn invalid(mut value: Large) -> () {
+    bump(mut value)
+    value = Large::B
+}
+
+-- @case direct_mutable_arguments_are_invariant compile-fail E0301
+mut fn invalid(mut source: Small) -> () { bump(mut source) }
+
+-- @case shared_arguments_are_invariant compile-fail E0301
+^mut fn keep(^mut value: Large) -> ^mut(value) Large { value }
+^mut fn invalid(^mut source: Small) -> ^mut(source) Large { keep(^mut source) }
+
+-- @case widening_does_not_detach_the_callers_aliases compile-fail E0524
+mut fn observe(mut writer: Large, ref reader: Small) -> int {
+    bump(mut writer)
+    read(ref reader)
+}
+fn invalid() -> int {
+    let mut source = fresh(7)
+    let ^mut writer = share(^mut source)
+    observe(mut writer, ref source)
+}
+
+-- @case sharing_must_be_acknowledged_on_replacement compile-fail E0510
+fn invalid() -> () {
+    let mut source = fresh(1)
+    let mut replacement = fresh(2)
+    var ^mut wider: Large = source
+    bump(mut wider)
+    wider = replacement
+    bump(mut wider)
+}
+
+-- @case widening_cannot_create_a_second_exclusive_writer compile-fail E0510
+fn invalid() -> () {
+    let mut source = fresh(1)
+    let mut alias: Large = source
+    bump(mut alias)
+    match mut source { Small::A(mut cell) -> cell.n += 1 }
+}
+
+-- @case reassignable_source_cannot_anchor_a_widened_view compile-fail E0531
+fn invalid() -> () {
+    var source = fresh(1)
+    let ref wider: Large = source
+    source = fresh(2)
+    let _ = inspect(ref wider)
+}
+
+-- @case a_read_only_view_cannot_gain_write_access compile-fail E0520
+ref fn invalid(ref source: Small) -> () {
+    let ref wider: Large = source
+    bump(mut wider)
+}
+
+-- @case invalid_return_root_is_rejected compile-fail E0545
+ref fn invalid(ref source: Small, ref other: Small) -> ref(other) Large { source }
+
+-- @case widening_does_not_create_a_new_root compile-fail E0546
+ref fn invalid(ref source: Small) -> new Large { source }
+
+-- @case missing_live_contained_source compile-fail E0510
+ref fn invalid(ref source: Small) -> new .{ ref item: Large } {
+    .{ ref item: source }
+}
+
+-- @case missing_shared_contained_source compile-fail E0510
+^mut fn invalid(^mut source: Small) -> new (^mut Large, int) { (^mut source, 2) }

@@ -884,14 +884,17 @@ fn widen_demo(e: DbErr) -> ApiErr { e }
 - **Three inclusion operations** (when $Sub \preceq_{\text{sum}} Sup$):
   1. **Prefix `^` widening**: `^sub_res` widens `Err(sub_err)` to `Sup` in a function returning `!<T, Sup>`.
   2. **Contextual widening** applies at value boundaries with a known target sum. Typed bindings, assignment right-hand sides, arguments, return values, branches, tuple and record members, and constructor payloads such as `Err(e)` can receive a visible subset. Without a target the value retains its source type. An explicit `as` cannot widen a sum. Mutable aliases remain invariant. Unrelated sums, even with identical variants, are incompatible (`E0301`).
-  3. **Pattern subset matching (`Sub as binder`, `Sub`)**: Matches any variant belonging to `Sub` (with or without re-wrapping into `binder`).
+  3. **Pattern subset matching** (`Sub as binder`, `Sub`) tests whether the current tag belongs to `Sub`. A binder receives the matched value under the pattern's ordinary access rules.
 
-| Source authority of `e` | Subset pattern or contextual widening provenance rule |
+Widening and subset matching preserve the tag, payload and source identity. They allocate no wrapper and grant no additional authority. Aliases of the same root still overlap during calls. Rebinding a wider `var` slot selects a different value for that slot alone. A narrower writable slot cannot be passed to a wider writer or receive a tag outside its declared sum.
+
+| Source or use | Access and provenance |
 | :--- | :--- |
-| Deeply immutable `e` (or immutable-only payloads) | Produces an ordinary deeply immutable value |
-| `new`-qualified | Preserves unbound `new` qualification on the target sum |
-| Shared writable `^mut` (with mutable payload members) | Requires a `^mut` marker (`Sub as ^mut x` or `^mut e`, `E0510`). Returning records `-> new(^mut src)` |
-| `ref` / `mut` access (with live/mutable payload members) | Scoped access bounded by source's valid scope; forbids persistent `let ref` (`E0531`) and root `-> ref(src)` (`E0545`); contained return records `-> new(ref src)` |
+| Immutable snapshot | Stays immutable. Widening cannot manufacture a writer (`E0520`). |
+| Fresh value | May retain its existing `new` qualification. Widening an existing alias alone cannot justify a `new` result (`E0546`). |
+| Read-only view | An eligible pinned source may anchor a `let ref` binding. A reassignable source or unanchored temporary still fails `E0531`. A view rooted in the declared input can return as `-> ref(source)`. |
+| Shared writer | A shared root can return as `-> ^mut(source)`. The ordinary sharing markers apply at bindings, calls, and replacements. A second exclusive alias or an unmarked shared replacement fails `E0510`. |
+| New aggregate containing an existing source | Record the surviving dependencies with `-> new(ref source)` or `-> new(^mut source)` as appropriate. Omitting a required contained source fails `E0510`. |
 
 ### Nominal Types, Type Aliases, and Representation Visibility
 
@@ -2107,7 +2110,7 @@ test_defaults()
 | `-> T` | Value type, non-writable composite (`!Writable`), `meta fn` snapshot, or existing deeply immutable writable snapshot (`E0544` if all normal return paths of a named `fn` produce a `new`-qualified `Writable` value; `E0528`/`E0535` if live or writable) |
 | `-> new T` | `new`-qualified writable root with no independent surviving aliases into `new` subgraphs (`E0546` if `T` is non-writable or non-fresh); target selects modes for `new` subgraphs |
 | `-> new(ref y, ^mut z) T` | `new`-qualified writable root recording contained existing live read-only (`ref y`) and shared writable (`^mut z`) object sources; deeply immutable parameters are omitted (`E0529` if written) while still tracked internally in summaries |
-| `-> ref(x \| y) T` | Read-only view rooted in formal `x` or `y`'s call-entry graph (`E0545` on local or temporary sum-subset wrapper); when all contributing inputs are deeply immutable snapshots, the result attenuates to deeply immutable (`attenuate(immutable, ref) = immutable`), allowing plain `let` reception without `ref` (e.g. `Array::first`/`Array::last -> ref(xs) ?T`) |
+| `-> ref(x \| y) T` | Read-only view rooted in formal `x` or `y`'s call-entry graph (`E0545` on an unrelated root, local or temporary). When all contributing inputs are deeply immutable snapshots, the result attenuates to deeply immutable (`attenuate(immutable, ref) = immutable`), allowing plain `let` reception without `ref` (e.g. `Array::first`/`Array::last -> ref(xs) ?T`) |
 | `-> ^mut(x \| y) T` | Shared writable result rooted in `^mut` formal `x` or `y`'s call-entry graph (`E0545` on call-scoped `mut`) |
 | `-> via(x \| y) T` | Mode- and provenance-forwarding return of a named `via`-parameterized function naming its exact contributing `via` source parameter(s) (`E0412` without an enclosing `via` parameter, `E0545` if omitted or invalid, `E0529` if unused); `CallableType` and `with fn` write bare `-> via T` |
 
