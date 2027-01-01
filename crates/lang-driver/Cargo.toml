@@ -24,11 +24,11 @@ lang-cgen-native = { workspace = true, features = ["native-runtime"], optional =
 lang-cgen-c = { workspace = true, optional = true }
 lang-cgen-js = { workspace = true, optional = true }
 lang-cgen-py = { workspace = true, optional = true }
-num-bigint.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 tempfile.workspace = true
 
 [dev-dependencies]
+num-bigint.workspace = true
 lang-test.workspace = true

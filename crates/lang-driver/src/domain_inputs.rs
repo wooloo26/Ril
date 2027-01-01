@@ -5,11 +5,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use lang_access::iface::Export;
-use lang_hir::{File, domain::ProbeInput};
+use lang_hir::{File, Program};
 use lang_session::VirtualPackage;
 use lang_source::span::FileId;
-use lang_syntax::syntax::{Expr, ExprId, StmtKind};
-use lang_ty::{BoundExpr, ImportedTypeMeta, Ty, TypeRefinement, TypedProgram, Value};
+use lang_ty::{ImportedTypeMeta, TypedProgram, bit_layout};
 
 use super::{PreparedInputs, build_imported_tables};
 
@@ -35,73 +34,6 @@ impl<'a> From<&'a PreparedInputs> for Context<'a> {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-struct ValueType {
-    width: Option<usize>,
-    required_width: Option<usize>,
-}
-
-impl ValueType {
-    fn unsigned_width(ty: &Ty) -> Option<usize> {
-        if !matches!(ty.base_ty(), Ty::Int) {
-            return None;
-        }
-        ty.refinements().iter().find_map(|refinement| {
-            let TypeRefinement::IntRange {
-                lo: Some(BoundExpr::Const(0)),
-                hi: Some(BoundExpr::Const(upper)),
-                inclusive,
-            } = refinement
-            else {
-                return None;
-            };
-            let size = u128::try_from(*upper).ok()? + u128::from(*inclusive);
-            (size > 1 && size.is_power_of_two()).then(|| size.trailing_zeros() as usize)
-        })
-    }
-
-    fn observed(program: &TypedProgram, file: &File, value: ExprId) -> Self {
-        let expression = file.ast.expr(value);
-        let Some(actual) = program.types.get(&expression.span) else {
-            return Self::default();
-        };
-        if !matches!(actual.base_ty(), Ty::Int | Ty::Literal(Value::Int(_))) {
-            return Self::default();
-        }
-        // Branch facts affect the minimum width only. Prefer the binding's
-        // authoritative domain over a narrowed use of that same binding.
-        let declared = if let Expr::Path(path) = &expression.value {
-            program
-                .hir
-                .resolve(path.span)
-                .and_then(|resolution| resolution.definition())
-                .and_then(|definition| program.bindings.get(&definition))
-                .unwrap_or(actual)
-        } else {
-            actual
-        };
-        let width = Self::unsigned_width(declared);
-        let required_width = match program.proofs.expr_int_bounds.get(&expression.span) {
-            Some(&(lower, upper)) if lower >= 0 && upper >= lower => {
-                Some((i128::BITS - upper.leading_zeros()).max(1) as usize)
-            }
-            Some(_) => None,
-            None => width,
-        };
-        Self {
-            width,
-            required_width,
-        }
-    }
-}
-
-struct Observation {
-    position: usize,
-    input: ProbeInput,
-    value: ValueType,
-    uninitialized: bool,
-}
-
 pub(super) fn resolve(
     package: &VirtualPackage,
     entry: FileId,
@@ -113,83 +45,33 @@ pub(super) fn resolve(
         return contracts;
     }
     let diagnostics = super::declared_layouts::prepare(package, entry, files, &context);
-    for file in files.iter_mut() {
-        lang_hir::domain::plan_independent_inputs(file, package.target, crate::domain_plan::build);
-    }
-    // A completed layout can determine the type of another input. Rebuild
-    // the probe only after learning a new source slot, never on a blind retry.
-    let mut known = BTreeSet::new();
-    loop {
-        let mut progress = false;
-        let mut pending = false;
-        for observation in observe(package, entry, files, &context) {
-            let Observation {
-                position,
-                input,
-                value,
-                uninitialized,
-            } = observation;
-            let Some(file) = files.get_mut(position) else {
-                continue;
-            };
-            if uninitialized {
-                file.mark_uninitialized_input(input.invocation, input.index);
-                continue;
-            }
-            if value.required_width.is_none() {
-                pending = true;
-                continue;
-            }
-            if known.insert((input.invocation, input.index)) {
-                file.set_input_widths(
-                    input.invocation,
-                    input.index,
-                    value.width,
-                    value.required_width,
-                );
-                progress = true;
-            }
-        }
-        if !pending || !progress {
-            break;
-        }
-    }
-    for file in files {
-        file.set_domain_planner(crate::domain_plan::build);
-    }
+    bit_layout::prepare_inputs(
+        files,
+        package.target,
+        |temporary| lower(package, entry, temporary, &context),
+        |program| check(package, program, &context),
+    );
     diagnostics
 }
 
-fn observe(
+fn lower(
     package: &VirtualPackage,
     entry: FileId,
-    files: &[File],
+    temporary: Vec<File>,
     context: &Context<'_>,
-) -> Vec<Observation> {
-    if !files.iter().any(File::may_request_widths) {
-        return Vec::new();
-    }
-    let mut temporary = files.to_vec();
-    for file in &mut temporary {
-        file.begin_layout_probe(crate::domain_plan::build);
-    }
+) -> (Program, Vec<lang_source::diag::Diagnostic>) {
     // Call the lower layers directly. Re-entering the driver would probe
     // recursively and risk publishing a speculative program to its cache.
-    let (mut program, diagnostics) = lang_hir::lower_partial_with_packages(
+    lang_hir::lower_partial_with_packages(
         temporary,
         entry,
         package.target,
         context.package_names.clone(),
         package.dep_mounts.clone(),
-    );
-    if !program.files().any(File::has_layout_probes) {
-        return Vec::new();
-    }
-    let forward_references: Vec<_> = diagnostics
-        .iter()
-        .filter(|issue| issue.code == Some(lang_source::diag::Code::E0207))
-        .filter_map(|issue| issue.primary)
-        .collect();
+    )
+}
+
+fn check(package: &VirtualPackage, mut program: Program, context: &Context<'_>) -> TypedProgram {
     program.target_triple = package.triple.clone();
     program.set_resource_context(context.resources.clone());
     let imports = build_imported_tables(
@@ -199,55 +81,27 @@ fn observe(
         context.must_consume_params,
         context.type_meta,
     );
-    let (typed, _) = lang_ty::check_partial_with_imports(program, package.budget, imports);
-    let mut observations = Vec::new();
-    for (position, original) in files.iter().enumerate() {
-        let file = typed.hir.file(original.id);
-        if !file.has_layout_probes() {
-            continue;
-        }
-        for statement in file.ast.statements() {
-            if let StmtKind::Binding(binding) = &statement.value.kind
-                && let Some(value) = binding.value
-                && let Some(input) = file.layout_probe(statement.span)
-            {
-                // Forward and self references cannot gain a type in a later
-                // round. Preserve only this dependency status. Final lowering
-                // diagnoses it on the original operand.
-                let uninitialized = forward_references.iter().any(|span| {
-                    span.file == input.expression.file
-                        && input.expression.start <= span.start
-                        && span.end <= input.expression.end
-                });
-                observations.push(Observation {
-                    position,
-                    input,
-                    value: ValueType::observed(&typed, file, value),
-                    uninitialized,
-                });
-            }
-        }
-    }
-    observations
+    lang_ty::check_partial_with_imports(program, package.budget, imports).0
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bit_layout::InputWidth;
     use lang_session::Unit;
     use lang_syntax::{
         lexer,
         parser::{self, FileKind},
     };
 
-    fn inspect(source: &str) -> Result<Vec<ValueType>, String> {
+    fn inspect(source: &str) -> Result<Vec<InputWidth>, String> {
         let mut package = VirtualPackage::new(Unit::Lib);
         package.entry = "pkg/lib.ril".into();
         package.insert(package.entry.clone(), source.as_bytes().to_vec());
         inspect_package(&package)
     }
 
-    fn inspect_package(package: &VirtualPackage) -> Result<Vec<ValueType>, String> {
+    fn inspect_package(package: &VirtualPackage) -> Result<Vec<InputWidth>, String> {
         let prepared = crate::prepare_inputs(package, None);
         let entry = prepared.entry.ok_or("missing entry")?;
         let mut files = Vec::new();
@@ -264,14 +118,19 @@ mod tests {
             file.set_expansion_budget(package.budget);
             files.push(file);
         }
-        Ok(observe(package, entry, &files, &(&prepared).into())
-            .into_iter()
-            .map(|observation| observation.value)
-            .collect())
+        let context = (&prepared).into();
+        Ok(bit_layout::observe(
+            &files,
+            |temporary| lower(package, entry, temporary, &context),
+            |program| check(package, program, &context),
+        )
+        .into_iter()
+        .map(|observation| observation.value)
+        .collect())
     }
 
-    fn unsigned(width: usize) -> ValueType {
-        ValueType {
+    fn unsigned(width: usize) -> InputWidth {
+        InputWidth {
             width: Some(width),
             required_width: Some(width),
         }
@@ -311,11 +170,11 @@ fn checked(value: int) -> int {
         assert_eq!(
             inputs,
             [
-                ValueType {
+                InputWidth {
                     width: Some(8),
                     required_width: Some(4)
                 },
-                ValueType {
+                InputWidth {
                     width: None,
                     required_width: Some(4)
                 },
@@ -337,10 +196,10 @@ fn pick(value: Byte, integer: int, signed: I8) -> int {
         assert_eq!(
             inputs,
             [
-                ValueType::default(),
+                InputWidth::default(),
                 unsigned(8),
-                ValueType::default(),
-                ValueType::default()
+                InputWidth::default(),
+                InputWidth::default()
             ]
         );
         Ok(())
@@ -390,16 +249,16 @@ fn fields(value: 0..100, index: 1..=31, flags: 0..16) -> int {
         assert_eq!(
             inputs,
             [
-                ValueType {
+                InputWidth {
                     width: None,
                     required_width: Some(7)
                 },
-                ValueType {
+                InputWidth {
                     width: None,
                     required_width: Some(5)
                 },
                 unsigned(4),
-                ValueType {
+                InputWidth {
                     width: None,
                     required_width: Some(1)
                 },
@@ -448,7 +307,7 @@ fn gather(value: U8, other: U32, input: int) -> int {
 }
 ",
         )?;
-        assert_eq!(inputs, [unsigned(8), unsigned(32), ValueType::default()]);
+        assert_eq!(inputs, [unsigned(8), unsigned(32), InputWidth::default()]);
         Ok(())
     }
 

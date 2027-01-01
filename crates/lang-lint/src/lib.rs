@@ -642,7 +642,14 @@ pub fn lint_source(
     }
     let file =
         hir::File::new(source.clone(), kind, parsed.ast, lexed.tokens).with_trivia(lexed.trivia);
-    let (hir_prog, hir_diags) = hir::lower_partial(vec![file], id);
+    let mut files = vec![file];
+    lang_ty::bit_layout::prepare_inputs(
+        &mut files,
+        lang_source::target::CompileTarget::Native,
+        |temporary| hir::lower_partial(temporary, id),
+        |program| lang_ty::check_partial(program, None).0,
+    );
+    let (hir_prog, hir_diags) = hir::lower_partial(files, id);
     let (typed, ty_diags) = lang_ty::check_partial(hir_prog, None);
     let analysis = if hir_diags.is_empty() && ty_diags.is_empty() {
         Some(lang_access::check_partial(&typed).0)

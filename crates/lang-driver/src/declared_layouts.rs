@@ -9,9 +9,9 @@ use lang_source::{
     diag::{Code, Diagnostic},
     span::{FileId, Span},
 };
-use lang_ty::TypedProgram;
+use lang_ty::{TypedProgram, bit_layout};
 
-use super::{bit_layout, build_imported_tables, domain_inputs::Context, domain_plan};
+use super::{build_imported_tables, domain_inputs::Context};
 
 fn check_signature(
     program: &TypedProgram,
@@ -147,7 +147,7 @@ pub(super) fn prepare(
                     let target = package.target;
                     let budget = package.budget;
                     file.bind_layout(name, move |source, span, inputs, nodes| {
-                        domain_plan::build(
+                        bit_layout::build_plan(
                             source,
                             span,
                             target,
@@ -160,7 +160,7 @@ pub(super) fn prepare(
                 Ok(declaration) => {
                     let program = Arc::clone(&program);
                     file.bind_layout(name, move |source, span, inputs, nodes| {
-                        domain_plan::checked(source, nodes, inputs, span, |inputs| {
+                        bit_layout::checked_plan(source, nodes, inputs, span, |inputs| {
                             let view = bit_layout::View::from_tokens(source, inputs, nodes)?;
                             bit_layout::plan_with(
                                 &program,

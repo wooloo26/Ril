@@ -2,7 +2,10 @@
 //! Ril owns both grammars, layout planning and the choice of output contract.
 //! This module never evaluates host expressions or marks an operation as proved.
 
-pub use crate::domain_plan::build as build_plan;
+mod inputs;
+
+pub use crate::domain_plan::{build as build_plan, checked as checked_plan};
+pub use inputs::{InputWidth, Observation, observe, prepare_inputs};
 pub use lang_hir::domain::Argument as Input;
 use lang_hir::domain::strict_input;
 
@@ -11,6 +14,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+use crate::{TypedProgram, Value, tir::TirBinaryOp};
 use lang_source::{
     diag::{Code, Diagnostic},
     span::{SourceFile, Span},
@@ -22,7 +26,6 @@ use lang_syntax::{
     parser::{self, FileKind},
     syntax::{Literal, LiteralKind},
 };
-use lang_ty::{TypedProgram, Value, tir::TirBinaryOp};
 use num_bigint::{BigInt, Sign};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -253,7 +256,7 @@ pub(super) fn number(source: &SourceFile, token: lexer::Token) -> Result<BigInt,
         kind: LiteralKind::Int,
         text: token.text(source).to_owned(),
     };
-    match lang_ty::literal(&literal) {
+    match crate::literal(&literal) {
         Ok(Value::Int(value)) if value.sign() != Sign::Minus => Ok(value),
         _ => Err(Diagnostic::error(
             Code::E0120,
@@ -537,7 +540,7 @@ fn standard_planner(
     Ok(declaration.planner)
 }
 
-pub(super) fn plan_with(
+pub fn plan_with(
     program: &TypedProgram,
     caller: Span,
     function: lang_hir::DefinitionId,
@@ -603,7 +606,7 @@ fn dependencies(
     module.set_expansion_budget(budget);
     let hir = lang_hir::lower_for_target(vec![module], file, target)?;
     let planner = standard_planner(&hir, hir.file(file).source().span(0, 0))?;
-    let program = lang_ty::check_static_dependency(hir, budget, planner)?;
+    let program = crate::check_static_dependency(hir, budget, planner)?;
     let entry = Arc::new(Dependencies {
         target,
         budget,

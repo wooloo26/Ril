@@ -1,10 +1,12 @@
 #![forbid(unsafe_code)]
 
+pub mod bit_layout;
 mod captures;
 mod check;
 mod coverage;
 mod cow_table;
 mod display;
+mod domain_plan;
 pub mod effects;
 mod env;
 mod eval;

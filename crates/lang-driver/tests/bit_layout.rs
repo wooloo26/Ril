@@ -1,6 +1,3 @@
-use lang_driver::bit_layout::{
-    Computation, Expression, Input, Plan, Token, View, build_plan, plan_for_call,
-};
 use lang_hir::domain::{Expression as IntegerExpression, Operator};
 use lang_source::{
     diag::Code,
@@ -12,6 +9,9 @@ use lang_syntax::{
     macro_syntax::{MacroExpression, TokenGroup},
     parser::{self, FileKind},
     syntax::Expr,
+};
+use lang_ty::bit_layout::{
+    Computation, Expression, Input, Plan, Token, View, build_plan, plan_for_call,
 };
 use lang_ty::tir::TirBinaryOp;
 use num_bigint::BigInt;

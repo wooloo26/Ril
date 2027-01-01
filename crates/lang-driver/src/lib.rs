@@ -25,13 +25,11 @@ use lang_syntax::{
 };
 use lang_ty::{self as ty, TypedProgram};
 
-pub mod bit_layout;
 #[cfg(feature = "native")]
 pub mod c;
 mod declared_layouts;
 pub mod doc;
 mod domain_inputs;
-mod domain_plan;
 #[cfg(feature = "native")]
 mod ffi_c;
 #[cfg(feature = "native")]

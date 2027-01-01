@@ -1,6 +1,7 @@
 //! Translate the static layout into a restricted builder. In particular, a
 //! planner cannot manufacture an arbitrary Ril token, statement, or proof.
 use crate::bit_layout;
+use crate::tir::TirBinaryOp;
 use lang_hir::domain::{Argument, Expression, Operator, Plan};
 use lang_source::{
     diag::{Code, Diagnostic},
@@ -8,7 +9,6 @@ use lang_source::{
     target::CompileTarget,
 };
 use lang_syntax::macro_syntax::TokenTree;
-use lang_ty::tir::TirBinaryOp;
 use num_bigint::BigInt;
 
 fn translate(value: bit_layout::Expression, span: Span) -> Result<Expression, Diagnostic> {
@@ -57,7 +57,7 @@ pub fn build(
     })
 }
 
-pub(super) fn checked(
+pub fn checked(
     source: &SourceFile,
     nodes: &[TokenTree],
     inputs: Vec<Argument>,

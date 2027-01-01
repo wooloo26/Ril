@@ -175,31 +175,7 @@ pub(super) fn prepare(
                             .collect::<Result<Vec<_>, _>>()?;
                         let arguments = arguments
                             .into_iter()
-                            .map(|argument| match argument {
-                                TemplateInput::Data(data) => Ok(to_static(data)),
-                                TemplateInput::Inferred(view,invocation) => {
-                                    let contract=program.observed_input_type(view.authored(call.file))
-                                        .ok_or_else(||Diagnostic::error(Code::E0344,invocation,
-                                            "cannot infer the observed input's type before expansion")
-                                            .with_label(site,"the static helper requires a concrete type"))?;
-                                    Ok(Value::Observation(view,Some(Arc::new(contract))))
-                                }
-                                TemplateInput::Quoted(ty, view) => {
-                                    // The contract belongs to the original input, even when
-                                    // another generator shadows a type parameter of its own.
-                                    let outer = call.bindings.get(..1).unwrap_or_default();
-                                    let contract = signatures
-                                        .type_in(call.file, &call.file.ast, ty, outer)
-                                        .ok_or_else(|| {
-                                            Diagnostic::error(
-                                                Code::E0344,
-                                                site,
-                                                "cannot infer the observed input's type",
-                                            )
-                                        })?;
-                                    Ok(Value::Observation(view, Some(Arc::new(contract))))
-                                }
-                            })
+                            .map(|argument| signatures.static_input(&call, argument))
                             .collect::<Result<Vec<_>, Diagnostic>>()?;
                         let result = program
                             .evaluate_template_helper_with_types(
@@ -283,6 +259,46 @@ fn from_static(site: Span, value: Value) -> Result<TemplateData, Diagnostic> {
 struct Signatures(Arc<lang_ty::TypedProgram>);
 
 impl Signatures {
+    fn static_input(
+        &self,
+        call: &lang_hir::TemplateCall<'_>,
+        input: TemplateInput,
+    ) -> Result<Value, Diagnostic> {
+        let (view, contract) = match input {
+            TemplateInput::Data(data) => return Ok(to_static(data)),
+            TemplateInput::Inferred(view, invocation) => {
+                let contract = self
+                    .0
+                    .observed_input_type(view.authored(call.file))
+                    .ok_or_else(|| {
+                        Diagnostic::error(
+                            Code::E0344,
+                            invocation,
+                            "cannot infer the observed input's type before expansion",
+                        )
+                        .with_label(call.site, "the static helper requires a concrete type")
+                    })?;
+                (view, contract)
+            }
+            TemplateInput::Quoted(ty, view) => {
+                // The contract belongs to the original input, even when
+                // another generator shadows a type parameter of its own.
+                let outer = call.bindings.get(..1).unwrap_or_default();
+                let contract = self
+                    .type_in(call.file, &call.file.ast, ty, outer)
+                    .ok_or_else(|| {
+                        Diagnostic::error(
+                            Code::E0344,
+                            call.site,
+                            "cannot infer the observed input's type",
+                        )
+                    })?;
+                (view, contract)
+            }
+        };
+        Ok(Value::Observation(view, Some(Arc::new(contract))))
+    }
+
     fn signature_type(&self, file: &File, ty: lang_syntax::syntax::TypeId) -> Option<lang_ty::Ty> {
         self.type_in(file, &file.ast, ty, &[])
     }
