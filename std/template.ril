@@ -1,0 +1,16 @@
+-- Template combinators for statically known inputs.
+
+-- Generate fragments in input order, preserving the syntax category of the insertion.
+-- Empty input contributes no members. The enclosing construct checks the combined result.
+pub macro fn each<Element, Fragment |> Macro::Sequence>(
+    meta elements: []Element,
+    generate: macro fn(meta Element) -> Fragment,
+) -> Fragment {
+    per elements as element, macro {} as previous {
+        let current = generate(element)
+        macro {
+            macro[previous]
+            macro[current]
+        }
+    }
+}

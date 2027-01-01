@@ -112,12 +112,16 @@ fn lower_impl(
     };
     program.init_prelude();
     let mut expansion_errors = Vec::new();
-    for file in program.files.values_mut() {
-        let mut expanded = file.clone();
+    for id in program.files.keys().copied().collect::<Vec<_>>() {
+        let Some(mut expanded) = program.files.get(&id).cloned() else {
+            continue;
+        };
         match super::expansion::domain::expand(&mut expanded, target)
-            .and_then(|()| super::expansion::expand(&mut expanded))
+            .and_then(|()| super::expansion::expand(&mut expanded, &program))
         {
-            Ok(()) => *file = expanded,
+            Ok(()) => {
+                program.files.insert(id, expanded);
+            }
             Err(mut diagnostic) => {
                 expanded.project_diagnostic(&mut diagnostic);
                 expansion_errors.push(diagnostic);

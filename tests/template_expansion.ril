@@ -4,20 +4,7 @@
 -- @prelude
 use std/test::assert
 
-sub Template {
-    pub macro fn each<Element, Fragment |> Macro::Sequence>(
-        meta elements: []Element,
-        generate: macro fn(meta Element) -> Fragment,
-    ) -> Fragment {
-        per elements as element, macro {} as previous {
-            let current = generate(element)
-            macro {
-                macro[previous]
-                macro[current]
-            }
-        }
-    }
-}
+use std/template
 
 type sum State {
     Idle

@@ -2,6 +2,8 @@
 //! immutable parsed file remains available to source tools and interfaces.
 mod blocks;
 pub(crate) mod domain;
+pub(crate) mod imports;
+pub(crate) mod libraries;
 mod observation;
 pub(super) mod origins;
 mod templates;
@@ -17,7 +19,7 @@ use lang_syntax::{
         InputKind, MacroArgument, MacroCall, MacroDefinition, MacroExpression, MacroParameter,
         MacroParameterType, MacroPosition, TokenGroup, TokenTree,
     },
-    syntax::{Expr, ExprId, Mode, StmtKind, TypeId},
+    syntax::{Expr, ExprId, Mode, TypeId},
 };
 use origins::{Origin, Writer};
 use std::collections::{BTreeMap, BTreeSet};
@@ -378,7 +380,7 @@ fn expand_call(
 /// Expand outer calls first: a quoted argument need not be expanded at all.
 /// Each round uses the same normal parser, with no global state. A fresh
 /// context is assigned even to consecutive uses of the same template.
-pub(super) fn expand(file: &mut File) -> Result<(), Diagnostic> {
+pub(super) fn expand(file: &mut File, program: &crate::Program) -> Result<(), Diagnostic> {
     let mut context = 0;
     let mut remaining = BTreeMap::new();
     let mut ancestors = BTreeMap::new();
@@ -389,33 +391,10 @@ pub(super) fn expand(file: &mut File) -> Result<(), Diagnostic> {
     {
         return Ok(());
     }
+    let extra = libraries::attach(program, file)?;
     loop {
         let mut definitions = BTreeMap::new();
-        for &item in &file.ast.items {
-            let StmtKind::Macro(definition) = &file.ast.stmt(item).value.kind else {
-                continue;
-            };
-            let mut parameters = BTreeSet::new();
-            for parameter in &definition.parameters {
-                if !parameters.insert(&parameter.name.value) {
-                    return Err(Diagnostic::error(
-                        Code::E0203,
-                        parameter.name.span,
-                        "duplicate macro parameter",
-                    ));
-                }
-            }
-            if definitions
-                .insert(&definition.name.value, definition.as_ref())
-                .is_some()
-            {
-                return Err(Diagnostic::error(
-                    Code::E0203,
-                    definition.name.span,
-                    "duplicate macro definition",
-                ));
-            }
-        }
+        libraries::definitions(file, &file.ast.items, "", &mut definitions)?;
         let positions: BTreeMap<_, _> = file
             .ast
             .macro_insertions()
@@ -431,6 +410,7 @@ pub(super) fn expand(file: &mut File) -> Result<(), Diagnostic> {
             }
         }
         if calls.is_empty() {
+            libraries::detach(file, extra)?;
             file.isolate_quotations();
             return Ok(());
         }
@@ -456,18 +436,18 @@ pub(super) fn expand(file: &mut File) -> Result<(), Diagnostic> {
             {
                 tokens.next();
             }
-            let [segment] = call.path.segments.as_slice() else {
+            let name = call
+                .path
+                .segments
+                .iter()
+                .map(|segment| segment.name.value.as_str())
+                .collect::<Vec<_>>()
+                .join("::");
+            let Some(definition) = definitions.get(&name) else {
                 return Err(Diagnostic::error(
                     Code::E0204,
                     call.path.span,
-                    "unresolved macro path",
-                ));
-            };
-            let Some(definition) = definitions.get(&segment.name.value) else {
-                return Err(Diagnostic::error(
-                    Code::E0204,
-                    call.path.span,
-                    format!("unresolved macro '{}'", segment.name.value),
+                    format!("unresolved macro '{name}'"),
                 ));
             };
             context += 1;

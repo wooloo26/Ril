@@ -291,8 +291,11 @@ impl Writer {
         }
     }
 
-    pub(super) fn finish(self, file: &mut File) -> Result<(), Diagnostic> {
+    pub(super) fn finish(mut self, file: &mut File) -> Result<(), Diagnostic> {
         let source = SourceFile::from_bytes(file.id, file.path.clone(), self.text.as_bytes())?;
+        for token in &mut self.tokens {
+            token.span.file = file.id;
+        }
         let parsed = lang_syntax::parser::parse(&source, &self.tokens, file.kind);
         if file.original.is_none() {
             file.original = Some(Arc::new(file.clone()));

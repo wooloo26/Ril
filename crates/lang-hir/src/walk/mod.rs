@@ -323,7 +323,7 @@ impl Walk<'_> {
         let mut parts = path.segments.iter();
         let Some(first) = parts.next() else { return };
         let mut target = if first.name.value == "Super" {
-            self.super_scope(self.scope, &first.name)
+            self.super_scope(self.definition_scope(first.name.span), &first.name)
                 .map(Target::Module)
         } else {
             self.resolve_name(&first.name)
@@ -571,6 +571,31 @@ impl Walk<'_> {
         }
     }
 
+    fn definition_scope(&self, span: Span) -> ScopeId {
+        let origin = self.program.file(span.file).origin(span);
+        if origin.context == 0 {
+            return self.scope;
+        }
+        let source = origin.authored;
+        let Some(root) = self.program.roots.get(&source.file.0) else {
+            return self.scope;
+        };
+        let file = self.program.file(source.file);
+        self.program
+            .scopes
+            .iter()
+            .enumerate()
+            .filter(|(_, scope)| scope.file == source.file)
+            .filter_map(|(index, scope)| {
+                let statement = scope.sub_stmt?;
+                let bounds = file.authored_span(file.ast.stmt(statement).span);
+                (bounds.start <= source.start && source.end <= bounds.end)
+                    .then_some((bounds.end - bounds.start, ScopeId(index)))
+            })
+            .min_by_key(|(length, _)| *length)
+            .map_or(*root, |(_, scope)| scope)
+    }
+
     fn resolve_name(&mut self, name: &Name) -> Option<Target> {
         let file = self.program.file(name.span.file);
         let context = file.origin(name.span).context;
@@ -596,10 +621,8 @@ impl Walk<'_> {
             uninitialized =
                 uninitialized.or_else(|| frame.future.get(&name.value).filter(|id| visible(**id)));
         }
-        match self
-            .program
-            .lookup(self.scope, self.scope, name, Code::E0204)
-        {
+        let scope = self.definition_scope(name.span);
+        match self.program.lookup(scope, scope, name, Code::E0204) {
             Ok(target) => {
                 self.record(name, target);
                 return Some(target);

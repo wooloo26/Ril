@@ -36,7 +36,7 @@ impl Program {
                 let vis = stmt.value.visibility;
                 let span = self.import_span(import);
                 let mut revisit = matches!(import.target, ImportTarget::Glob);
-                let (namespace, targets) = match self.import_targets(scope, import) {
+                let (namespace, targets) = match self.import_targets(scope, import, vis) {
                     Ok(result) => result,
                     Err(err) => {
                         pending_errors.push(err);
@@ -44,6 +44,9 @@ impl Program {
                         continue;
                     }
                 };
+                // A same-named ordinary re-export may resolve after the
+                // compile-time-only binding on a subsequent pass.
+                revisit |= matches!(&import.target, ImportTarget::Items(items) if items.len() > targets.len());
                 if edges.insert((scope, span)) {
                     self.record_package_edge(scope, namespace, span);
                 }
@@ -281,6 +284,7 @@ impl Program {
         &self,
         scope: ScopeId,
         import: &Import,
+        visibility: Visibility,
     ) -> Result<(ScopeId, Vec<(Name, Entry)>), Diagnostic> {
         let mut namespace = scope;
         let mut path_vis = Visibility::Public;
@@ -493,7 +497,25 @@ impl Program {
             }
             ImportTarget::Items(items) => {
                 for (name, alias) in items {
-                    let entry = self.lookup_member(scope, namespace, name, Code::E0209)?;
+                    let entry = match self.lookup_member(scope, namespace, name, Code::E0209) {
+                        Ok(entry) => entry,
+                        Err(error) if error.code == Some(Code::E0209) => {
+                            // A macro-only import establishes a dependency but
+                            // has no runtime name or callable symbol to bind.
+                            if crate::expansion::imports::named_import(
+                                self,
+                                scope,
+                                namespace,
+                                name,
+                                visibility,
+                                item_path_vis,
+                            )? {
+                                continue;
+                            }
+                            return Err(error);
+                        }
+                        Err(error) => return Err(error),
+                    };
                     let mut target = entry.target;
                     if let Target::TypeAndModule(def, ns) = target
                         && self.is_same_or_ancestor(ns, scope)

@@ -1,0 +1,543 @@
+//! Resolve the compile-time namespace before ordinary declaration collection.
+//! Declaration identifiers refer to the original file, including for imports
+//! whose ordinary expression bodies have already been expanded.
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::PathBuf,
+};
+
+use lang_source::{
+    diag::{Code, Diagnostic},
+    span::{FileId, Span},
+};
+use lang_syntax::{
+    parser::FileKind,
+    syntax::{Import, ImportTarget, Name, StmtId, StmtKind, Visibility},
+};
+
+use crate::{File, Program, ScopeId, builtins, module_name};
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct ImportedMacro {
+    pub file: FileId,
+    pub declaration: StmtId,
+    pub name: String,
+}
+
+pub(crate) fn definition_file(program: &Program, id: FileId) -> Option<&File> {
+    program.files.get(&id.0).map(File::original).or_else(|| {
+        builtins::stdlib_modules()
+            .iter()
+            .find(|module| module.file.id == id)
+            .map(|module| &module.file)
+    })
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Binding {
+    file: FileId,
+    declaration: StmtId,
+    visibility: Visibility,
+}
+
+type Members = BTreeMap<String, Binding>;
+
+struct Index<'a> {
+    program: &'a Program,
+    modules: BTreeMap<PathBuf, &'a File>,
+    resolving: BTreeSet<FileId>,
+    resolved: BTreeMap<FileId, Members>,
+}
+
+fn mount(file: &File) -> &str {
+    file.path
+        .iter()
+        .next()
+        .and_then(|component| component.to_str())
+        .filter(|_| file.path.components().count() >= 2)
+        .unwrap_or("pkg")
+}
+
+fn qualify(prefix: &str, name: &str) -> String {
+    if prefix.is_empty() {
+        name.to_owned()
+    } else {
+        format!("{prefix}::{name}")
+    }
+}
+
+fn insert(
+    members: &mut Members,
+    key: String,
+    binding: Binding,
+    span: Span,
+) -> Result<(), Diagnostic> {
+    if let Some(previous) = members.get(&key)
+        && (previous.file != binding.file || previous.declaration != binding.declaration)
+    {
+        return Err(Diagnostic::error(
+            Code::E0203,
+            span,
+            format!("duplicate macro binding '{key}'"),
+        ));
+    }
+    members.insert(key, binding);
+    Ok(())
+}
+
+impl<'a> Index<'a> {
+    fn new(program: &'a Program) -> Self {
+        let mut modules = BTreeMap::new();
+        for module in builtins::stdlib_modules() {
+            modules.insert(PathBuf::from(module.import_key), &module.file);
+        }
+        for file in program
+            .files()
+            .filter(|file| file.kind != FileKind::Executable)
+        {
+            modules.insert(program.module_key_for(&file.path), file.original());
+        }
+        Self {
+            program,
+            modules,
+            resolving: BTreeSet::new(),
+            resolved: BTreeMap::new(),
+        }
+    }
+
+    fn target(&self, caller: &File, parts: &[Name]) -> Option<&'a File> {
+        let anchor = &parts.first()?.value;
+        let package = mount(caller);
+        let root = if anchor == "pkg" {
+            package
+        } else {
+            self.program
+                .dep_mounts
+                .get(&(package.to_owned(), anchor.clone()))
+                .map_or(anchor.as_str(), String::as_str)
+        };
+        let mut key = PathBuf::from(root);
+        key.extend(parts.iter().skip(1).map(|segment| &segment.value));
+        let file = *self.modules.get(&key)?;
+        if file.id == caller.id
+            || (file
+                .path
+                .file_stem()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.ends_with("_test"))
+                && !crate::is_test_module_path(&caller.path))
+        {
+            return None;
+        }
+        Some(file)
+    }
+
+    fn module(&mut self, file: &File) -> Result<Members, Diagnostic> {
+        if let Some(cached) = self.resolved.get(&file.id) {
+            return Ok(cached.clone());
+        }
+        if !self.resolving.insert(file.id) {
+            // Sibling files may import each other. Their direct declarations
+            // are visible even before any re-export is resolved.
+            return self.scope(file, &file.ast.items, false);
+        }
+        let members = self.scope(file, &file.ast.items, true)?;
+        self.resolving.remove(&file.id);
+        self.resolved.insert(file.id, members.clone());
+        Ok(members)
+    }
+
+    fn scope(
+        &mut self,
+        file: &File,
+        items: &[StmtId],
+        imports: bool,
+    ) -> Result<Members, Diagnostic> {
+        let mut members = Members::new();
+        let mut children = BTreeMap::new();
+        for &declaration in items {
+            let statement = file.ast.stmt(declaration);
+            let visibility = statement.value.visibility;
+            match &statement.value.kind {
+                StmtKind::Macro(definition) => {
+                    insert(
+                        &mut members,
+                        definition.name.value.clone(),
+                        Binding {
+                            file: file.id,
+                            declaration,
+                            visibility,
+                        },
+                        definition.name.span,
+                    )?;
+                }
+                StmtKind::Sub { name, items, .. } => {
+                    let child = self.scope(file, items, imports)?;
+                    for (key, &binding) in &child {
+                        if binding.visibility != Visibility::Private {
+                            insert(
+                                &mut members,
+                                qualify(&name.value, key),
+                                Binding {
+                                    visibility: binding.visibility.min(visibility),
+                                    ..binding
+                                },
+                                name.span,
+                            )?;
+                        }
+                    }
+                    children.insert(name.value.as_str(), child);
+                }
+                _ => {}
+            }
+        }
+        if !imports {
+            return Ok(members);
+        }
+        // Resolve file imports first so local selections may use aliases
+        // regardless of declaration order.
+        for file_import in [true, false] {
+            for &item in items {
+                let statement = file.ast.stmt(item);
+                let StmtKind::Import(import) = &statement.value.kind else {
+                    continue;
+                };
+                if import.file.is_some() != file_import {
+                    continue;
+                }
+                let (source, prefix, required_visibility) = if let Some(parts) = &import.file {
+                    let Some(target) = self.target(file, parts) else {
+                        continue;
+                    };
+                    (
+                        self.module(target)?,
+                        import.modules.as_slice(),
+                        if mount(target) == mount(file) {
+                            Visibility::Package
+                        } else {
+                            Visibility::Public
+                        },
+                    )
+                } else if let Some((first, tail)) = import.modules.split_first() {
+                    if let Some(child) = children.get(first.value.as_str()) {
+                        // A same-file facade may forward a public member of a
+                        // private sub without publishing the namespace itself.
+                        (child.clone(), tail, Visibility::Package)
+                    } else {
+                        (
+                            members.clone(),
+                            import.modules.as_slice(),
+                            Visibility::Private,
+                        )
+                    }
+                } else {
+                    continue;
+                };
+                Self::bind_import(
+                    &mut members,
+                    &source,
+                    import,
+                    prefix,
+                    required_visibility,
+                    statement.value.visibility,
+                    statement.span,
+                )?;
+            }
+        }
+        Ok(members)
+    }
+
+    fn bind_import(
+        members: &mut Members,
+        source: &Members,
+        import: &Import,
+        prefix: &[Name],
+        required_visibility: Visibility,
+        visibility: Visibility,
+        span: Span,
+    ) -> Result<(), Diagnostic> {
+        let path = prefix
+            .iter()
+            .map(|part| part.value.as_str())
+            .collect::<Vec<_>>()
+            .join("::");
+        let selected = match &import.target {
+            ImportTarget::Module(Some(alias)) => alias.value.clone(),
+            ImportTarget::Module(None) => {
+                if let Some(last) = import.modules.last() {
+                    last.value.clone()
+                } else if let Some(last) = import.file.as_ref().and_then(|parts| parts.last()) {
+                    module_name(last)?.value
+                } else {
+                    return Ok(());
+                }
+            }
+            _ => String::new(),
+        };
+        for (key, &binding) in source {
+            if required_visibility.max(visibility) > binding.visibility {
+                continue;
+            }
+            let relative = if path.is_empty() {
+                key.as_str()
+            } else if let Some(relative) = key
+                .strip_prefix(&path)
+                .and_then(|name| name.strip_prefix("::"))
+            {
+                relative
+            } else {
+                continue;
+            };
+            let imported = Binding {
+                visibility,
+                ..binding
+            };
+            match &import.target {
+                ImportTarget::Items(items) => {
+                    for (name, alias) in items {
+                        let local = alias.as_ref().unwrap_or(name);
+                        if relative == name.value {
+                            insert(members, local.value.clone(), imported, local.span)?;
+                        } else if let Some(tail) = relative
+                            .strip_prefix(&name.value)
+                            .and_then(|name| name.strip_prefix("::"))
+                        {
+                            insert(members, qualify(&local.value, tail), imported, local.span)?;
+                        }
+                    }
+                }
+                ImportTarget::Module(_) | ImportTarget::Glob => {
+                    insert(members, qualify(&selected, relative), imported, span)?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn visible_macros(
+    program: &Program,
+    caller: &File,
+) -> Result<BTreeMap<String, Vec<ImportedMacro>>, Diagnostic> {
+    let file = caller.original();
+    let mut visible = BTreeMap::<String, Vec<ImportedMacro>>::new();
+    for (path, binding) in Index::new(program).module(file)? {
+        let (alias, name) = path.rsplit_once("::").unwrap_or(("", &path));
+        if binding.file == file.id {
+            continue;
+        }
+        visible
+            .entry(alias.to_owned())
+            .or_default()
+            .push(ImportedMacro {
+                file: binding.file,
+                declaration: binding.declaration,
+                name: name.to_owned(),
+            });
+    }
+    Ok(visible)
+}
+
+/// Consult the macro namespace only after normal member resolution fails.
+pub(crate) fn named_import(
+    program: &Program,
+    caller: ScopeId,
+    namespace: ScopeId,
+    name: &Name,
+    visibility: Visibility,
+    path_visibility: Visibility,
+) -> Result<bool, Diagnostic> {
+    let source = program.scope(namespace);
+    let Some(file) = definition_file(program, source.file) else {
+        return Ok(false);
+    };
+    let mut index = Index::new(program);
+    let members = if program.roots.get(&source.file.0) == Some(&namespace) {
+        index.module(file)?
+    } else if let Some(sub) = source.sub_stmt {
+        let expanded = program.file(source.file);
+        let StmtKind::Sub { items, .. } = &expanded.ast.stmt(sub).value.kind else {
+            return Ok(false);
+        };
+        index.scope(expanded, items, true)?
+    } else {
+        return Ok(false);
+    };
+    let Some(binding) = members.get(&name.value) else {
+        return Ok(false);
+    };
+    let allowed = match binding.visibility {
+        Visibility::Public => true,
+        Visibility::Package => source.package == program.scope(caller).package,
+        Visibility::Private => program.is_same_or_ancestor(namespace, caller),
+    };
+    if !allowed || visibility > binding.visibility.min(path_visibility) {
+        return Err(Diagnostic::error(
+            Code::E0201,
+            name.span,
+            format!("macro '{}' is private to its defining scope", name.value),
+        ));
+    }
+    Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lang_source::{span::SourceFile, target::CompileTarget};
+    use lang_syntax::{lexer, parser};
+
+    fn build(files: &[(&str, &str)]) -> Result<(Program, Vec<Diagnostic>), String> {
+        let mut inputs = Vec::new();
+        for &(path, source) in files {
+            let path = PathBuf::from(path);
+            let kind = if path.extension().is_some_and(|ext| ext == "rili") {
+                FileKind::Interface
+            } else {
+                FileKind::Module
+            };
+            let source = SourceFile::from_bytes(FileId::from_path(&path), path, source.as_bytes())
+                .map_err(|error| error.to_string())?;
+            let tokens = lexer::lex(&source).map_err(|error| error.to_string())?;
+            let ast = parser::parse(&source, &tokens, kind).map_err(|error| error.to_string())?;
+            inputs.push(File::new(source, kind, ast, tokens));
+        }
+        let entry = inputs.first().ok_or("no files")?.id;
+        Ok(crate::lower_partial_with_packages(
+            inputs,
+            entry,
+            CompileTarget::Native,
+            BTreeMap::from([("vendor".into(), "wire".into())]),
+            BTreeMap::from([(("pkg".into(), "protocol".into()), "vendor".into())]),
+        ))
+    }
+
+    fn names(program: &Program) -> Result<BTreeMap<String, Vec<String>>, String> {
+        let imported = visible_macros(program, program.file(program.entry))
+            .map_err(|error| error.to_string())?;
+        let mut names = BTreeMap::new();
+        for (alias, definitions) in imported {
+            let mut local_names = Vec::new();
+            for definition in definitions {
+                let file = definition_file(program, definition.file).ok_or("no definition file")?;
+                assert!(matches!(
+                    file.ast.stmt(definition.declaration).value.kind,
+                    StmtKind::Macro(_)
+                ));
+                local_names.push(definition.name);
+            }
+            names.insert(alias, local_names);
+        }
+        Ok(names)
+    }
+
+    #[test]
+    fn mounted_interfaces_preserve_public_submodules_and_aliases() -> Result<(), String> {
+        let (program, diagnostics) = build(&[
+            (
+                "pkg/root.ril",
+                "use protocol as Packet\nuse protocol::Flags::(ready as decode)\nuse pkg/facade\nuse std/template",
+            ),
+            (
+                "vendor/wire.rili",
+                "pub sub Flags { pub macro fn ready(value: int) -> int { macro { value } } }\npub macro fn wrap(value: int) -> int { macro { value } }\npkg macro fn local() -> int { macro { 1 } }",
+            ),
+            (
+                "pkg/facade.ril",
+                "pub use protocol::Flags::(ready as published)",
+            ),
+            (
+                "std/template.ril",
+                "pub macro fn each(value: int) -> int { macro { value } }",
+            ),
+        ])?;
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        assert_eq!(
+            names(&program)?,
+            BTreeMap::from([
+                ("".to_owned(), vec!["decode".to_owned()]),
+                ("Packet".to_owned(), vec!["wrap".to_owned()]),
+                ("Packet::Flags".to_owned(), vec!["ready".to_owned()]),
+                ("Facade".to_owned(), vec!["published".to_owned()]),
+                ("Template".to_owned(), vec!["each".to_owned()]),
+            ])
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn macro_glob_filters_private_names_and_keeps_ordinary_functions() -> Result<(), String> {
+        let (program, diagnostics) = build(&[
+            (
+                "pkg/root.ril",
+                "use pkg/helpers::*\nfn run() -> int { shared() }\nsub Local { pub macro fn another() -> int { macro { 0 } } }",
+            ),
+            (
+                "pkg/helpers/helpers.ril",
+                "pub fn shared() -> int { 2 }\npub macro fn shared() -> int { macro { 1 } }\npkg macro fn local() -> int { macro { 3 } }\nmacro fn hidden() -> int { macro { 4 } }",
+            ),
+        ])?;
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        assert_eq!(
+            names(&program)?,
+            BTreeMap::from([("".into(), vec!["local".into(), "shared".into()])])
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn pure_macro_imports_respect_visibility_and_reexports() -> Result<(), String> {
+        for (statement, target, definition, code) in [
+            (
+                "use pkg/helpers::hidden",
+                "pkg/helpers.ril",
+                "macro fn hidden() -> int { macro { 1 } }",
+                Code::E0201,
+            ),
+            (
+                "pub use pkg/helpers::local",
+                "pkg/helpers.ril",
+                "pkg macro fn local() -> int { macro { 1 } }",
+                Code::E0201,
+            ),
+            (
+                "use protocol::local",
+                "vendor/wire.rili",
+                "pub fn marker() -> int\npkg macro fn local() -> int { macro { 1 } }",
+                Code::E0201,
+            ),
+            (
+                "use pkg/helpers::missing",
+                "pkg/helpers.ril",
+                "pub macro fn other() -> int { macro { 1 } }",
+                Code::E0209,
+            ),
+        ] {
+            let (_, diagnostics) = build(&[("pkg/root.ril", statement), (target, definition)])?;
+            assert!(
+                diagnostics
+                    .iter()
+                    .any(|diagnostic| diagnostic.code == Some(code)),
+                "{statement} produced {diagnostics:?}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_facade_can_export_a_macro_from_an_inline_private_submodule() -> Result<(), String> {
+        let (program, diagnostics) = build(&[
+            ("pkg/root.ril", "use pkg/facade::(external)"),
+            (
+                "pkg/facade.ril",
+                "sub Internal { pub macro fn inner() -> int { macro { 1 } } }\npub use Internal::(inner as external)",
+            ),
+        ])?;
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        assert_eq!(
+            names(&program)?,
+            BTreeMap::from([("".into(), vec!["external".into()])])
+        );
+        Ok(())
+    }
+}

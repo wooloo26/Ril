@@ -257,4 +257,13 @@ pub const STD_SOURCES: &[(&str, &str, &str, &str)] = &[
             "/../../std/bit_layout.ril"
         )),
     ),
+    (
+        "Template",
+        "std/template",
+        "std/template.ril",
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../std/template.ril"
+        )),
+    ),
 ];
