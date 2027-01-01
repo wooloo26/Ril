@@ -1,0 +1,247 @@
+-- @suite template_data_match
+-- @default_stage access
+
+-- @prelude
+use std/test::assert
+
+-- @case boolean_match_selects_an_expression run-pass backend=both
+meta fn select(value: bool) -> quote<int> {
+    match value {
+        true -> quote(1)
+        false -> quote(2)
+    }
+}
+fn main() -> () {
+    assert(macro(select(true)) == 1)
+    assert(macro(select(false)) == 2)
+}
+
+-- @case integer_binding_and_guard_use_lexical_values run-pass backend=both
+meta fn select(value: int, limit: int) -> quote<int> {
+    match value {
+        0 -> quote(0)
+        n if n > limit -> quote(n + limit)
+        n -> quote(n)
+    }
+}
+fn main() -> () {
+    assert(macro(select(0, 2)) == 0)
+    assert(macro(select(40, 2)) == 42)
+    assert(macro(select(2, 4)) == 2)
+}
+
+-- @case string_patterns_and_fallback run-pass backend=both
+meta fn select(name: str) -> quote<str> {
+    match name {
+        "foo" -> quote("first")
+        "bar" -> quote("second")
+        other -> quote(other)
+    }
+}
+fn main() -> () {
+    assert(macro(select("foo")) == "first")
+    assert(macro(select("bar")) == "second")
+    assert(macro(select("unchanged")) == "unchanged")
+}
+
+-- @case tuple_patterns_choose_bindings_in_order run-pass backend=both
+meta fn select(pair: (bool, int)) -> quote<int> {
+    match pair {
+        (true, n) if n > 0 -> quote(n)
+        (false, n) -> quote { n + 1 }
+        _ -> quote(0)
+    }
+}
+fn main() -> () {
+    assert(macro(select((true, 41))) == 41)
+    assert(macro(select((false, 41))) == 42)
+    assert(macro(select((true, 0))) == 0)
+}
+
+-- @case record_patterns_use_shorthand_and_nested_bindings run-pass backend=both
+type Row = .{ active: bool, index: int }
+meta fn select(row: Row) -> quote<int> {
+    match row {
+        .{ active: true, index } -> quote(index)
+        .{ active: false, index: value } -> quote(value + 1)
+    }
+}
+fn main() -> () {
+    assert(macro(select(.{ active: true, index: 21 })) == 21)
+    assert(macro(select(.{ active: false, index: 41 })) == 42)
+}
+
+-- @case nonexhaustive_data_match_rejected_even_for_a_matching_input compile-fail E0303
+meta fn select(value: bool) -> quote<int> {
+    match value { true -> quote(1) }
+}
+fn run() -> int { macro(select(true)) }
+
+-- @case guarded_fallback_does_not_cover_the_domain compile-fail E0303
+meta fn select(value: int) -> quote<int> {
+    match value { n if n > 0 -> quote(n) }
+}
+fn run() -> int { macro(select(42)) }
+
+-- @case unused_nonexhaustive_match_rejected compile-fail E0303
+meta fn select(value: str) -> quote<int> {
+    match value { "one" -> quote(1) }
+}
+
+-- @case mismatched_pattern_rejected compile-fail E0301
+meta fn select(value: bool) -> quote<int> {
+    match value { "wrong" -> quote(1); _ -> quote(0) }
+}
+fn run() -> int { macro(select(true)) }
+
+-- @case non_boolean_guard_rejected compile-fail E0301
+meta fn select(value: int) -> quote<int> {
+    match value { x if x -> quote(1); _ -> quote(0) }
+}
+fn run() -> int { macro(select(1)) }
+
+-- @case result_contract_covers_unselected_arms compile-fail E0301
+meta fn select(value: bool) -> quote<int> {
+    match value { true -> quote(1); false -> quote("bad") }
+}
+fn run() -> int { macro(select(true)) }
+
+-- @case failed_guard_keeps_outer_binding run-pass backend=both
+meta fn select(input: int, outer: int) -> quote<int> {
+    match input {
+        outer if outer == 0 -> quote(outer)
+        _ -> quote(outer)
+    }
+}
+fn main() -> () {
+    assert(macro(select(9, 42)) == 42)
+    assert(macro(select(0, 8)) == 0)
+}
+
+-- @case helper_guard_and_local_binding run-pass backend=both
+meta fn positive(value: int) -> bool { value > 0 }
+meta fn choose(value: int, offset: int) -> quote<int> {
+    let minimum = offset + 1
+    match value {
+        n if positive(n) && n >= minimum -> quote(n + minimum)
+        _ -> quote(0)
+    }
+}
+fn main() -> () {
+    assert(macro(choose(40, 1)) == 42)
+    assert(macro(choose(0, 1)) == 0)
+}
+
+-- @case nested_static_match_selects_only_the_chosen_arm run-pass backend=both
+meta fn select(value: (bool, int)) -> quote<int> {
+    match value {
+        (true, n) -> match n { 0 -> quote(10); other -> quote(other) }
+        _ -> quote(20)
+    }
+}
+fn main() -> () {
+    assert(macro(select((true, 42))) == 42)
+    assert(macro(select((false, 1))) == 20)
+}
+
+-- @case quoted_input_keeps_its_call_site_in_a_data_match run-pass backend=both
+meta fn choose(ok: bool, first: quote<int>, second: quote<int>) -> quote<int> {
+    match ok { true -> quote(quote[first]); false -> quote(quote[second]) }
+}
+fn main() -> () {
+    assert(macro(choose(true, quote(42), quote(7))) == 42)
+    assert(macro(choose(false, quote(7), quote(21 + 21))) == 42)
+}
+
+-- @case use_a_static_match_in_a_different_module run-pass backend=both
+sub Helpers {
+    pub meta fn select(value: int) -> quote<int> {
+        match value { 0 -> quote(42); other -> quote(other) }
+    }
+}
+fn main() -> () {
+    assert(macro(Helpers::select(0)) == 42)
+}
+
+-- @case guarded_record_arm_alone_is_incomplete compile-fail E0303
+meta fn select(row: .{ value: int }) -> quote<int> {
+    match row { .{ value } if value > 0 -> quote(value) }
+}
+fn run() -> int { macro(select(.{ value: 42 })) }
+
+-- @case missing_tuple_shape_is_incomplete compile-fail E0303
+meta fn select(value: (bool, str)) -> quote<int> {
+    match value { (true, _) -> quote(1) }
+}
+fn run() -> int { macro(select((true, "row"))) }
+
+-- @case data_match_inside_a_template_insertion run-pass backend=both
+quote fn select(meta value: bool) -> int {
+    quote[match value {
+        true -> quote(1)
+        false -> quote(2)
+    }]
+}
+fn main() -> () {
+    assert(macro(select(true)) == 1)
+    assert(macro(select(false)) == 2)
+}
+
+-- @case imported_match_uses_definition_scope run-pass backend=both unit=bin
+-- @file pkg/main.ril
+use pkg/other
+fn main() -> () {
+    if macro(Other::choose(("answer", 42))) != 42 {
+        panic("lost a binding")
+    }
+}
+-- @file pkg/other.ril
+pub meta fn choose(pair: (str, int)) -> quote<int> {
+    match pair { ("answer", number) -> quote(number); _ -> quote(0) }
+}
+
+-- @case range_match_with_wildcard run-pass backend=both
+meta fn classify(number: int) -> quote<str> {
+    match number { 0..10 -> quote("digit"); _ -> quote("other") }
+}
+fn main() -> () {
+    assert(macro(classify(4)) == "digit")
+    assert(macro(classify(10)) == "other")
+}
+
+-- @case a_guard_consumes_the_enclosing_expansion_budget compile-fail E0811 budget=100
+meta fn expensive(n: int) -> bool {
+    per 0..500, n as total { total + 1 } > 0
+}
+meta fn select(value: int) -> quote<int> {
+    match value {
+        n if expensive(n) -> quote(n)
+        _ -> quote(0)
+    }
+}
+fn run() -> int { macro(select(42)) }
+
+-- @case an_unreachable_guard_does_not_run run-pass backend=both budget=100
+meta fn expensive(n: int) -> bool {
+    per 0..500, n as total { total + 1 } > 0
+}
+meta fn select(value: int) -> quote<int> {
+    match value {
+        n if n == 42 -> quote(n)
+        n if expensive(n) -> quote(2)
+        _ -> quote(0)
+    }
+}
+fn main() -> () { assert(macro(select(42)) == 42) }
+
+-- @case ordinary_guard_binding_reaches_the_selected_arm run-pass backend=both
+meta fn select(pair: (int, bool)) -> quote<int> {
+    match pair {
+        value if let (n, true) = value -> quote(n)
+        _ -> quote(0)
+    }
+}
+fn main() -> () {
+    assert(macro(select((42, true))) == 42)
+    assert(macro(select((42, false))) == 0)
+}

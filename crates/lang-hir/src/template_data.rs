@@ -62,6 +62,13 @@ pub trait TemplateTypes: Send + Sync {
         expected: TypeId,
         value: &TemplateArgument<'_>,
     ) -> Option<bool>;
+    fn select_data_arm(
+        &self,
+        site: Span,
+        subject: TemplateData,
+        lookup: &dyn Fn(&str) -> Option<TemplateData>,
+        remaining: &mut u64,
+    ) -> Result<(usize, BTreeMap<String, TemplateData>), Diagnostic>;
 }
 
 #[derive(Clone)]

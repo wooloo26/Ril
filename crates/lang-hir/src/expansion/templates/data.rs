@@ -42,7 +42,7 @@ impl Value {
         })
     }
 
-    fn from_data(data: TemplateData) -> Self {
+    pub(super) fn from_data(data: TemplateData) -> Self {
         match data {
             TemplateData::Integer(number) => Self::Integer(number),
             TemplateData::String(text) => Self::String(text.into(), None),

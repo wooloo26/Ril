@@ -406,32 +406,48 @@ impl File {
                 continue;
             };
             omitted.push(keyword.span);
-            let body = if definition.is_template {
-                &definition.body
-            } else {
-                // A static helper returning a single quotation can be
-                // checked against the quoted result without instantiation.
-                let mut terms =
-                    definition.body.content.iter().filter(
-                        |t| !matches!(t,TokenTree::Token(token) if token.kind==Kind::Newline),
-                    );
-                let (Some(TokenTree::Token(keyword)), Some(TokenTree::Group(group)), None) =
-                    (terms.next(), terms.next(), terms.next())
-                else {
-                    continue;
-                };
-                if keyword.kind != Kind::Keyword(Kw::Quote)
-                    || !matches!(group.open.kind, Kind::LBrace | Kind::LParen)
+            // Check data matches as ordinary code, including all arms and
+            // guards. The provisional copy erases only the quotation wrappers.
+            let has_match = |body: &lang_syntax::macro_syntax::TokenGroup| {
+                body.content.iter().any(|term| {
+                    matches!(term, TokenTree::Token(token) if token.kind == Kind::Keyword(Kw::Match))
+                })
+            };
+            let mut terms =
+                definition.body.content.iter().filter(
+                    |t| !matches!(t, TokenTree::Token(token) if token.kind == Kind::Newline),
+                );
+            let wrapper = match (terms.next(), terms.next(), terms.next()) {
+                (Some(TokenTree::Token(keyword)), Some(TokenTree::Group(group)), None)
+                    if keyword.kind == Kind::Keyword(Kw::Quote) =>
                 {
-                    continue;
+                    Some((keyword, group))
                 }
-                omitted.push(keyword.span);
-                group
+                _ => None,
+            };
+            let (body, matching) = match wrapper {
+                Some((keyword, group))
+                    if definition.is_template
+                        && group.open.kind == Kind::LBracket
+                        && has_match(group) =>
+                {
+                    omitted.extend([keyword.span, group.open.span, group.close.span]);
+                    (group, true)
+                }
+                _ if definition.is_template => (&definition.body, false),
+                Some((keyword, group))
+                    if matches!(group.open.kind, Kind::LBrace | Kind::LParen) =>
+                {
+                    omitted.push(keyword.span);
+                    (group, false)
+                }
+                _ if has_match(&definition.body) => (&definition.body, true),
+                _ => continue,
             };
             // A direct insertion has the type of the parameter's quoted
             // result. Check the entire surrounding expression, including
             // operations after an insertion, in the ordinary checker.
-            if !self.direct_insertions(definition, body, &mut omitted) {
+            if !self.direct_insertions(definition, body, matching, &mut omitted) {
                 continue;
             }
             if !definition.is_template
@@ -490,15 +506,25 @@ impl File {
         &self,
         definition: &MacroDefinition,
         body: &lang_syntax::macro_syntax::TokenGroup,
+        matching: bool,
         omitted: &mut Vec<Span>,
     ) -> bool {
         let mut unwrapped = std::collections::BTreeSet::new();
         let mut tokens = self
             .tokens_in(body.contents_span())
             .iter()
-            .filter(|token| token.kind != Kind::Newline);
+            .filter(|token| token.kind != Kind::Newline)
+            .peekable();
         while let Some(token) = tokens.next() {
             match token.kind {
+                Kind::Keyword(Kw::Quote)
+                    if matching
+                        && tokens.peek().is_some_and(|token| {
+                            matches!(token.kind, Kind::LParen | Kind::LBrace)
+                        }) =>
+                {
+                    omitted.push(token.span);
+                }
                 Kind::Keyword(Kw::Quote) => {
                     let (Some(open), Some(name), Some(close)) =
                         (tokens.next(), tokens.next(), tokens.next())

@@ -24,6 +24,98 @@ enum StaticCaller<'a> {
 }
 
 impl TypedProgram {
+    /// Select one branch of an already checked data match. The template
+    /// owns the branch bodies. We never evaluate the quoted program.
+    pub fn select_template_arm(
+        &self,
+        site: Span,
+        subject: Value,
+        lookup: impl Fn(&str) -> Option<Value>,
+        remaining: &mut u64,
+    ) -> Result<(usize, std::collections::BTreeMap<String, Value>), Diagnostic> {
+        use lang_syntax::syntax::Expr;
+        let file = self
+            .hir
+            .files()
+            .find(|file| file.id == site.file)
+            .ok_or_else(|| {
+                Diagnostic::error(Code::E0810, site, "expected a match in this program")
+            })?;
+        let ast = &file.ast;
+        let Some(arms) = ast.expressions().find_map(|node| match &node.value {
+            Expr::Match { arms, .. } if file.token_source(node.span) == site => Some(arms),
+            _ => None,
+        }) else {
+            return Err(Diagnostic::error(
+                Code::E0810,
+                site,
+                "expected a checked data match",
+            ));
+        };
+        let mut checker = Checker::for_static_evaluation(self);
+        let mut environment = Env::new(site.file, self.hir.module_scope(site.file));
+        environment.ctx.phase = Phase::MetaValue;
+        environment.flags.require_concrete_types = true;
+        let limit = (*remaining).min(checker.budget);
+        let mut fuel = Budget::new(limit);
+        let result = (|| -> Eval<_> {
+            for (index, arm) in arms.iter().enumerate() {
+                let Some((pattern, guard, body)) = arm.as_case() else {
+                    return Err(Signal::Error(
+                        Code::E0810,
+                        site,
+                        "expected an ordinary data pattern",
+                    ));
+                };
+                let start = ast.pattern(pattern).span;
+                fuel.step(start)?;
+                let mut local = environment.clone();
+                let mut slots = Frame::default();
+                if !checker.value_pattern(&mut local, pattern, &subject, &mut slots.locals)? {
+                    continue;
+                }
+                if let Some(guard) = guard {
+                    for (_, id) in self.hir.references_within(guard.span) {
+                        let definition = self.hir.definition(id);
+                        if definition.kind == DefinitionKind::Local
+                            && let std::collections::hash_map::Entry::Vacant(slot) =
+                                slots.locals.entry(id)
+                            && let Some(value) = lookup(&definition.name.value)
+                        {
+                            slot.insert(value);
+                        }
+                    }
+                    if !checker.eval_condition(&mut local, &mut slots, guard, &mut fuel)? {
+                        continue;
+                    }
+                }
+                let end = ast.expr(body).span.start;
+                let bindings = slots
+                    .locals
+                    .into_iter()
+                    .filter_map(|(id, value)| {
+                        let name = &self.hir.definition(id).name;
+                        (name.span.file == site.file
+                            && name.span.start >= start.start
+                            && name.span.end <= end)
+                            .then_some((name.value.clone(), value))
+                    })
+                    .collect();
+                return Ok((index, bindings));
+            }
+            Err(Signal::Error(
+                Code::E0303,
+                site,
+                "no matching static pattern",
+            ))
+        })();
+        *remaining -= limit - fuel.remaining;
+        if let Some(error) = checker.diagnostics.into_iter().next() {
+            return Err(error);
+        }
+        result.map_err(|failure| failure.diagnostic(site))
+    }
+
     /// Initial fuel for a root static evaluation in this program.
     pub fn static_budget(&self) -> u64 {
         self.staging.static_budget

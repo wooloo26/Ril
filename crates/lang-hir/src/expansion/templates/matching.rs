@@ -1,5 +1,5 @@
-//! Domain patterns are ordinary Ril match arms. Match the balanced trees
-//! before committing any input bindings. A rejected guard has no effects.
+//! Data matches share ordinary static pattern and guard evaluation. Domain
+//! matches bind their balanced groups only after the guard succeeds.
 use super::super::body::Captures;
 use super::{Environment, Evaluator, Result, Value, error};
 use lang_source::{
@@ -23,7 +23,27 @@ impl Evaluator<'_> {
         span: Span,
     ) -> Result<Value> {
         let Value::Body(group) = subject else {
-            return Err(error(span, "expected a structured macro input"));
+            let evaluator = self
+                .file
+                .static_evaluator
+                .as_ref()
+                .ok_or_else(|| error(span, "expected a checked static match"))?;
+            let (index, bindings) = evaluator.1.select_data_arm(
+                self.file.token_source(span),
+                subject.data(span)?,
+                &|name| environment.get(name)?.data(span).ok(),
+                self.remaining,
+            )?;
+            let Some((_, _, body)) = arms.get(index).and_then(MatchArm::as_case) else {
+                return Err(error(span, "expected a static match arm"));
+            };
+            let mut local = environment.clone();
+            local.extend(
+                bindings
+                    .into_iter()
+                    .map(|(name, value)| (name, Value::from_data(value))),
+            );
+            return self.evaluate(tree, body, &local, context);
         };
         for arm in arms {
             let Some((pattern, guard, result)) = arm.as_case() else {

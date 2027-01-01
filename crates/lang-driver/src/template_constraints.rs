@@ -497,6 +497,26 @@ impl lang_hir::TemplateTypes for Signatures {
             data,
         ))
     }
+
+    fn select_data_arm(
+        &self,
+        site: Span,
+        subject: TemplateData,
+        lookup: &dyn Fn(&str) -> Option<TemplateData>,
+        remaining: &mut u64,
+    ) -> Result<(usize, std::collections::BTreeMap<String, TemplateData>), Diagnostic> {
+        let (index, bindings) = self.0.select_template_arm(
+            site,
+            to_static(subject),
+            |name| lookup(name).map(to_static),
+            remaining,
+        )?;
+        let data = bindings
+            .into_iter()
+            .map(|(key, value)| Ok((key, from_static(site, value)?)))
+            .collect::<Result<_, Diagnostic>>()?;
+        Ok((index, data))
+    }
 }
 
 /// Partial analysis goes on to check generated code even if there was a
