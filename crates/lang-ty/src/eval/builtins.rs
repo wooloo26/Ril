@@ -672,6 +672,7 @@ impl Checker<'_> {
                     | Ty::Entity(_)
                     | Ty::TypeFn { .. }
                     | Ty::Domain(_)
+                    | Ty::Fragment(..)
                     | Ty::Refined(..) => "Meta",
                 };
                 Ok(Value::Tag(tag.into(), Vec::new()))

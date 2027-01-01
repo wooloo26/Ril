@@ -646,7 +646,10 @@ impl Checker<'_> {
                         "type function type 'type fn(...) -> ...' is only valid in the static type layer",
                     );
                 }
-                if named
+                if named && env.ctx.phase == Phase::Runtime && ty.contains_fragment() {
+                    let span = param.name.as_ref().map_or(result_span, |name| name.span);
+                    self.error(Code::E0816, span, "runtime parameter cannot contain a code fragment");
+                } else if named
                     && !param.is_meta
                     && env.ctx.phase == Phase::Runtime
                     && ty.contains_type_value()

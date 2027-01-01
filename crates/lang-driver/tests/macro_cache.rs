@@ -45,6 +45,43 @@ fn success(client: &VirtualPackage) -> Result<(), String> {
     }
 }
 
+#[test]
+fn structural_aliases_round_trip_without_becoming_runtime_parameters() -> Result<(), String> {
+    let provider = r"
+use std/macro as Syntax
+pub type Generator = .{ name: str, generate: fn(str) -> Syntax::Variants }
+pub type Expression<T> = quote<T>
+pub meta fn label(generator: Generator) -> str { generator.name }
+";
+    let interface = publish(&library(provider))?;
+    for from_interface in [false, true] {
+        let mut client = VirtualPackage::new(Unit::Bin);
+        if from_interface {
+            install(&mut client, &interface)?;
+        } else {
+            client.insert("dep/lib.ril".into(), provider.as_bytes().to_vec());
+        }
+        client.insert(
+            client.entry.clone(),
+            b"use dep/lib\nmeta fn name(generator: Lib::Generator) -> str { Lib::label(generator) }\nfn main() -> () {}\n".to_vec(),
+        );
+        success(&client)?;
+        for ty in ["Lib::Generator", "Lib::Expression<int>"] {
+            client.insert(
+                client.entry.clone(),
+                format!("use dep/lib\nfn leak(value: {ty}) -> () {{}}\nfn main() -> () {{}}\n")
+                    .into_bytes(),
+            );
+            let diagnostics = Driver.check(&client, Stage::Access).result.diagnostics;
+            assert!(
+                diagnostics.iter().any(|d| d.code == Some(Code::E0816)),
+                "{ty}: {diagnostics:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
 const OBSERVER: &str = r"
 meta fn observe(value: quote<int>) -> quote<(str, int, int, int, int)> {
     let location = value.view.span

@@ -259,6 +259,7 @@ impl TypedProgram {
             | Ty::Callable(_)
             | Ty::TypeFn { .. }
             | Ty::TypeValue(_)
+            | Ty::Fragment(..)
             | Ty::SumSpec(_)
             | Ty::Entity(_) => TypeLayout::GcOnly,
             Ty::Refined(base, refs) => {
@@ -504,6 +505,7 @@ impl TypedProgram {
             | Ty::Callable(_)
             | Ty::TypeFn { .. }
             | Ty::TypeValue(_)
+            | Ty::Fragment(..)
             | Ty::SumSpec(_)
             | Ty::Entity(_) => None,
             Ty::Unit | Ty::Never | Ty::Bool | Ty::F32 => Some(0),
@@ -850,6 +852,7 @@ impl TypedProgram {
             | Ty::Callable(_)
             | Ty::TypeFn { .. }
             | Ty::TypeValue(_)
+            | Ty::Fragment(..)
             | Ty::SumSpec(_)
             | Ty::Entity(_) => Some(None),
             Ty::Refined(base, refs) => {

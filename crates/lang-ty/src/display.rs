@@ -309,6 +309,23 @@ impl Display<'_> {
             }
             Ty::TypeValue(Some(ty)) => write!(f, "type<{}>", show(ty)),
             Ty::TypeValue(None) => f.write_str("type"),
+            Ty::Fragment(kind, arguments) => {
+                use lang_syntax::macro_syntax::{FragmentKind, MacroPosition};
+                match kind {
+                    FragmentKind::Expression => f.write_str("quote"),
+                    FragmentKind::Position(MacroPosition::MatchArms) => f.write_str("Macro::Arms"),
+                    FragmentKind::Position(position) => write!(f, "Macro::{position:?}"),
+                }?;
+                if !arguments.is_empty() {
+                    f.write_str("<")?;
+                    for (index, argument) in arguments.iter().enumerate() {
+                        comma(f, index)?;
+                        write!(f, "{}", show(argument))?;
+                    }
+                    f.write_str(">")?;
+                }
+                Ok(())
+            }
             Ty::SumSpec(_) => f.write_str("sum { ... }"),
             Ty::Entity(_) => f.write_str("Entity"),
             Ty::Domain(members) => {

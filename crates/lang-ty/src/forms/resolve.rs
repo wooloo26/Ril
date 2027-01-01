@@ -24,7 +24,28 @@ impl Checker<'_> {
         let node = self.ast(env.ctx.file).ty(id);
         let ty = match &node.value {
             Type::Named(path) => {
-                if let Some((context, parameter)) = self
+                if let Some(kind) = self.hir.fragment_kind(path) {
+                    let mut arguments = Vec::new();
+                    for argument in path.segments.iter().flat_map(|part| &part.arguments) {
+                        let syntax::GenericArg::Type(ty) = argument else {
+                            self.error(
+                                Code::E0306,
+                                node.span,
+                                "a structural contract requires type arguments",
+                            );
+                            return Ty::Unknown;
+                        };
+                        arguments.push(self.type_expr(env, *ty));
+                    }
+                    if arguments.len() != kind.arity() {
+                        self.error(
+                            Code::E0314,
+                            node.span,
+                            format!("expected {} structural type arguments", kind.arity()),
+                        );
+                    }
+                    Ty::Fragment(kind, arguments)
+                } else if let Some((context, parameter)) = self
                     .hir
                     .file(env.ctx.file)
                     .inferred_template_parameter(path.span)

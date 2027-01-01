@@ -770,6 +770,7 @@ fn ty_has_unresolved(ty: &Ty) -> bool {
             params.iter().any(ty_has_unresolved) || ty_has_unresolved(result)
         }
         Ty::TypeValue(Some(inner)) => ty_has_unresolved(inner),
+        Ty::Fragment(_, arguments) => arguments.iter().any(ty_has_unresolved),
         Ty::SumSpec(variants) => variants
             .values()
             .any(|ms| ms.iter().any(|m| ty_has_unresolved(&m.ty))),

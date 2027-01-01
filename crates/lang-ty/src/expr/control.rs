@@ -212,7 +212,7 @@ impl Checker<'_> {
                 "type values cannot escape a compile-time meta expression into runtime code",
             );
             false
-        } else if !self.meta_exportable(&local, &norm, &mut HashSet::new()) {
+        } else if !self.meta_exportable(&local, &norm, &mut HashSet::new(), false) {
             self.error(
                 Code::E0816,
                 span,

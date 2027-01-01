@@ -352,6 +352,13 @@ impl<'a> Checker<'a> {
                             .iter()
                             .map(|(storage, ty)| {
                                 let member = self.member(variant_env, storage, *ty);
+                                if member.ty.contains_fragment() {
+                                    self.error(
+                                        Code::E0816,
+                                        self.ast(variant_env.ctx.file).ty(*ty).span,
+                                        "a sum payload cannot store a code fragment",
+                                    );
+                                }
                                 if member.mode.variable {
                                     self.error(
                                         Code::E0356,

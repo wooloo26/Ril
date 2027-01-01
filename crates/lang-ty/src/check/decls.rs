@@ -522,7 +522,7 @@ impl Checker<'_> {
             if call.result.contains_type_value() {
                 self.error(Code::E0816, span, "meta fn cannot return a type value");
             }
-            if !self.meta_exportable(&local, &call.result, &mut HashSet::new()) {
+            if !self.meta_exportable(&local, &call.result, &mut HashSet::new(), true) {
                 self.error(
                     Code::E0816,
                     span,
@@ -542,6 +542,12 @@ impl Checker<'_> {
                 Code::E0810,
                 span,
                 "type function type 'type fn(...) -> ...' is only valid in the static type layer",
+            );
+        } else if call.result.contains_fragment() {
+            self.error(
+                Code::E0816,
+                span,
+                "runtime callable cannot return a code fragment",
             );
         } else if call.result.contains_type_value() {
             self.error(
@@ -1583,6 +1589,14 @@ impl Checker<'_> {
                         node.span,
                         "type function type 'type fn(...) -> ...' is only valid in the static type layer",
                     );
+                } else if (*is_meta || local.ctx.phase == Phase::Runtime)
+                    && inferred.contains_fragment()
+                {
+                    self.error(
+                        Code::E0816,
+                        node.span,
+                        "a code fragment cannot escape into runtime or meta let storage",
+                    );
                 } else if inferred.contains_type_value()
                     && (*is_meta || local.ctx.phase == Phase::Runtime)
                 {
@@ -1591,7 +1605,9 @@ impl Checker<'_> {
                         node.span,
                         "type values cannot escape into runtime or meta let storage",
                     );
-                } else if *is_meta && !self.meta_exportable(local, &inferred, &mut HashSet::new()) {
+                } else if *is_meta
+                    && !self.meta_exportable(local, &inferred, &mut HashSet::new(), false)
+                {
                     self.error(
                         Code::E0816,
                         node.span,
@@ -1810,6 +1826,13 @@ impl Checker<'_> {
                             false
                         };
                         let representation = self.type_expr(&mut local, *ty);
+                        if nominal_adt.is_some() && representation.contains_fragment() {
+                            self.error(
+                                Code::E0816,
+                                self.ast(local.ctx.file).ty(*ty).span,
+                                "a nominal representation cannot store a code fragment",
+                            );
+                        }
                         if pushed_rep {
                             self.guards.rep_active.pop();
                         }
@@ -3367,7 +3390,10 @@ impl Checker<'_> {
         let ty = self.expr(&mut local, expression, None);
         let ty = self.normalize(&ty);
         let invalid = any_ty(&ty, &mut |part| matches!(part, Ty::Callable(_)));
-        let result = if ty.contains_type_value() {
+        let result = if ty.contains_fragment() {
+            self.error(Code::E0816, span, "metadata cannot contain a code fragment");
+            None
+        } else if ty.contains_type_value() {
             self.error(Code::E0816, span, "type value in metadata");
             None
         } else if invalid {

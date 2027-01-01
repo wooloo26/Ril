@@ -958,6 +958,7 @@ impl TypedProgram {
             | Ty::Never
             | Ty::TypeFn { .. }
             | Ty::TypeValue(_)
+            | Ty::Fragment(..)
             | Ty::SumSpec(_)
             | Ty::Entity(_) => Some(false),
             Ty::Param(_) | Ty::Infer(_) | Ty::Projection(..) | Ty::Computed(_) | Ty::Unknown => {
@@ -1206,6 +1207,7 @@ impl TypedProgram {
             | Ty::Never
             | Ty::TypeFn { .. }
             | Ty::TypeValue(_)
+            | Ty::Fragment(..)
             | Ty::SumSpec(_)
             | Ty::Entity(_) => Some(false),
             Ty::Param(_) | Ty::Infer(_) | Ty::Projection(..) | Ty::Computed(_) | Ty::Unknown => {
@@ -1350,6 +1352,7 @@ impl TypedProgram {
                 | Ty::Callable(_)
                 | Ty::TypeFn { .. }
                 | Ty::TypeValue(_)
+                | Ty::Fragment(..)
                 | Ty::SumSpec(_)
                 | Ty::Entity(_) => return Some(false),
                 Ty::Param(_)
@@ -1439,6 +1442,7 @@ impl TypedProgram {
             | Ty::Callable(_)
             | Ty::TypeFn { .. }
             | Ty::TypeValue(_)
+            | Ty::Fragment(..)
             | Ty::SumSpec(_)
             | Ty::Entity(_)
             | Ty::Domain(_) => false,
@@ -1680,6 +1684,7 @@ impl TypedProgram {
             }
             Ty::Refined(base, _) => self.is_thread_local_inner(base, active),
             Ty::TypeValue(_)
+            | Ty::Fragment(..)
             | Ty::SumSpec(_)
             | Ty::Entity(_)
             | Ty::TypeFn { .. }

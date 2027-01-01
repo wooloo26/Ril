@@ -1,0 +1,93 @@
+-- @suite structure_types
+-- @default_stage type
+
+-- @case a_generator_is_an_ordinary_static_record compile-pass
+use std/macro
+type Generator = .{ name: str, generate: fn(str) -> Macro::Variants }
+meta fn label(generator: Generator) -> str {
+    let callbacks = [generator.generate]
+    let callback: fn(str) -> Macro::Variants = callbacks[0]
+    let (name, copy) = (generator.name, callback)
+    let wrapped = \value: str -> copy(value)
+    let _ = wrapped(name)
+    name
+}
+
+-- @case quote_substitution_preserves_function_result_and_element_types compile-pass
+type Operation<T> = .{ value: quote<T>, transform: fn(quote<T>) -> quote<T> }
+meta fn check(operation: Operation<int>) -> int {
+    let result: quote<int> = operation.transform(operation.value)
+    let pair: (quote<int>, quote<int>) = (result, operation.value)
+    let _ = pair.1
+    1
+}
+
+-- @case macro_type_names_from_a_user_module_keep_their_identity compile-pass
+sub Macro { pub type Variants = int }
+fn copy(input: Macro::Variants) -> int { input }
+
+-- @case quote_result_types_must_agree compile-fail E0534
+meta fn check(produce: fn(int) -> quote<str>) -> int {
+    let other: fn(int) -> quote<int> = produce
+    let _ = other
+    0
+}
+
+-- @case static_alias_cannot_escape_to_runtime compile-fail E0816
+type Operations = .{ transform: fn(quote<int>) -> quote<int> }
+fn invalid(operations: Operations) -> () { let _ = operations }
+
+-- @case a_quoted_function_cannot_be_a_runtime_parameter compile-fail E0816
+fn invalid(action: quote<fn(int) -> int>) -> int { 0 }
+
+-- @case structural_types_require_their_own_argument_count compile-fail E0314
+type Invalid = .{ arms: Macro::Arms<int> }
+
+-- @case quoted_types_do_not_hide_missing_types compile-fail E0204
+type Invalid = quote<UnknownType>
+
+-- @case aliased_generators_can_pass_between_static_helpers compile-pass
+use std/macro as Structure
+type Generator = .{ generate: fn(str) -> Structure::Variants }
+meta fn relay(input: Generator) -> Generator { input }
+meta fn run(input: Generator) -> int {
+    let build = relay(input).generate
+    let _ = build("Enter")
+    1
+}
+
+-- @case quoted_function_and_function_returning_quotes_are_distinct compile-fail E0301
+meta fn check(make: quote<fn(int) -> int>) -> int {
+    let f: fn(int) -> quote<int> = make
+    let _ = f
+    0
+}
+
+-- @case arm_contracts_keep_both_subject_and_result_types compile-fail E0301
+meta fn wrong(input: Macro::Arms<int, str>) -> int {
+    let target: Macro::Arms<str, str> = input
+    let _ = target
+    0
+}
+
+-- @case empty_arrays_cannot_publish_static_fragments compile-fail E0816
+meta let NEVER_INSERTED: []quote<int> = []
+
+-- @case runtime_generic_cannot_hide_an_empty_structural_container compile-fail E0816
+fn count<T>(values: []T) -> int { len(values) }
+fn invalid() -> int { count<quote<int>>([]) }
+
+-- @case runtime_meta_parameter_does_not_accept_fragments compile-fail E0816
+fn invalid(meta values: []quote<int>) -> int { len(values) }
+
+-- @case nominal_wrappers_cannot_hide_fragments compile-fail E0816
+type nom Code(quote<int>)
+
+-- @case sum_payloads_cannot_hide_fragments compile-fail E0816
+type sum Action { Run(quote<int>) }
+
+-- @case static_fragments_cannot_be_attributes compile-fail E0816
+meta[Meta::AttributeSpec::(.{ targets: [Meta::AttributeTarget::Fn], unique: true })]
+type nom Tag([]quote<int>)
+meta[Tag::([])]
+fn invalid() -> () {}

@@ -140,6 +140,7 @@ impl Checker<'_> {
                 self.equiv(env, a, b) && self.normalize(a) == self.normalize(b)
             }
             (Ty::TypeValue(Some(_)), Ty::TypeValue(None)) => true,
+            (Ty::Fragment(..), Ty::Fragment(..)) => self.equiv(env, &actual, &expected),
             (Ty::Entity(Some(a)), Ty::Entity(Some(b))) => a == b,
             (Ty::Entity(_), Ty::Entity(None)) => true,
             (Ty::Domain(a), Ty::Domain(b)) => a.iter().all(|x| {
@@ -383,7 +384,9 @@ impl Checker<'_> {
             Ty::Set(e) => self.ty_mentions_param(e, param_id),
             Ty::Tuple(ms) => ms.iter().any(|m| self.ty_mentions_param(&m.ty, param_id)),
             Ty::Record(fs, _) => fs.values().any(|m| self.ty_mentions_param(&m.ty, param_id)),
-            Ty::Domain(ms) => ms.iter().any(|m| self.ty_mentions_param(m, param_id)),
+            Ty::Domain(ms) | Ty::Fragment(_, ms) => {
+                ms.iter().any(|m| self.ty_mentions_param(m, param_id))
+            }
             Ty::Callable(sig) => {
                 sig.parameters
                     .iter()
@@ -527,6 +530,9 @@ impl Checker<'_> {
                 })
                 .is_some_and(|found| found != &b && self.equiv(env, &a, found)),
             (Ty::TypeValue(Some(x)), Ty::TypeValue(Some(y))) => self.equiv(env, x, y),
+            (Ty::Fragment(left, x), Ty::Fragment(right, y)) if left == right => {
+                x.len() == y.len() && x.iter().zip(y).all(|(a, b)| self.equiv(env, a, b))
+            }
             (Ty::Domain(x), Ty::Domain(y)) => {
                 x.len() == y.len() && x.iter().zip(y).all(|(a, b)| self.equiv(env, a, b))
             }

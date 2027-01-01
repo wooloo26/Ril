@@ -222,6 +222,7 @@ pub enum Ty {
     Callable(Arc<Callable>),
     TypeFn { params: Vec<Ty>, result: Box<Ty> },
     TypeValue(Option<Box<Ty>>),
+    Fragment(lang_syntax::macro_syntax::FragmentKind, Vec<Ty>),
     SumSpec(BTreeMap<String, Vec<Member>>),
     Entity(Option<crate::value::QuotedEntity>),
     Domain(Vec<Ty>),
@@ -560,6 +561,10 @@ impl Ty {
         }
     }
 
+    pub(crate) fn contains_fragment(&self) -> bool {
+        crate::subst::any_ty(self, &mut |part| matches!(part, Self::Fragment(..)))
+    }
+
     pub fn contains_type_value(&self) -> bool {
         match self {
             Self::TypeValue(_) | Self::Entity(_) => true,
@@ -594,7 +599,9 @@ impl Ty {
             Self::Record(items, _) => items.values().any(|m| m.ty.contains_type_fn()),
             Self::Projection(inner, _) => inner.contains_type_fn(),
             Self::TypeValue(Some(inner)) => inner.contains_type_fn(),
-            Self::Domain(items) => items.iter().any(Self::contains_type_fn),
+            Self::Domain(items) | Self::Fragment(_, items) => {
+                items.iter().any(Self::contains_type_fn)
+            }
             Self::Adt(adt) => adt
                 .arguments
                 .iter()

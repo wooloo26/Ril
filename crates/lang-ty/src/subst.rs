@@ -150,7 +150,7 @@ pub(crate) fn visit_ty(ty: &Ty, f: &mut impl FnMut(&Ty) -> bool) {
             }
             visit_ty(result, f);
         }
-        Ty::Domain(items) => {
+        Ty::Domain(items) | Ty::Fragment(_, items) => {
             for item in items {
                 visit_ty(item, f);
             }
@@ -184,7 +184,7 @@ pub(crate) fn any_ty(ty: &Ty, f: &mut impl FnMut(&Ty) -> bool) -> bool {
             any_ty(inner, f)
         }
         Ty::TypeFn { params, result } => params.iter().any(|p| any_ty(p, f)) || any_ty(result, f),
-        Ty::Domain(items) => items.iter().any(|item| any_ty(item, f)),
+        Ty::Domain(items) | Ty::Fragment(_, items) => items.iter().any(|item| any_ty(item, f)),
         Ty::Callable(call) => {
             any_ty(&call.result, f) || call.parameters.iter().any(|p| any_ty(&p.ty, f))
         }
@@ -302,6 +302,9 @@ pub(crate) fn try_transform(ty: &Ty, f: &mut impl FnMut(&Ty) -> Option<Ty>) -> O
             })
         }
         Ty::Domain(items) => try_map_slice(items, |item| try_transform(item, f)).map(Ty::Domain),
+        Ty::Fragment(kind, args) => {
+            try_map_slice(args, |item| try_transform(item, f)).map(|args| Ty::Fragment(*kind, args))
+        }
         Ty::Refined(base, refs) => {
             try_transform(base, f).map(|new_base| Ty::with_refinements(new_base, refs.clone()))
         }

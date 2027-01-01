@@ -1,14 +1,88 @@
 use std::collections::HashSet;
 
 use lang_source::diag::Code;
+use lang_syntax::macro_syntax::{FragmentKind, MacroPosition};
 use lang_syntax::syntax::{
-    FieldTail, GenericArg, Name, RepVisibility, Storage, Type, TypeId, Visibility,
+    FieldTail, GenericArg, Name, Path, RepVisibility, Storage, Type, TypeId, Visibility,
 };
 
 use super::{Frame, Walk};
-use crate::DefinitionKind;
+use crate::{DefinitionKind, Program, Target};
+
+impl Program {
+    /// Recognise an intrinsic structural contract only after lexical resolution.
+    /// A user type with the same spelling retains its own declaration identity.
+    pub fn fragment_kind(&self, path: &Path) -> Option<FragmentKind> {
+        match path.segments.as_slice() {
+            [name] if name.name.value == "quote" => Some(FragmentKind::Expression),
+            [module, kind] if self.resolve(path.span).is_none() => {
+                let position = MacroPosition::from_type_name(&kind.name.value)?;
+                match self.resolve(module.name.span) {
+                    None if module.name.value == "Macro" => Some(FragmentKind::Position(position)),
+                    Some(target)
+                        if target.module().is_some_and(|scope| {
+                            self.modules.get(std::path::Path::new("std/macro")) == Some(&scope)
+                        }) =>
+                    {
+                        Some(FragmentKind::Position(position))
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+}
 
 impl Walk<'_> {
+    fn walk_fragment_type(&mut self, path: &Path) -> bool {
+        let arguments = match path.segments.as_slice() {
+            [name] if name.name.value == "quote" => &name.arguments,
+            [module, kind]
+                if module.arguments.is_empty()
+                    && MacroPosition::from_type_name(&kind.name.value).is_some() =>
+            {
+                let scope = self.definition_scope(module.name.span);
+                let target = self
+                    .frames
+                    .iter()
+                    .rev()
+                    .find_map(|frame| {
+                        frame
+                            .bound
+                            .get(&module.name.value)
+                            .copied()
+                            .map(Target::Def)
+                            .or_else(|| frame.imported.get(&module.name.value).copied())
+                    })
+                    .or_else(|| {
+                        self.program
+                            .lookup(scope, scope, &module.name, Code::E0204)
+                            .ok()
+                    });
+                if let Some(target) = target {
+                    let Some(namespace) = self.program.namespace(target) else {
+                        return false;
+                    };
+                    if self.program.modules.get(std::path::Path::new("std/macro"))
+                        != Some(&namespace)
+                    {
+                        return false;
+                    }
+                    self.record(&module.name, target);
+                } else if module.name.value != "Macro" {
+                    return false;
+                }
+                &kind.arguments
+            }
+            _ => return false,
+        };
+        for argument in arguments {
+            self.argument(argument);
+        }
+        true
+    }
+
     fn sum_literal_items(&mut self, items: &[lang_syntax::syntax::SumLiteralItem]) {
         for item in items {
             match item {
@@ -67,11 +141,12 @@ impl Walk<'_> {
     pub(super) fn ty(&mut self, id: TypeId) {
         match &self.ast.ty(id).value {
             Type::Named(path) => {
-                if self
-                    .program
-                    .file(path.span.file)
-                    .inferred_template_parameter(path.span)
-                    .is_none()
+                if !self.walk_fragment_type(path)
+                    && self
+                        .program
+                        .file(path.span.file)
+                        .inferred_template_parameter(path.span)
+                        .is_none()
                 {
                     self.path(path);
                 }

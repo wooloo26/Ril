@@ -1827,6 +1827,7 @@ impl<'a> Checker<'a> {
             | Ty::Never
             | Ty::TypeFn { .. }
             | Ty::TypeValue(_)
+            | Ty::Fragment(..)
             | Ty::SumSpec(_)
             | Ty::Entity(_) => Some(false),
             Ty::Refined(base, _) => self.carries_inherent_live_authority_ty(env, base),
@@ -2210,6 +2211,7 @@ impl<'a> Checker<'a> {
             | Ty::Never
             | Ty::TypeFn { .. }
             | Ty::TypeValue(_)
+            | Ty::Fragment(..)
             | Ty::SumSpec(_)
             | Ty::Entity(_) => Some(false),
             Ty::Refined(base, _) => self.is_writable_ty(env, base),
@@ -2392,6 +2394,7 @@ impl<'a> Checker<'a> {
             | Ty::Callable(_)
             | Ty::TypeFn { .. }
             | Ty::TypeValue(_)
+            | Ty::Fragment(..)
             | Ty::SumSpec(_)
             | Ty::Entity(_) => Some(false),
             Ty::Refined(base, _) => self.is_composite_ty(env, base),
@@ -2773,6 +2776,7 @@ impl<'a> Checker<'a> {
             | Ty::Str
             | Ty::Bytes
             | Ty::TypeValue(_)
+            | Ty::Fragment(..)
             | Ty::SumSpec(_)
             | Ty::Entity(_)
             | Ty::TypeFn { .. }
@@ -3121,6 +3125,7 @@ impl<'a> Checker<'a> {
             | Ty::Set(_)
             | Ty::TypeFn { .. }
             | Ty::TypeValue(_)
+            | Ty::Fragment(..)
             | Ty::SumSpec(_)
             | Ty::Entity(_) => Some(None),
             Ty::Refined(base, refs) => {
@@ -3767,6 +3772,7 @@ impl<'a> Checker<'a> {
             | Ty::Projection(..)
             | Ty::Computed(_)
             | Ty::TypeValue(_)
+            | Ty::Fragment(..)
             | Ty::SumSpec(_)
             | Ty::Entity(_)
             | Ty::Unknown => false,

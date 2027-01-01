@@ -738,26 +738,39 @@ impl Checker<'_> {
         env: &Env,
         ty: &Ty,
         seen: &mut HashSet<DefinitionId>,
+        static_result: bool,
     ) -> bool {
         match self.normalize(ty) {
-            Ty::Callable(_) | Ty::TypeValue(_) | Ty::Entity(_) => false,
+            // A generator result may stay in the active static computation.
+            // The same data may not become a constant or a runtime snapshot.
+            Ty::Fragment(..) => static_result,
+            Ty::Callable(call) => {
+                static_result
+                    && call.result.contains_fragment()
+                    && !call.is_linear
+                    && !call.has_live_state()
+                    && !call.open_effects
+                    && call.effects.is_empty()
+                    && call.effect_vars.is_empty()
+            }
+            Ty::TypeValue(_) | Ty::Entity(_) => false,
             Ty::Array(member) => {
                 !matches!(member.mode.mode, Mode::Mut | Mode::Shared | Mode::Ref)
-                    && self.meta_exportable(env, &member.ty, seen)
+                    && self.meta_exportable(env, &member.ty, seen, static_result)
             }
             Ty::Map(key, member) => {
                 !matches!(member.mode.mode, Mode::Mut | Mode::Shared | Mode::Ref)
-                    && self.meta_exportable(env, &key, seen)
-                    && self.meta_exportable(env, &member.ty, seen)
+                    && self.meta_exportable(env, &key, seen, static_result)
+                    && self.meta_exportable(env, &member.ty, seen, static_result)
             }
-            Ty::Set(elem) => self.meta_exportable(env, &elem, seen),
+            Ty::Set(elem) => self.meta_exportable(env, &elem, seen, static_result),
             Ty::Record(fields, _) => fields.values().all(|member| {
                 !matches!(member.mode.mode, Mode::Mut | Mode::Shared | Mode::Ref)
-                    && self.meta_exportable(env, &member.ty, seen)
+                    && self.meta_exportable(env, &member.ty, seen, static_result)
             }),
             Ty::Tuple(items) => items
                 .iter()
-                .all(|member| self.meta_exportable(env, &member.ty, seen)),
+                .all(|member| self.meta_exportable(env, &member.ty, seen, static_result)),
             Ty::Adt(adt) => {
                 if adt.is_linear {
                     return false;
@@ -775,10 +788,10 @@ impl Checker<'_> {
                         variants
                             .values()
                             .flatten()
-                            .all(|payload| self.meta_exportable(env, payload, seen))
+                            .all(|payload| self.meta_exportable(env, payload, seen, static_result))
                     }
                 } else if let Some(ty) = self.representation(env, &adt) {
-                    self.meta_exportable(env, &ty, seen)
+                    self.meta_exportable(env, &ty, seen, static_result)
                 } else if let Some(meta) = self.imported.type_meta.get(&adt.definition) {
                     meta.meta_exportable
                 } else {
@@ -789,7 +802,7 @@ impl Checker<'_> {
                 }
                 result
             }
-            Ty::Refined(base, _) => self.meta_exportable(env, &base, seen),
+            Ty::Refined(base, _) => self.meta_exportable(env, &base, seen, static_result),
             _ => true,
         }
     }
