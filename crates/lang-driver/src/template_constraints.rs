@@ -15,9 +15,56 @@ use lang_syntax::{
     syntax::{Expr, StmtKind},
 };
 use lang_ty::Value;
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
 use super::{build_imported_tables, domain_inputs::Context};
+
+fn contains(outer: Span, inner: Span) -> bool {
+    outer.file == inner.file && outer.start <= inner.start && inner.end <= outer.end
+}
+
+/// Only expressions projected from generator definitions may be executed.
+/// A callback at a call site can have a syntactically identical binding while
+/// still waiting for its enclosing type function to be instantiated.
+fn data_operands(
+    typed: &lang_ty::TypedProgram,
+    files: &[File],
+    contracts: &[Span],
+) -> BTreeMap<Span, lang_syntax::syntax::ExprId> {
+    let mut operands = BTreeMap::new();
+    for source in files {
+        let ranges: Vec<_> = source
+            .ast
+            .statements()
+            .filter_map(|node| {
+                let StmtKind::Macro(definition) = &node.value.kind else {
+                    return None;
+                };
+                (!definition.is_template && contracts.contains(&node.span)).then_some(node.span)
+            })
+            .collect();
+        if ranges.is_empty() {
+            continue;
+        }
+        let file = typed.hir.file(source.id);
+        let ast = &file.ast;
+        let bindings = ast.statements().filter_map(|node| match &node.value.kind {
+            StmtKind::Binding(binding) => binding.value,
+            _ => None,
+        });
+        let conditions = ast.expressions().filter_map(|node| match &node.value {
+            Expr::If { condition, .. } => condition.as_single_expr(),
+            _ => None,
+        });
+        for id in bindings.chain(conditions) {
+            let span = file.token_source(ast.expr(id).span);
+            if ranges.iter().any(|&range| contains(range, span)) {
+                operands.insert(span, id);
+            }
+        }
+    }
+    operands
+}
 
 fn descriptors() -> [Value; TEMPLATE_SHAPES.len()] {
     TEMPLATE_SHAPES.map(|(kind, minimum, can_append)| {
@@ -87,9 +134,15 @@ pub(super) fn prepare(
     );
     let (typed, errors) = lang_ty::check_partial_with_imports(program, package.budget, imports);
     diagnostics.extend(errors);
+    let operands = data_operands(&typed, files, &spans);
     // The probe has no knowledge of generated declarations or of the caller's
     // path conditions. Report only intrinsic declaration errors from its body.
     diagnostics.retain(|issue| {
+        if issue.code == Some(Code::E0361) {
+            return issue
+                .primary
+                .is_some_and(|point| operands.keys().any(|&site| contains(site, point)));
+        }
         matches!(
             issue.code,
             Some(
@@ -97,6 +150,7 @@ pub(super) fn prepare(
                     | Code::E0301
                     | Code::E0314
                     | Code::E0306
+                    | Code::E0327
                     | Code::E0352
                     | Code::E0303
                     | Code::E0364
@@ -144,7 +198,11 @@ pub(super) fn prepare(
     let constraints = descriptor
         .map(|descriptor| typed.template_constraints(descriptor, &descriptors()))
         .unwrap_or_default();
-    let program = Arc::new(typed);
+    let signatures = Signatures {
+        program: Arc::new(typed),
+        operands: Arc::new(operands),
+        diagnostics: diagnostics.clone().into(),
+    };
     for file in files {
         if file
             .ast
@@ -152,12 +210,11 @@ pub(super) fn prepare(
             .any(|node| matches!(node.value, Expr::Macro(_)))
         {
             {
-                let program = Arc::clone(&program);
+                let signatures = signatures.clone();
                 file.bind_static_evaluator(
-                    Signatures(Arc::clone(&program)),
+                    signatures.clone(),
                     move |call, arguments, remaining| {
                         let site = call.site;
-                        let signatures = Signatures(Arc::clone(&program));
                         let types = call
                             .types
                             .iter()
@@ -177,7 +234,8 @@ pub(super) fn prepare(
                             .into_iter()
                             .map(|argument| signatures.static_input(&call, argument))
                             .collect::<Result<Vec<_>, Diagnostic>>()?;
-                        let result = program
+                        let result = signatures
+                            .program
                             .evaluate_template_helper_with_types(
                                 site,
                                 call.path,
@@ -256,7 +314,12 @@ fn from_static(site: Span, value: Value) -> Result<TemplateData, Diagnostic> {
     })
 }
 
-struct Signatures(Arc<lang_ty::TypedProgram>);
+#[derive(Clone)]
+struct Signatures {
+    program: Arc<lang_ty::TypedProgram>,
+    operands: Arc<BTreeMap<Span, lang_syntax::syntax::ExprId>>,
+    diagnostics: Arc<[Diagnostic]>,
+}
 
 impl Signatures {
     fn static_input(
@@ -268,7 +331,7 @@ impl Signatures {
             TemplateInput::Data(data) => return Ok(to_static(data)),
             TemplateInput::Inferred(view, invocation) => {
                 let contract = self
-                    .0
+                    .program
                     .observed_input_type(view.authored(call.file))
                     .ok_or_else(|| {
                         Diagnostic::error(
@@ -366,7 +429,7 @@ impl Signatures {
 
     fn named_type(&self, file: &File, path: &lang_syntax::syntax::Path) -> Option<lang_ty::Ty> {
         use lang_syntax::syntax::{TypeDefinition, TypeKind};
-        let program = &self.0.hir;
+        let program = &self.program.hir;
         let id = program.template_function(file.token_source(path.span), path)?;
         let definition = program.definition(id);
         let source = program.file(definition.name.span.file);
@@ -379,12 +442,12 @@ impl Signatures {
         {
             let (owner, ty) = program.resolve_alias_ty(source.id, ty);
             let ast = &program.file(owner).ast;
-            if let Some(ty) = self.0.types.get(&ast.ty(ty).span)
+            if let Some(ty) = self.program.types.get(&ast.ty(ty).span)
                 && !matches!(ty, lang_ty::Ty::Unknown)
             {
                 return Some(ty.clone());
             }
-            return self.0.template_alias_type(owner, ty);
+            return self.program.template_alias_type(owner, ty);
         }
         // A nominal type's defining identity matters even if its unqualified
         // name and representation coincide with those from another package.
@@ -423,7 +486,7 @@ impl Signatures {
         use lang_ty::Ty;
         match (ty, item) {
             (_, TemplateArgument::Data(data)) => {
-                self.0
+                self.program
                     .template_accepts_value(site, ty, &to_static(data.clone()))
             }
             (Ty::Record(fields, false), TemplateArgument::Record(values)) => {
@@ -525,23 +588,48 @@ impl lang_hir::TemplateTypes for Signatures {
     ) -> bool {
         self.type_in(file, argument.0, argument.1, &[])
             .is_some_and(|ty| {
-                self.0
+                self.program
                     .template_type_guard(file.token_source(guard.span), guard, ty)
             })
     }
     fn accepts_data(
         &self,
         file: &File,
+        tree: &lang_syntax::syntax::Ast,
         expected: lang_syntax::syntax::TypeId,
         data: &TemplateArgument<'_>,
     ) -> Option<bool> {
-        let ty = self.signature_type(file, expected)?;
-        Some(self.conforms(
-            file,
-            file.token_source(file.ast.ty(expected).span),
-            &ty,
-            data,
-        ))
+        let ty = self.type_in(file, tree, expected, &[])?;
+        Some(self.conforms(file, file.token_source(tree.ty(expected).span), &ty, data))
+    }
+
+    fn evaluate_data(
+        &self,
+        site: Span,
+        lookup: &dyn Fn(&str) -> Option<TemplateData>,
+        helpers: &mut std::collections::BTreeMap<Span, lang_syntax::syntax::Path>,
+        remaining: &mut u64,
+    ) -> Result<Option<TemplateData>, Diagnostic> {
+        let Some(&id) = self.operands.get(&site) else {
+            return Ok(None);
+        };
+        if let Some(error) = self
+            .diagnostics
+            .iter()
+            .find(|issue| issue.primary.is_some_and(|point| contains(site, point)))
+        {
+            return Err(error.clone());
+        }
+        self.program
+            .evaluate_template_operand(
+                site,
+                id,
+                |name| lookup(name).map(to_static),
+                helpers,
+                remaining,
+            )
+            .and_then(|value| from_static(site, value))
+            .map(Some)
     }
 
     fn select_data_arm(
@@ -552,7 +640,7 @@ impl lang_hir::TemplateTypes for Signatures {
         helpers: &mut std::collections::BTreeMap<Span, lang_syntax::syntax::Path>,
         remaining: &mut u64,
     ) -> Result<(usize, std::collections::BTreeMap<String, TemplateData>), Diagnostic> {
-        let (index, bindings) = self.0.select_template_arm(
+        let (index, bindings) = self.program.select_template_arm(
             site,
             to_static(subject),
             |name| lookup(name).map(to_static),
@@ -567,8 +655,8 @@ impl lang_hir::TemplateTypes for Signatures {
     }
 }
 
-/// The declaration checker reports a missing pattern even when the current
-/// argument matches. A miss at expansion must not repeat that same error.
+/// A projected operand or guard can report the declaration error again
+/// during partial expansion. Keep independent errors from the caller.
 pub(super) fn merge_expansion_errors(
     issues: &mut Vec<Diagnostic>,
     contracts: Vec<Diagnostic>,
@@ -576,8 +664,7 @@ pub(super) fn merge_expansion_errors(
 ) {
     if !contracts.is_empty() {
         expansion.retain(|error| {
-            error.code != Some(Code::E0303)
-                || error.primary.is_none()
+            error.primary.is_none()
                 || !contracts.iter().any(|declaration| {
                     declaration.code == error.code && declaration.primary == error.primary
                 })

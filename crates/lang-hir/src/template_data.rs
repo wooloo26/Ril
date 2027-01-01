@@ -70,9 +70,17 @@ pub trait TemplateTypes: Send + Sync {
     fn accepts_data(
         &self,
         file: &File,
+        tree: &Ast,
         expected: TypeId,
         value: &TemplateArgument<'_>,
     ) -> Option<bool>;
+    fn evaluate_data(
+        &self,
+        site: Span,
+        lookup: &dyn Fn(&str) -> Option<TemplateData>,
+        helpers: &mut BTreeMap<Span, Path>,
+        remaining: &mut u64,
+    ) -> Result<Option<TemplateData>, Diagnostic>;
     fn select_data_arm(
         &self,
         site: Span,

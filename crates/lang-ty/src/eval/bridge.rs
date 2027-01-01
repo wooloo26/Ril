@@ -24,6 +24,87 @@ enum StaticCaller<'a> {
 }
 
 impl TypedProgram {
+    /// Bind only external locals from the lexical environment. Guards and
+    /// operands share the same dependency tracking and static call policy.
+    fn template_frame(
+        &self,
+        span: Span,
+        lookup: &impl Fn(&str) -> Option<Value>,
+        helpers: &mut std::collections::BTreeMap<Span, lang_syntax::syntax::Path>,
+        slots: &mut Frame,
+    ) -> Eval<()> {
+        use lang_syntax::syntax::Expr;
+        let file = self.hir.file(span.file);
+        for (reference, id) in self.hir.references_within(span) {
+            let definition = self.hir.definition(id);
+            if definition.kind == DefinitionKind::Function
+                && let Some(path) = file.ast.expressions().find_map(|expr| match &expr.value {
+                    Expr::Path(path) if path.span == reference => Some(path),
+                    _ => None,
+                })
+            {
+                if !self.hir.is_embedded_stdlib_file(definition.name.span.file)
+                    && let Some(statement) = definition.stmt
+                    && let StmtKind::Function(function) = &self
+                        .hir
+                        .file(definition.name.span.file)
+                        .ast
+                        .stmt(statement)
+                        .value
+                        .kind
+                    && !function.is_meta
+                {
+                    return Err(Signal::Error(
+                        Code::E0810,
+                        reference,
+                        "expected a meta function with a body",
+                    ));
+                }
+                helpers
+                    .entry(file.token_source(reference))
+                    .or_insert_with(|| path.clone());
+            }
+            if definition.kind == DefinitionKind::Local
+                && !(span.start <= definition.name.span.start
+                    && definition.name.span.end <= span.end)
+                && let std::collections::hash_map::Entry::Vacant(slot) = slots.locals.entry(id)
+                && let Some(value) = lookup(&definition.name.value)
+            {
+                slot.insert(value);
+            }
+        }
+        Ok(())
+    }
+
+    /// The projected AST contains checked binding expressions and conditions.
+    /// Never interpret a body obtained by stripping a quotation as data.
+    pub fn evaluate_template_operand(
+        &self,
+        site: Span,
+        id: lang_syntax::syntax::ExprId,
+        lookup: impl Fn(&str) -> Option<Value>,
+        helpers: &mut std::collections::BTreeMap<Span, lang_syntax::syntax::Path>,
+        remaining: &mut u64,
+    ) -> Result<Value, Diagnostic> {
+        let ast = &self.hir.file(site.file).ast;
+        let span = ast.expr(id).span;
+        let mut checker = Checker::for_static_evaluation(self);
+        let mut environment = Env::new(site.file, self.hir.module_scope(site.file));
+        environment.ctx.phase = Phase::MetaValue;
+        environment.flags.require_concrete_types = true;
+        let limit = (*remaining).min(checker.budget);
+        let mut fuel = Budget::new(limit);
+        let mut slots = Frame::default();
+        self.template_frame(span, &lookup, helpers, &mut slots)
+            .map_err(|failure| failure.diagnostic(site))?;
+        let result = checker.evaluate(&mut environment, &mut slots, id, &mut fuel);
+        *remaining -= limit - fuel.remaining;
+        if let Some(error) = checker.diagnostics.into_iter().next() {
+            return Err(error);
+        }
+        result.map_err(|failure| failure.diagnostic(site))
+    }
+
     /// Select one branch of an already checked data match. The template
     /// owns the branch bodies. We never evaluate the quoted program.
     pub fn select_template_arm(
@@ -76,29 +157,7 @@ impl TypedProgram {
                     continue;
                 }
                 if let Some(guard) = guard {
-                    for (reference, id) in self.hir.references_within(guard.span) {
-                        let definition = self.hir.definition(id);
-                        // A guard is evaluated here, outside the template
-                        // evaluator that normally tracks static calls.
-                        if definition.kind == DefinitionKind::Function
-                            && let Some(path) =
-                                ast.expressions().find_map(|expr| match &expr.value {
-                                    Expr::Path(path) if path.span == reference => Some(path),
-                                    _ => None,
-                                })
-                        {
-                            helpers
-                                .entry(file.token_source(reference))
-                                .or_insert_with(|| path.clone());
-                        }
-                        if definition.kind == DefinitionKind::Local
-                            && let std::collections::hash_map::Entry::Vacant(slot) =
-                                slots.locals.entry(id)
-                            && let Some(value) = lookup(&definition.name.value)
-                        {
-                            slot.insert(value);
-                        }
-                    }
+                    self.template_frame(guard.span, &lookup, helpers, &mut slots)?;
                     if !checker.eval_condition(&mut local, &mut slots, guard, &mut fuel)? {
                         continue;
                     }

@@ -91,6 +91,19 @@ impl Ast {
         self.fragment_modules.get(&start).copied()
     }
 
+    pub fn quoted_type(&self, ty: TypeId) -> Option<TypeId> {
+        let Type::Named(path) = &self.ty(ty).value else {
+            return None;
+        };
+        let [segment] = &path.segments[..] else {
+            return None;
+        };
+        let [GenericArg::Type(inner)] = &segment.arguments[..] else {
+            return None;
+        };
+        (segment.name.value == "quote").then_some(*inner)
+    }
+
     pub fn fragment_position(&self, ty: TypeId) -> Option<crate::macro_syntax::MacroPosition> {
         let Type::Named(path) = &self.ty(ty).value else {
             return None;

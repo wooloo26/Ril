@@ -612,7 +612,7 @@ impl Evaluator<'_> {
             && !self.generic_parameter(ty)
             && let Some(checker) = &self.file.static_evaluator
             && let Some(data) = self.argument_contract(value)
-            && let Some(valid) = checker.1.accepts_data(self.file, ty, &data)
+            && let Some(valid) = checker.1.accepts_data(self.file, &self.file.ast, ty, &data)
         {
             return valid;
         }

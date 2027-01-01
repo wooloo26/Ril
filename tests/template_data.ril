@@ -92,7 +92,84 @@ meta fn invalid() -> quote<int> {
 fn test() -> int { macro(invalid()) }
 
 -- @case generation_uses_the_selected_branch_only run-pass backend=both
+meta fn must_not_execute() -> bool { Meta::compile_error("unexpected evaluation") }
+meta fn choose(value: bool) -> quote<int> {
+    if value || must_not_execute() { quote { 42 } } else { quote { 0 } }
+}
+fn main() -> () { assert(macro(choose(true)) == 42) }
+
+-- @case short_circuit_still_checks_the_unselected_operand compile-fail E0361
 meta fn choose(value: bool) -> quote<int> {
     if value || 1 / 0 == 1 { quote { 42 } } else { quote { 0 } }
 }
-fn main() -> () { assert(macro(choose(true)) == 42) }
+fn read() -> int { macro(choose(true)) }
+
+-- @case short_circuit_still_resolves_the_unselected_operand compile-fail E0204
+meta fn compute() -> quote<bool> {
+    let value = true || missing()
+    quote(value)
+}
+fn read() -> bool { macro(compute()) }
+
+-- @case short_circuit_still_requires_boolean_operands compile-fail E0301
+meta fn compute() -> quote<bool> {
+    let value = false && 3
+    quote(value)
+}
+fn read() -> bool { macro(compute()) }
+
+-- @case compilation_rejects_boolean_ordering_in_a_template compile-fail E0327
+meta fn compute() -> quote<bool> {
+    let value = false < true
+    quote(value)
+}
+fn read() -> bool { macro(compute()) }
+
+-- @case template_data_has_the_ordinary_string_operators compile-fail E0327
+meta fn compute() -> quote<str> {
+    let value = "a" + "b"
+    quote(value)
+}
+fn read() -> str { macro(compute()) }
+
+-- @case ordinary_computation_feeds_an_expression_template run-pass backend=both
+type Count = int
+type Descriptor = .{ size: Count }
+meta fn compute(n: int) -> quote<(int, str, bool)> {
+    let size: Count = len("abc")
+    let data: Descriptor = .{ size: size }
+    let values: []int = [n, data.size]
+    let result = per values as value, 0 as previous { previous + value }
+    let text = "item=\u{41}{result}"
+    let same = ('λ', 0X41) == (955, 65)
+    quote { (result, text, same) }
+}
+fn main() -> () { assert(macro(compute(39)) == (42, "item=A42", true)) }
+
+-- @case template_binding_keeps_the_alias_contract compile-fail E0301
+type Count = int
+meta fn invalid() -> quote<int> {
+    let size: Count = "invalid"
+    quote(42)
+}
+fn read() -> int { macro(invalid()) }
+
+-- @case typed_structural_local_uses_its_own_syntax_arena run-pass backend=both
+meta fn compute(n: int) -> quote<int> {
+    let code: quote<int> = quote(n + 2)
+    code
+}
+fn main() -> () { assert(macro(compute(40)) == 42) }
+
+-- @case typed_structural_local_keeps_the_declared_result compile-fail E0301
+meta fn compute(n: int) -> quote<str> {
+    let code: quote<str> = quote(n)
+    code
+}
+fn read() -> str { macro(compute(42)) }
+
+-- @case ordinary_literals_in_structural_inputs run-pass backend=both
+quote fn read(meta text: str, meta code: int, meta number: int) -> (str, int, int) {
+    (text, code, number)
+}
+fn main() -> () { assert(macro(read("\u{41}", 'λ', 0X41)) == ("A", 955, 65)) }

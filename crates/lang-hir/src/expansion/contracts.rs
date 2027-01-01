@@ -448,6 +448,18 @@ impl File {
                     (group, false)
                 }
                 _ if has_match(&definition.body) => (&definition.body, true),
+                // Plain data leading up to a quotation can be checked just
+                // like a match guard. Never turn a structural local or a
+                // quoted parameter into an executable initializer.
+                _ if definition.generics.is_empty()
+                    && definition.parameters.iter().all(|p| {
+                        matches!(&p.ty, MacroParameterType::Input(input) if input.kind == InputKind::Static)
+                    })
+                    && definition.body.content.iter().any(|term| {
+                        matches!(term, TokenTree::Token(token)
+                            if matches!(token.kind, Kind::Keyword(Kw::Let | Kw::If)))
+                    })
+                    && self.has_data_prefix(definition) => (&definition.body, true),
                 _ => continue,
             };
             // A direct insertion has the type of the parameter's quoted
@@ -475,6 +487,24 @@ impl File {
         candidate.ast = std::sync::Arc::new(ast);
         candidate.tokens = std::sync::Arc::new(tokens);
         Ok((candidate, contracts))
+    }
+
+    fn has_data_prefix(&self, definition: &MacroDefinition) -> bool {
+        let mut previous = None;
+        let mut quotation = false;
+        for token in self.tokens_in(definition.body.contents_span()) {
+            if token.kind == Kind::Newline {
+                continue;
+            }
+            if token.kind == Kind::Keyword(Kw::Quote) {
+                if matches!(previous, Some(Kind::Eq | Kind::Colon)) {
+                    return false;
+                }
+                quotation = true;
+            }
+            previous = Some(token.kind);
+        }
+        quotation
     }
 
     fn unwrap_contract_type(

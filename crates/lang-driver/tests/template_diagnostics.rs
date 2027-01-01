@@ -122,3 +122,30 @@ fn read() -> int { macro(select(false)) }"#,
         "match value { true -> quote(1) }",
     );
 }
+
+#[test]
+fn a_static_operator_error_is_reported_once_without_evaluating_the_invalid_operand() {
+    one_error(
+        r#"meta fn compute() -> quote<bool> {
+    let result = false < true
+    quote(result)
+}
+fn read() -> bool { macro(compute()) }"#,
+        Code::E0327,
+        "<",
+    );
+}
+
+#[test]
+fn a_local_static_annotation_points_to_the_value_that_violated_it() {
+    one_error(
+        r#"type Count = int
+meta fn compute() -> quote<int> {
+    let size: Count = "invalid"
+    quote(42)
+}
+fn read() -> int { macro(compute()) }"#,
+        Code::E0301,
+        r#""invalid""#,
+    );
+}

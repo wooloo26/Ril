@@ -75,11 +75,9 @@ impl Value {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum LiteralError {
-    Invalid,
-    Overflow,
-}
+pub use lang_hir::literal::LiteralError;
+pub(super) use lang_hir::literal::decode_text;
+use lang_hir::literal::{character, integer, raw_body};
 
 pub(crate) fn literal_f32(literal: &Literal) -> Result<Value, LiteralError> {
     let invalid = LiteralError::Invalid;
@@ -101,28 +99,8 @@ pub fn literal(literal: &Literal) -> Result<Value, LiteralError> {
     let text = &literal.text;
     let invalid = LiteralError::Invalid;
     Ok(match literal.kind {
-        LiteralKind::Int => {
-            let (negative, digits) = text
-                .strip_prefix('-')
-                .map_or((false, text.as_str()), |rest| (true, rest));
-            let (base, digits) = match digits.get(..2) {
-                Some("0x" | "0X") => (16, digits.get(2..).ok_or(invalid)?),
-                Some("0o" | "0O") => (8, digits.get(2..).ok_or(invalid)?),
-                Some("0b" | "0B") => (2, digits.get(2..).ok_or(invalid)?),
-                _ => (10, digits),
-            };
-            let int =
-                BigInt::parse_bytes(digits.replace('_', "").as_bytes(), base).ok_or(invalid)?;
-            Value::Int(if negative { -int } else { int })
-        }
-        LiteralKind::Char => {
-            let body = text
-                .strip_prefix('\'')
-                .and_then(|s| s.strip_suffix('\''))
-                .ok_or(invalid)?;
-            let ch = decode_char(body)?;
-            Value::Int(BigInt::from(u32::from(ch)))
-        }
+        LiteralKind::Int => Value::Int(integer(text)?),
+        LiteralKind::Char => Value::Int(character(text)?),
         LiteralKind::F64 => {
             let float = text.replace('_', "").parse::<f64>().map_err(|_| invalid)?;
             if !float.is_finite() {
@@ -147,99 +125,6 @@ pub fn literal(literal: &Literal) -> Result<Value, LiteralError> {
                 .to_vec(),
         ),
     })
-}
-
-fn decode_char(body: &str) -> Result<char, LiteralError> {
-    let invalid = LiteralError::Invalid;
-    let mut chars = body.chars();
-    let ch = match chars.next().ok_or(invalid)? {
-        '\\' => match chars.next().ok_or(invalid)? {
-            '\\' => '\\',
-            '\'' => '\'',
-            '"' => '"',
-            'n' => '\n',
-            'r' => '\r',
-            't' => '\t',
-            '0' => '\0',
-            'u' if chars.next() == Some('{') => {
-                let mut value = 0_u32;
-                let mut digits = 0_u32;
-                loop {
-                    let next = chars.next().ok_or(invalid)?;
-                    if next == '}' {
-                        break;
-                    }
-                    digits += 1;
-                    if digits > 6 {
-                        return Err(invalid);
-                    }
-                    value = (value * 16) + next.to_digit(16).ok_or(invalid)?;
-                }
-                if digits == 0 {
-                    return Err(invalid);
-                }
-                char::from_u32(value).ok_or(invalid)?
-            }
-            _ => return Err(invalid),
-        },
-        scalar => scalar,
-    };
-    if chars.next().is_some() {
-        return Err(invalid);
-    }
-    Ok(ch)
-}
-
-fn raw_body(source: &str) -> Result<&str, LiteralError> {
-    let (hashes, body) = source.split_once('"').ok_or(LiteralError::Invalid)?;
-    body.strip_suffix(hashes)
-        .and_then(|s| s.strip_suffix('"'))
-        .ok_or(LiteralError::Invalid)
-}
-
-pub(super) fn decode_text(text: &str, bytes: bool) -> Result<Vec<u8>, LiteralError> {
-    let invalid = LiteralError::Invalid;
-    let mut chars = text.chars();
-    let mut result = Vec::new();
-    while let Some(ch) = chars.next() {
-        let scalar = match ch {
-            '\\' => match chars.next().ok_or(invalid)? {
-                '\\' => '\\',
-                '"' => '"',
-                'n' => '\n',
-                'r' => '\r',
-                't' => '\t',
-                '0' => '\0',
-                'x' if bytes => {
-                    let high = chars.next().and_then(|n| n.to_digit(16)).ok_or(invalid)?;
-                    let low = chars.next().and_then(|n| n.to_digit(16)).ok_or(invalid)?;
-                    result.push(u8::try_from(high * 16 + low).map_err(|_| invalid)?);
-                    continue;
-                }
-                'u' if chars.next() == Some('{') => {
-                    let mut value = 0_u32;
-                    loop {
-                        let next = chars.next().ok_or(invalid)?;
-                        if next == '}' {
-                            break;
-                        }
-                        value = (value * 16) + next.to_digit(16).ok_or(invalid)?;
-                    }
-                    char::from_u32(value).ok_or(invalid)?
-                }
-                _ => return Err(invalid),
-            },
-            '{' | '}' if !bytes => {
-                if chars.next() != Some(ch) {
-                    return Err(invalid);
-                }
-                ch
-            }
-            _ => ch,
-        };
-        result.extend_from_slice(scalar.encode_utf8(&mut [0; 4]).as_bytes());
-    }
-    Ok(result)
 }
 
 pub fn render(value: &Value) -> String {

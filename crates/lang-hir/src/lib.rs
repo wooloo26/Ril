@@ -8,6 +8,7 @@ mod effects;
 mod expansion;
 pub use expansion::trace::{MacroExpansion, MacroInput, MacroInputMode};
 mod imports;
+pub mod literal;
 mod names;
 mod prelude;
 pub mod resources;

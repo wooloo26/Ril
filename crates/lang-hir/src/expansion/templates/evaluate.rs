@@ -61,25 +61,9 @@ pub(super) fn bind(
 }
 
 fn decode(text: &str, span: Span) -> Result<String> {
-    let mut chars = text.chars();
-    let mut result = String::new();
-    while let Some(ch) = chars.next() {
-        result.push(match ch {
-            '\\' => match chars.next() {
-                Some('\\') => '\\',
-                Some('"') => '"',
-                Some('n') => '\n',
-                Some('t') => '\t',
-                Some('r') => '\r',
-                Some('0') => '\0',
-                _ => return Err(error(span, "unsupported template string escape")),
-            },
-            '{' | '}' if chars.next() == Some(ch) => ch,
-            '{' | '}' => return Err(error(span, "invalid template string delimiter")),
-            c => c,
-        });
-    }
-    Ok(result)
+    let decoded = crate::literal::decode_text(text, false)
+        .map_err(|_| error(span, "invalid string escape"))?;
+    String::from_utf8(decoded).map_err(|_| error(span, "invalid string"))
 }
 
 impl<'a> Evaluator<'a> {
@@ -102,6 +86,84 @@ impl<'a> Evaluator<'a> {
                 return Ok((context, name));
             }
         }
+    }
+
+    /// Only the ordinary checker can nominate an expression for static
+    /// evaluation. Structure, including any quoted initializer, stays here.
+    fn operand(
+        &mut self,
+        tree: &Arc<Ast>,
+        id: ExprId,
+        environment: &Environment,
+        context: usize,
+    ) -> Result<Value> {
+        let span = tree.expr(id).span;
+        if let Some(checker) = &self.file.static_evaluator
+            && !self.file.tokens_in(span).iter().any(|t| {
+                matches!(
+                    t.kind,
+                    Kind::Keyword(lang_syntax::lexer::Kw::Quote | lang_syntax::lexer::Kw::Macro)
+                )
+            })
+            && let Some(data) = checker.1.evaluate_data(
+                self.file.token_source(span),
+                &|name| environment.get(name)?.data(span).ok(),
+                &mut self.static_helpers,
+                self.remaining,
+            )?
+        {
+            let mut result = Value::from_data(data);
+            if let Value::String(_, origin) = &mut result {
+                *origin = Some(span);
+            }
+            return Ok(result);
+        }
+        self.evaluate(tree, id, environment, context)
+    }
+
+    fn annotated(
+        &mut self,
+        tree: &Ast,
+        annotation: lang_syntax::syntax::TypeId,
+        value: Value,
+    ) -> Result<Value> {
+        let checker = self
+            .file
+            .static_evaluator
+            .as_ref()
+            .map(|checker| &checker.1);
+        let valid = if let Some(inner) = tree.quoted_type(annotation) {
+            match value {
+                Value::Fragment(index) => return self.typed_fragment(tree, index, inner),
+                Value::Quoted { ty, .. } => checker
+                    .and_then(|checker| {
+                        checker.same_input(self.file, (&self.file.ast, ty), (tree, inner))
+                    })
+                    .unwrap_or(false),
+                _ => false,
+            }
+        } else if matches!(value, Value::Fragment(_)) {
+            super::result_position(tree, annotation).is_some()
+        } else {
+            checker
+                .and_then(|checker| {
+                    checker.accepts_data(
+                        self.file,
+                        tree,
+                        annotation,
+                        &self.argument_contract(&value)?,
+                    )
+                })
+                .unwrap_or(false)
+        };
+        if !valid {
+            return Err(Diagnostic::error(
+                Code::E0301,
+                tree.ty(annotation).span,
+                "template binding does not match its declared type",
+            ));
+        }
+        Ok(value)
     }
 
     pub(super) fn evaluate(
@@ -135,33 +197,14 @@ impl<'a> Evaluator<'a> {
                             "expected an immutable template binding",
                         ));
                     }
-                    let value = self.evaluate(
+                    let mut value = self.operand(
                         tree,
                         binding.value.ok_or_else(unsupported)?,
                         &local,
                         context,
                     )?;
                     if let Some(annotation) = binding.ty {
-                        let ty = tree.ty(annotation);
-                        let valid = match (
-                            &value,
-                            self.file.source_text().get(ty.span.start..ty.span.end),
-                        ) {
-                            (Value::String(..), Some("str"))
-                            | (Value::Boolean(_), Some("bool"))
-                            | (Value::Integer(_), Some("int")) => true,
-                            (Value::Fragment(_), _) => {
-                                super::result_position(tree, annotation).is_some()
-                            }
-                            _ => false,
-                        };
-                        if !valid {
-                            return Err(Diagnostic::error(
-                                Code::E0301,
-                                ty.span,
-                                "template binding does not match its declared type",
-                            ));
-                        }
+                        value = self.annotated(tree, annotation, value)?;
                     }
                     bind(tree, binding.pattern, value, &mut local)?;
                 }
@@ -193,25 +236,20 @@ impl<'a> Evaluator<'a> {
                     Some(span),
                 )),
                 LiteralKind::Bool => Ok(Value::Boolean(literal.text == "true")),
-                LiteralKind::Int => {
+                LiteralKind::Int | LiteralKind::Char => {
                     self.spend(span, literal.text.len())?;
-                    let clean = literal.text.replace('_', "");
-                    let (digits, radix) = [("0x", 16), ("0o", 8), ("0b", 2)]
-                        .into_iter()
-                        .find_map(|(prefix, radix)| {
-                            clean.strip_prefix(prefix).map(|digits| (digits, radix))
-                        })
-                        .unwrap_or((&clean, 10));
-                    num_bigint::BigInt::parse_bytes(digits.as_bytes(), radix)
+                    let decoded = if literal.kind == LiteralKind::Char {
+                        crate::literal::character(&literal.text)
+                    } else {
+                        crate::literal::integer(&literal.text)
+                    };
+                    decoded
                         .map(Value::Integer)
-                        .ok_or_else(|| error(span, "invalid integer in template computation"))
+                        .map_err(|_| error(span, "invalid integer literal"))
                 }
                 LiteralKind::RawString => {
-                    let (fence, text) = literal.text.split_once('"').ok_or_else(unsupported)?;
-                    let body = text
-                        .strip_suffix(fence)
-                        .and_then(|s| s.strip_suffix('"'))
-                        .ok_or_else(unsupported)?;
+                    let body =
+                        crate::literal::raw_body(&literal.text).map_err(|_| unsupported())?;
                     Ok(Value::String(body.into(), Some(span)))
                 }
                 _ => Err(unsupported()),
@@ -426,7 +464,7 @@ impl<'a> Evaluator<'a> {
                 condition, yes, no, ..
             } => {
                 let test = condition.as_single_expr().ok_or_else(unsupported)?;
-                let condition_value = self.evaluate(tree, test, environment, context)?;
+                let condition_value = self.operand(tree, test, environment, context)?;
                 if let Value::Deferred(condition) = condition_value {
                     let yes = self.evaluate(tree, *yes, environment, context)?;
                     let no =

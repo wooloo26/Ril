@@ -318,27 +318,13 @@ impl Parser<'_> {
         actual
     }
 
-    fn quoted_type(&self, ty: crate::syntax::TypeId) -> Option<crate::syntax::TypeId> {
-        use crate::syntax::{GenericArg, Type};
-        let Type::Named(path) = &self.ast.ty(ty).value else {
-            return None;
-        };
-        let [segment] = &path.segments[..] else {
-            return None;
-        };
-        let [GenericArg::Type(inner)] = &segment.arguments[..] else {
-            return None;
-        };
-        (segment.name.value == "quote").then_some(*inner)
-    }
-
     fn macro_parameter(&mut self, template: bool) -> Result<MacroParameter> {
         let known = !template || self.eat("meta");
         let name = self.name(Some(Word::Value), false)?;
         self.require(":")?;
         self.skip_lines();
         let ty = self.ty()?;
-        let ty = if let Some(inner) = self.quoted_type(ty) {
+        let ty = if let Some(inner) = self.ast.quoted_type(ty) {
             if known && template {
                 return Err(self.error(
                     Code::E0120,
@@ -363,7 +349,7 @@ impl Parser<'_> {
                         "expected an ordinary static callback input",
                     ));
                 }
-                let input = if let Some(inner) = self.quoted_type(ty) {
+                let input = if let Some(inner) = self.ast.quoted_type(ty) {
                     InputType {
                         kind: InputKind::Quote,
                         ty: inner,
@@ -382,7 +368,7 @@ impl Parser<'_> {
             MacroParameterType::Generator {
                 signature: ty,
                 inputs,
-                result: self.quoted_type(result).unwrap_or(result),
+                result: self.ast.quoted_type(result).unwrap_or(result),
             }
         } else {
             MacroParameterType::Input(InputType {
@@ -443,7 +429,7 @@ impl Parser<'_> {
         }
         let result = if is_template {
             result
-        } else if let Some(inner) = self.quoted_type(result) {
+        } else if let Some(inner) = self.ast.quoted_type(result) {
             inner
         } else if let crate::syntax::Type::Named(path) = &self.ast.ty(result).value
             && (structural

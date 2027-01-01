@@ -70,6 +70,16 @@ impl Evaluator<'_> {
         if !nested {
             return Ok(value);
         }
+        self.typed_fragment(&self.file.ast, fragment, result)
+    }
+
+    pub(super) fn typed_fragment(
+        &mut self,
+        tree: &lang_syntax::syntax::Ast,
+        fragment: usize,
+        result: TypeId,
+    ) -> Result<Value> {
+        let span = tree.ty(result).span;
         let context = self.fresh_context(span)?;
         let origin = self.origin(span, context);
         let generated = |kind, text: &str| Piece::Inserted(kind, text.to_owned(), false, origin);
@@ -80,7 +90,7 @@ impl Evaluator<'_> {
             generated(binding, "macro_result"),
             generated(Kind::Colon, ":"),
         ];
-        self.signature_type(&self.file.ast, result, self.active.len(), &mut pieces)?;
+        self.signature_type(tree, result, self.active.len(), &mut pieces)?;
         pieces.extend([
             generated(Kind::Eq, "="),
             generated(Kind::LBrace, "{"),
