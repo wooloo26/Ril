@@ -67,6 +67,27 @@ fn decode(text: &str, span: Span) -> Result<String> {
 }
 
 impl<'a> Evaluator<'a> {
+    pub(super) fn fresh_name(&mut self, span: Span) -> Result<(usize, String)> {
+        // The context carries binding identity. Choose a spelling
+        // that cannot fall back to a user module symbol if a
+        // fragment is inserted outside its declaring block.
+        loop {
+            let context = self.fresh_context(span)?;
+            let name = format!("macro_binding{context}");
+            let names = self.reserved_names.get_or_insert_with(|| {
+                self.file
+                    .tokens()
+                    .iter()
+                    .filter(|token| matches!(token.kind, Kind::Ident(_)))
+                    .map(|token| token.text(self.file.source()))
+                    .collect()
+            });
+            if !names.contains(name.as_str()) {
+                return Ok((context, name));
+            }
+        }
+    }
+
     pub(super) fn evaluate(
         &mut self,
         tree: &Arc<Ast>,
@@ -247,6 +268,7 @@ impl<'a> Evaluator<'a> {
                     .defer_expression(span, environment, context)
                     .map(Value::Deferred),
                 Value::Body(body) => self.body_member(&body, &name.value, span),
+                Value::Call(call) => self.call_member(&call, &name.value, span),
                 value => value.member(&name.value, span),
             },
             Expr::Unary { op, value } => {
@@ -600,24 +622,7 @@ impl<'a> Evaluator<'a> {
                     ));
                 }
                 ("Macro", "fresh", []) => {
-                    // The context carries binding identity. Choose a spelling
-                    // that cannot fall back to a user module symbol if a
-                    // fragment is inserted outside its declaring block.
-                    let (context, spelling) = loop {
-                        let context = self.fresh_context(span)?;
-                        let name = format!("macro_binding{context}");
-                        let names = self.reserved_names.get_or_insert_with(|| {
-                            self.file
-                                .tokens()
-                                .iter()
-                                .filter(|token| matches!(token.kind, Kind::Ident(_)))
-                                .map(|token| token.text(self.file.source()))
-                                .collect()
-                        });
-                        if !names.contains(name.as_str()) {
-                            break (context, name);
-                        }
-                    };
+                    let (context, spelling) = self.fresh_name(span)?;
                     return Ok(Value::Identifier {
                         kind: Kind::Ident(IdentKind::Value),
                         spelling: spelling.into(),

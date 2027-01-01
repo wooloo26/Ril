@@ -11,7 +11,7 @@ use lang_syntax::{
 use std::rc::Rc;
 
 impl Value {
-    fn record<const N: usize>(entries: [(&'static str, Value); N]) -> Self {
+    pub(super) fn record<const N: usize>(entries: [(&'static str, Value); N]) -> Self {
         Self::Record(Rc::new(
             entries
                 .into_iter()
@@ -20,13 +20,13 @@ impl Value {
         ))
     }
 
-    fn text(value: &str) -> Self {
+    pub(super) fn text(value: &str) -> Self {
         Self::String(value.into())
     }
 }
 
 impl Evaluator<'_> {
-    fn source(&mut self, span: Span) -> Result<Value> {
+    pub(super) fn source(&mut self, span: Span) -> Result<Value> {
         let original = self.file.origin(span).authored;
         self.spend(span, original.end.saturating_sub(original.start))?;
         if original.file == self.file.id
@@ -41,7 +41,7 @@ impl Evaluator<'_> {
         Err(error(span, "the source of this input is unavailable"))
     }
 
-    fn location(&self, span: Span) -> Result<Value> {
+    pub(super) fn location(&self, span: Span) -> Result<Value> {
         let original = self.file.origin(span).authored;
         let Some((original, location)) = self.file.original().source().observed_location(original)
         else {

@@ -414,6 +414,27 @@ let _: bool = read(Some(7), None) == Some(7)
 let _: bool = read(None, None) == None
 ```
 
+**Open argument lists.** A single `site: Macro::Call` parameter receives an invocation with any number of strict plain arguments. The macro can match `site.body` or inspect `site.view`. The view exposes the ordered argument descriptors, the grouped body, `has_body`, and the position of the macro name. Each argument descriptor has a zero-based index, an optional name indicated by `named`, and the source and span of the input. A simple variable supplies its own name. Other expressions require an explicit argument name to be selected by name. Duplicate names are rejected.
+
+`Macro::input(site, index)` or `Macro::input(site, name)` selects an existing slot from that invocation. Selection does not evaluate an input again. An input index alone grants no access. A fixed-signature macro can use `Macro::input(value)` directly on a strict parameter. `Macro::binary` accepts the closed set `BitAnd`, `BitOr`, `BitXor`, `ShiftLeft`, `ShiftRight` from `Macro`. Each result goes through ordinary integer range checking.
+
+```ril
+macro fn calculate(site: Macro::Call) -> int {
+    let left = Macro::input(site, "left")
+    let right = Macro::input(site, "right")
+    match site.body {
+        macro { sum } -> macro { macro[left] + macro[right] }
+        macro { difference } -> macro { macro[left] - macro[right] }
+        _ -> Meta::compile_error("expected sum or difference")
+    }
+}
+macro(calculate) fn add(left: int, right: int) -> int { sum }
+let _: bool = add(20, 22) == 42
+let _: bool = macro(calculate(right: 7, left: 12) { difference }) == 5
+```
+
+A layout implementation can supply a concrete module-level `meta fn` from `BitLayout::View` to `BitLayout::Plan`. The return type `BitLayout::Output<{ plan(site.view).limits }>` and the body `Macro::layout(plan(site.view))` must select the same planner and the same invocation. This projection includes the proven widths needed for planning. A plan contains only data and is checked before its operations are inserted.
+
 **Syntax observations.** In macro computations, `Meta::source(value)` yields the original spelling of a supplied expression. `Meta::span(value)` gives its half-open byte offsets `start` and `end`, and its one-based starting `line` and `column`. `Meta::shape(value)` gives the expression's `kind`, `operator` and observable `children`. A child can be inspected but carries no execution permission. A path observation stops at the name. Calls to ordinary static helpers carry data only. Binding identities, input slots and templates cannot be passed to those helpers.
 
 **Composition.** A public expression macro declares its result type. Sequence results use `Macro::Statements`, `Macro::Arms<Source, Result>`, `Macro::Variants`, `Macro::ForeignFunctions` or `Macro::Declarations` at the corresponding insertion point. Record fields and tuple elements use `Macro::RecordFields`, `Macro::RecordValues`, `Macro::TupleTypes` and `Macro::TupleValues`. A single type or pattern uses `Macro::Type` or `Macro::Pattern`. A macro before a match guard or arm arrow occupies the pattern position. A tuple member generator needs a comma boundary. Grouping a single expression preserves its value. Each element must be complete. `macro {}` can seed an empty sequence in a position that admits one. `macro { () }` is a unit expression. Declarations can introduce functions and types but cannot introduce imports. A template's free names resolve at its definition, while caller expressions and callbacks keep their lexical bindings. `Macro::fresh()` links a generated binding to its references. `Macro::identifier(name)` requires one canonical identifier and does not accept a path or code.

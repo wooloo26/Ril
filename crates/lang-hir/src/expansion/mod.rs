@@ -4,6 +4,7 @@ mod blocks;
 mod body;
 mod contracts;
 pub(crate) mod domain;
+mod functions;
 pub(crate) mod imports;
 pub(crate) mod libraries;
 pub(super) mod origins;
@@ -314,7 +315,11 @@ fn expand_call(
             block = Some(blocks::Block::bind(file, parameter, input)?);
         }
     }
-    let bindings = arguments(definition, call, call.body.is_some())?;
+    let bindings = if body::open_call(file, definition) {
+        Vec::new()
+    } else {
+        arguments(definition, call, call.body.is_some())?
+    };
     contracts::shared_types(writer, file, definition, call, &bindings, generated);
     for &(parameter, input) in &bindings {
         let MacroParameterType::Input(ty) = &parameter.ty else {
@@ -478,6 +483,7 @@ pub(super) fn expand(file: &mut File, program: &crate::Program) -> Result<(), Di
     {
         return Ok(());
     }
+    functions::expand(file)?;
     let extra = libraries::attach(program, file)?;
     loop {
         let mut positions: BTreeMap<_, _> = file

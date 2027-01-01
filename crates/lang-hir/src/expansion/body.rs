@@ -196,7 +196,7 @@ pub(super) fn view_kind<'a>(file: &'a File, parameter: &MacroParameter) -> Optio
         && module.name.value == "Macro"
         && module.arguments.is_empty()
         && name.arguments.is_empty()
-        && matches!(name.name.value.as_str(), "Body" | "Text"))
+        && matches!(name.name.value.as_str(), "Body" | "Text" | "Call"))
     .then_some(&name.name.value)
 }
 
@@ -266,4 +266,28 @@ impl Input {
         writer.punctuation(Kind::RParen, origin);
         writer.punctuation(Kind::Semi, origin);
     }
+}
+
+pub(super) fn open_call(file: &File, definition: &super::MacroDefinition) -> bool {
+    matches!(definition.parameters.as_slice(), [parameter] if view_kind(file, parameter) == Some("Call"))
+}
+
+pub(super) fn argument_name(file: &File, input: &super::MacroArgument) -> Option<String> {
+    let argument = &input.argument;
+    if let Some(name) = &argument.name {
+        return Some(name.value.clone());
+    }
+    if file.ast.is_grouped(argument.value) {
+        return None;
+    }
+    let lang_syntax::syntax::Expr::Path(path) = &file.ast.expr(argument.value).value else {
+        return None;
+    };
+    let [segment] = path.segments.as_slice() else {
+        return None;
+    };
+    segment
+        .arguments
+        .is_empty()
+        .then(|| segment.name.value.clone())
 }

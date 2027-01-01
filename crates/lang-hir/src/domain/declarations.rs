@@ -28,7 +28,8 @@ fn builder(path: &SyntaxPath, name: &str) -> bool {
             && module.arguments.is_empty() && member.arguments.is_empty())
 }
 
-fn parameter<'a>(ast: &Ast, definition: &'a MacroDefinition) -> Option<&'a Name> {
+fn parameter<'a>(file: &File, definition: &'a MacroDefinition) -> Option<&'a Name> {
+    let ast = &file.ast;
     let [site] = definition.parameters.as_slice() else {
         return None;
     };
@@ -38,7 +39,19 @@ fn parameter<'a>(ast: &Ast, definition: &'a MacroDefinition) -> Option<&'a Name>
     let Type::Named(path) = &ast.ty(input.ty).value else {
         return None;
     };
-    (input.kind == InputKind::Value && builder(path, "Call")).then_some(&site.name)
+    if input.kind != InputKind::Value || !builder(path, "Call") {
+        return None;
+    }
+    // An open call becomes a layout only when its implementation requests
+    // the layout builder. Other uses have an ordinary macro result.
+    let tree = parser::parse_macro_group(file.source(), &definition.body).ok()?;
+    let body = single_expression(&tree, &tree.items)?;
+    let Expr::Block { statements, .. } = &tree.expr(body).value else {
+        return None;
+    };
+    let expression = single_expression(&tree, statements)?;
+    let (constructor, _) = call(&tree, expression)?;
+    builder(constructor, "layout").then_some(&site.name)
 }
 
 fn call(ast: &Ast, expression: ExprId) -> Option<(&SyntaxPath, ExprId)> {
@@ -91,7 +104,7 @@ impl File {
         self.ast
             .statements()
             .any(|statement| match &statement.value.kind {
-                StmtKind::Macro(definition) => parameter(&self.ast, definition).is_some(),
+                StmtKind::Macro(definition) => parameter(self, definition).is_some(),
                 StmtKind::Import(import) => matches!(import.file.as_deref(),
                 Some([root, module]) if root.value == "std" && module.value == "bit_layout"),
                 _ => false,
@@ -202,7 +215,7 @@ impl Program {
             let StmtKind::Macro(definition) = &file.ast.stmt(item).value.kind else {
                 continue;
             };
-            if let Some(site) = parameter(&file.ast, definition) {
+            if let Some(site) = parameter(file, definition) {
                 result.insert(path, self.layout_declaration(file, definition, site));
             }
         }
@@ -220,7 +233,7 @@ impl Program {
             for &item in &file.ast.items {
                 if let StmtKind::Macro(definition) = &file.ast.stmt(item).value.kind
                     && definition.name.value == "bits"
-                    && let Some(site) = parameter(&file.ast, definition)
+                    && let Some(site) = parameter(file, definition)
                 {
                     return self.layout_declaration(file, definition, site);
                 }

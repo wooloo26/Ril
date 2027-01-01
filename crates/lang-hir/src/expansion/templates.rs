@@ -2,6 +2,7 @@
 //! coordinates. Runtime inputs are references to the strict slots established
 //! by the caller. They cannot participate in static decisions.
 mod bit_operations;
+mod call;
 mod data;
 mod deferred;
 mod evaluate;
@@ -52,6 +53,7 @@ enum Value {
     Record(Rc<BTreeMap<String, Value>>),
     Observed(ExprId),
     Body(Rc<TokenGroup>),
+    Call(Rc<call::Call>),
     Captured {
         expression: Span,
         binding: Span,
@@ -151,7 +153,22 @@ pub(super) fn expand(
     }
     let mut environment = Environment::new();
     let types = evaluator.bind_types(&file.ast, &call.path, definition, &mut environment)?;
-    if let Some(body) = &call.body {
+    let mut table = None;
+    if super::body::open_call(file, definition) {
+        if position.is_some_and(|position| position != MacroPosition::Statements) {
+            return Err(error(
+                call.path.span,
+                "open arguments need a value or statement context",
+            ));
+        }
+        let parameter = definition
+            .parameters
+            .first()
+            .ok_or_else(|| error(call.path.span, "missing call parameter"))?;
+        let open = call::Call::bind(&mut evaluator, call)?;
+        environment.insert(parameter.name.value.clone(), Value::Call(Rc::clone(&open)));
+        table = Some(open);
+    } else if let Some(body) = &call.body {
         let parameter = definition
             .parameters
             .last()
@@ -161,7 +178,12 @@ pub(super) fn expand(
             evaluator.body_view(parameter, body)?,
         );
     }
-    for (parameter, input) in super::arguments(definition, call, call.body.is_some())? {
+    let arguments = if table.is_some() {
+        Vec::new()
+    } else {
+        super::arguments(definition, call, call.body.is_some())?
+    };
+    for (parameter, input) in arguments {
         let span = file.ast.expr(input.argument.value).span;
         let quotation =
             matches!(&parameter.ty, MacroParameterType::Input(ty) if ty.kind == InputKind::Quote);
@@ -227,6 +249,11 @@ pub(super) fn expand(
     };
     if position.is_none() {
         writer.punctuation(Kind::LBrace, generated);
+    }
+    if let Some(table) = table {
+        table.write(writer, file, generated);
+    }
+    if position.is_none() {
         evaluator
             .domain_inputs
             .sort_by_key(|slot| slot.expression.start);

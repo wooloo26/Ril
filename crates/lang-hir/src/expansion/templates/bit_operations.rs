@@ -17,6 +17,7 @@ use crate::domain::Operator;
 
 pub(super) enum Operation {
     Input(ExprId),
+    Lookup(ExprId, ExprId),
     Binary(Operator, ExprId, ExprId),
 }
 
@@ -50,6 +51,7 @@ pub(super) fn parse(
     }
     match (name, arguments) {
         ("input", [source]) => Ok(Some(Operation::Input(source.value))),
+        ("input", [site, key]) => Ok(Some(Operation::Lookup(site.value, key.value))),
         ("binary", [operator, left, right]) => {
             let selected = tree.expr(operator.value);
             let name = match &selected.value {
@@ -153,6 +155,11 @@ impl Evaluator<'_> {
             Operation::Input(expression) => {
                 let value = self.evaluate(tree, expression, environment, context)?;
                 vec![self.strict_slot(value, tree.expr(expression).span)?]
+            }
+            Operation::Lookup(site, key) => {
+                let call = self.evaluate(tree, site, environment, context)?;
+                let selected = self.evaluate(tree, key, environment, context)?;
+                vec![self.call_input(call, selected, tree.expr(key).span)?]
             }
             Operation::Binary(operator, left, right) => {
                 let left = self.bit_operand(tree, left, environment, context)?;

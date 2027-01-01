@@ -477,6 +477,10 @@ impl Check<'_, '_> {
                         ));
                     }
                 }
+                Operation::Lookup(site, key) => {
+                    self.expression(tree, site, scope)?;
+                    self.expression(tree, key, scope)?;
+                }
                 Operation::Binary(_, left, right) => {
                     for operand in [left, right] {
                         if let Binding::Code(fragment) = self.expression(tree, operand, scope)? {
@@ -630,7 +634,23 @@ impl Check<'_, '_> {
             }
             return Ok(combined);
         }
-        let shape = if declaration {
+        let shape = if first == Some(Kind::Keyword(Kw::Let)) {
+            // A template can start with statements and still produce the
+            // block's tail expression. Let the ordinary parser determine
+            // whether there is a tail, including a final code insertion.
+            let mut shape = Shape::single(STATEMENTS);
+            if let Ok(tree) =
+                lang_syntax::parser::parse_macro_group(self.evaluator.file.source(), group)
+                && let [statement] = tree.items.as_slice()
+                && let StmtKind::Expr(block) = tree.stmt(*statement).value.kind
+                && let Expr::Block { statements, .. } = &tree.expr(block).value
+                && let Some(last) = statements.last()
+                && matches!(tree.stmt(*last).value.kind, StmtKind::Expr(_))
+            {
+                shape.allowed[EXPRESSION] = true;
+            }
+            shape
+        } else if declaration {
             let mut shape = Shape::single(FOREIGN_FUNCTIONS);
             shape.allowed[DECLARATIONS] = true;
             shape.allowed[SINGLE_TYPE] = true;
@@ -639,8 +659,6 @@ impl Check<'_, '_> {
             shape
         } else if arrow && first != Some(Kind::Backslash) {
             Shape::single(MATCH_ARMS)
-        } else if first == Some(Kind::Keyword(Kw::Let)) {
-            Shape::single(STATEMENTS)
         } else if matches!(
             first,
             Some(Kind::Int | Kind::Bool | Kind::RawString | Kind::Float)

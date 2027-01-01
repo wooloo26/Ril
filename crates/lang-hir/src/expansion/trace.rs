@@ -113,7 +113,17 @@ impl MacroExpansion {
         let call = site.call;
         let definition = site.definition;
         let mut inputs = Vec::new();
-        if let Ok(bindings) = arguments(definition, call, call.body.is_some()) {
+        if body::open_call(file, definition) {
+            for input in &call.arguments {
+                inputs.push(MacroInput {
+                    name: body::argument_name(file, input),
+                    span: file
+                        .origin(file.ast.expr(input.argument.value).span)
+                        .authored,
+                    mode: MacroInputMode::Strict,
+                });
+            }
+        } else if let Ok(bindings) = arguments(definition, call, call.body.is_some()) {
             for (parameter, input) in bindings {
                 let mode = match &parameter.ty {
                     MacroParameterType::Generator { .. } => MacroInputMode::Generator,
