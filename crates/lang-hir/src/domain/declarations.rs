@@ -20,6 +20,7 @@ pub struct LayoutDeclaration {
     pub planner: DefinitionId,
     pub caller: Span,
     pub output: DefinitionId,
+    pub limits_projection: bool,
 }
 
 fn builder(path: &SyntaxPath, name: &str) -> bool {
@@ -126,15 +127,33 @@ fn planner<'a>(ast: &'a Ast, expression: ExprId, site: &Name) -> Option<&'a Synt
 }
 
 impl File {
+    fn imports_prelude_name(&self) -> bool {
+        use lang_syntax::syntax::ImportTarget;
+        self.ast.statements().any(|node| {
+            let StmtKind::Import(import) = &node.value.kind else {
+                return false;
+            };
+            match &import.target {
+                ImportTarget::Items(items) => items.iter().any(|(name, alias)| {
+                    imports::prelude_macros().contains_key(&alias.as_ref().unwrap_or(name).value)
+                }),
+                ImportTarget::Glob => true,
+                ImportTarget::Module(_) => false,
+            }
+        })
+    }
+
     pub fn declares_layouts(&self) -> bool {
-        self.ast
-            .statements()
-            .any(|statement| match &statement.value.kind {
-                StmtKind::Macro(definition) => parameter(self, definition).is_some(),
-                StmtKind::Import(import) => matches!(import.file.as_deref(),
+        self.imports_prelude_name()
+            || self
+                .ast
+                .statements()
+                .any(|statement| match &statement.value.kind {
+                    StmtKind::Macro(definition) => parameter(self, definition).is_some(),
+                    StmtKind::Import(import) => matches!(import.file.as_deref(),
                 Some([root, module]) if root.value == "std" && module.value == "bit_layout"),
-                _ => false,
-            })
+                    _ => false,
+                })
     }
 }
 
@@ -202,7 +221,8 @@ impl Program {
             return Err(invalid());
         }
         let limits = single_expression(&file.ast, statements).ok_or_else(invalid)?;
-        let result_plan = field(&file.ast, limits, "limits").ok_or_else(invalid)?;
+        let projected = field(&file.ast, limits, "limits");
+        let result_plan = projected.unwrap_or(limits);
         let path = planner(&file.ast, result_plan, site).ok_or_else(invalid)?;
         let selected = self.resolve_static_path(scope, path).ok_or_else(invalid)?;
 
@@ -219,13 +239,18 @@ impl Program {
             planner: selected,
             caller: definition.name.span,
             output,
+            limits_projection: projected.is_some(),
         })
     }
 
     pub fn layout_declarations(
         &self,
-        caller: &File,
+        caller: &mut File,
     ) -> Result<BTreeMap<String, Result<LayoutDeclaration, Diagnostic>>, Diagnostic> {
+        if caller.imports_prelude_name() {
+            let (scopes, _) = imports::MacroScopes::collect(self, caller)?;
+            caller.macro_scopes = std::sync::Arc::new(scopes);
+        }
         let mut result = BTreeMap::new();
         for (path, owner, item) in imports::macro_bindings(self, caller)? {
             let Some(file) = imports::definition_file(self, owner) else {
@@ -251,7 +276,9 @@ impl Program {
             let file = self.file(self.scope_file(scope)).original();
             for &item in &file.ast.items {
                 if let StmtKind::Macro(definition) = &file.ast.stmt(item).value.kind
-                    && definition.name.value == "bits"
+                    && imports::prelude_macros()
+                        .values()
+                        .any(|location| *location == definition.name.span)
                     && let Some(site) = parameter(file, definition)
                 {
                     return self.layout_declaration(file, definition, site);

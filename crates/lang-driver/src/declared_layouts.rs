@@ -22,7 +22,7 @@ fn check_signature(
         Diagnostic::error(
             Code::E0301,
             declaration.caller,
-            "expected a public meta function from BitLayout::View to BitLayout::Plan and the BitLayout::Output type constructor",
+            "expected a public BitLayout planner and its matching output type",
         )
     };
     let expected = program
@@ -40,9 +40,26 @@ fn check_signature(
         return Err(invalid());
     };
     let definition = program.hir.definition(declaration.planner);
-    if declaration.output != standard.output
+    let valid_output = if declaration.limits_projection {
+        let owner = program.hir.definition(standard.output).scope;
+        let member = |wanted: &str| {
+            program
+                .hir
+                .scope_entries(owner)
+                .into_iter()
+                .find_map(|(name, resolution, _)| {
+                    (name == wanted).then(|| resolution.definition()).flatten()
+                })
+        };
+        member("Output") == Some(declaration.output)
+            && member("plan")
+                .and_then(|id| program.callables.get(&id))
+                .is_some_and(|fixed| fixed.result == actual.result)
+    } else {
+        declaration.output == standard.output && actual.result == expected.result
+    };
+    if !valid_output
         || input.ty != view.ty
-        || actual.result != expected.result
         || definition.visibility != lang_syntax::syntax::Visibility::Public
         || definition.scope != program.hir.module_scope(definition.name.span.file)
     {
@@ -143,7 +160,7 @@ pub(super) fn prepare(
                 Ok(declaration) => {
                     let program = Arc::clone(&program);
                     file.bind_layout(name, move |source, span, inputs, nodes| {
-                        domain_plan::checked(inputs, span, |inputs| {
+                        domain_plan::checked(source, nodes, inputs, span, |inputs| {
                             let view = bit_layout::View::from_tokens(source, inputs, nodes)?;
                             bit_layout::plan_with(
                                 &program,

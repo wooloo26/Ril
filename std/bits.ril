@@ -51,17 +51,17 @@ pub fn reverse_bits_u64(x: U64) -> U64
 
 -- Computes `(a + b) mod 2^32`.
 pub fn wrapping_add_u32(a: U32, b: U32) -> U32 {
-    macro(bits { integer and {(a + b)} {U32_MAX} })
+    macro(Macro::binary(Macro::BitAnd, (a + b), U32_MAX))
 }
 
 -- Computes `(a - b) mod 2^32`.
 pub fn wrapping_sub_u32(a: U32, b: U32) -> U32 {
-    macro(bits { integer and {(a - b + U32_MOD)} {U32_MAX} })
+    macro(Macro::binary(Macro::BitAnd, (a - b + U32_MOD), U32_MAX))
 }
 
 -- Computes `(a * b) mod 2^32`.
 pub fn wrapping_mul_u32(a: U32, b: U32) -> U32 {
-    macro(bits { integer and {(a * b)} {U32_MAX} })
+    macro(Macro::binary(Macro::BitAnd, (a * b), U32_MAX))
 }
 
 -- Computes `min(a + b, U32_MAX)`.
@@ -81,10 +81,18 @@ pub fn rotate_left_u32(x: U32, n: 0..32) -> U32 {
         return x
     }
     let shift_r = 32 - n
-    let mask = macro(bits { integer and {(macro(bits { integer shift_left 1 {shift_r} }) - 1)} {I32_MAX} })
-    let hi = macro(bits { integer and (shift_left (and {x} {mask}) {n}) {U32_MAX} })
-    let lo = macro(bits { integer shift_right {x} {shift_r} })
-    macro(bits { integer or {hi} {lo} })
+    let mask = macro(Macro::binary(
+        Macro::BitAnd,
+        (macro(Macro::binary(Macro::ShiftLeft, 1, shift_r)) - 1),
+        I32_MAX,
+    ))
+    let hi = macro(Macro::binary(
+        Macro::BitAnd,
+        macro(Macro::binary(Macro::ShiftLeft, macro(Macro::binary(Macro::BitAnd, x, mask)), n)),
+        U32_MAX,
+    ))
+    let lo = macro(Macro::binary(Macro::ShiftRight, x, shift_r))
+    macro(Macro::binary(Macro::BitOr, hi, lo))
 }
 
 -- Rotates `x` right by `n` bits.
@@ -93,111 +101,152 @@ pub fn rotate_right_u32(x: U32, n: 0..32) -> U32 {
         return x
     }
     let shift_l = 32 - n
-    let mask = macro(bits { integer and {(macro(bits { integer shift_left 1 {n} }) - 1)} {I32_MAX} })
-    let lo = macro(bits { integer shift_right {x} {n} })
-    let hi = macro(bits { integer and (shift_left (and {x} {mask}) {shift_l}) {U32_MAX} })
-    macro(bits { integer or {hi} {lo} })
+    let mask = macro(Macro::binary(
+        Macro::BitAnd,
+        (macro(Macro::binary(Macro::ShiftLeft, 1, n)) - 1),
+        I32_MAX,
+    ))
+    let lo = macro(Macro::binary(Macro::ShiftRight, x, n))
+    let hi = macro(Macro::binary(
+        Macro::BitAnd,
+        macro(Macro::binary(
+            Macro::ShiftLeft,
+            macro(Macro::binary(Macro::BitAnd, x, mask)),
+            shift_l,
+        )),
+        U32_MAX,
+    ))
+    macro(Macro::binary(Macro::BitOr, hi, lo))
 }
 
 -- Reverses the byte order of `x`.
 pub fn swap_bytes_u16(x: U16) -> U16 {
-    let lo = macro(bits { integer and {x} {U8_MAX} })
-    let hi = macro(bits { integer and (shift_right {x} 8) {U8_MAX} })
-    macro(bits { integer or (shift_left {lo} 8) {hi} })
+    let lo = macro(Macro::binary(Macro::BitAnd, x, U8_MAX))
+    let hi = macro(Macro::binary(
+        Macro::BitAnd,
+        macro(Macro::binary(Macro::ShiftRight, x, 8)),
+        U8_MAX,
+    ))
+    macro(Macro::binary(Macro::BitOr, macro(Macro::binary(Macro::ShiftLeft, lo, 8)), hi))
 }
 
 -- Reverses the byte order of `x`.
 pub fn swap_bytes_u32(x: U32) -> U32 {
-    let b0 = macro(bits { integer and {x} {U8_MAX} })
-    let b1 = macro(bits { integer and (shift_right {x} 8) {U8_MAX} })
-    let b2 = macro(bits { integer and (shift_right {x} 16) {U8_MAX} })
-    let b3 = macro(bits { integer and (shift_right {x} 24) {U8_MAX} })
-    macro(bits { integer or (shift_left {b0} 24) (shift_left {b1} 16) (shift_left {b2} 8) {b3} })
+    let b0 = macro(Macro::binary(Macro::BitAnd, x, U8_MAX))
+    let b1 = macro(Macro::binary(
+        Macro::BitAnd,
+        macro(Macro::binary(Macro::ShiftRight, x, 8)),
+        U8_MAX,
+    ))
+    let b2 = macro(Macro::binary(
+        Macro::BitAnd,
+        macro(Macro::binary(Macro::ShiftRight, x, 16)),
+        U8_MAX,
+    ))
+    let b3 = macro(Macro::binary(
+        Macro::BitAnd,
+        macro(Macro::binary(Macro::ShiftRight, x, 24)),
+        U8_MAX,
+    ))
+    macro(Macro::binary(
+        Macro::BitOr,
+        macro(Macro::binary(
+            Macro::BitOr,
+            macro(Macro::binary(Macro::ShiftLeft, b0, 24)),
+            macro(Macro::binary(Macro::ShiftLeft, b1, 16)),
+        )),
+        macro(Macro::binary(Macro::BitOr, macro(Macro::binary(Macro::ShiftLeft, b2, 8)), b3)),
+    ))
 }
 
 -- Rotates `x` left by `n` bits.
 pub fn rotate_left_u8(x: U8, n: 0..8) -> U8 {
-    if n == 0 {
-        return x
-    }
-    macro(bits { integer and (or (shift_left {x} {n}) (shift_right {x} {(8 - n)})) {U8_MAX} })
+    if n == 0 { return x }
+    let high = macro(Macro::binary(Macro::ShiftLeft, x, n))
+    let low = macro(Macro::binary(Macro::ShiftRight, x, 8 - n))
+    let joined = macro(Macro::binary(Macro::BitOr, high, low))
+    macro(Macro::binary(Macro::BitAnd, joined, U8_MAX))
 }
 
 -- Rotates `x` right by `n` bits.
 pub fn rotate_right_u8(x: U8, n: 0..8) -> U8 {
-    if n == 0 {
-        return x
-    }
-    macro(bits { integer and (or (shift_right {x} {n}) (shift_left {x} {(8 - n)})) {U8_MAX} })
+    if n == 0 { return x }
+    let high = macro(Macro::binary(Macro::ShiftLeft, x, 8 - n))
+    let low = macro(Macro::binary(Macro::ShiftRight, x, n))
+    let joined = macro(Macro::binary(Macro::BitOr, high, low))
+    macro(Macro::binary(Macro::BitAnd, joined, U8_MAX))
 }
 
 -- Rotates `x` left by `n` bits.
 pub fn rotate_left_u16(x: U16, n: 0..16) -> U16 {
-    if n == 0 {
-        return x
-    }
-    macro(bits { integer and (or (shift_left {x} {n}) (shift_right {x} {(16 - n)})) {U16_MAX} })
+    if n == 0 { return x }
+    let high = macro(Macro::binary(Macro::ShiftLeft, x, n))
+    let low = macro(Macro::binary(Macro::ShiftRight, x, 16 - n))
+    let joined = macro(Macro::binary(Macro::BitOr, high, low))
+    macro(Macro::binary(Macro::BitAnd, joined, U16_MAX))
 }
 
 -- Rotates `x` right by `n` bits.
 pub fn rotate_right_u16(x: U16, n: 0..16) -> U16 {
-    if n == 0 {
-        return x
-    }
-    macro(bits { integer and (or (shift_right {x} {n}) (shift_left {x} {(16 - n)})) {U16_MAX} })
+    if n == 0 { return x }
+    let high = macro(Macro::binary(Macro::ShiftLeft, x, 16 - n))
+    let low = macro(Macro::binary(Macro::ShiftRight, x, n))
+    let joined = macro(Macro::binary(Macro::BitOr, high, low))
+    macro(Macro::binary(Macro::BitAnd, joined, U16_MAX))
+}
+
+-- Swap neighbouring groups selected by their low halves.
+fn swap_groups(value: U32, mask: U32, width: 1..=16) -> U32 {
+    let shifted = macro(Macro::binary(Macro::ShiftRight, value, width))
+    let low = macro(Macro::binary(Macro::BitAnd, shifted, mask))
+    let selected = macro(Macro::binary(Macro::BitAnd, value, mask))
+    let high = macro(Macro::binary(Macro::ShiftLeft, selected, width))
+    let joined = macro(Macro::binary(Macro::BitOr, high, low))
+    macro(Macro::binary(Macro::BitAnd, joined, U32_MAX))
 }
 
 -- Reverses all 8 bits of `x`.
 pub fn reverse_bits_u8(x: U8) -> U8 {
-    let a = macro(bits { integer or (shift_right (and {x} 0xF0) 4) (shift_left (and {x} 0x0F) 4) })
-    let b = macro(bits { integer or (shift_right (and {a} 0xCC) 2) (shift_left (and {a} 0x33) 2) })
-    macro(bits { integer and (or (shift_right (and {b} 0xAA) 1) (shift_left (and {b} 0x55) 1)) {U8_MAX} })
+    let nibbles = swap_groups(x, 0x0F, 4)
+    let pairs = swap_groups(nibbles, 0x33, 2)
+    let reversed = swap_groups(pairs, 0x55, 1)
+    macro(Macro::binary(Macro::BitAnd, reversed, U8_MAX))
 }
 
 -- Reverses all 16 bits of `x`.
 pub fn reverse_bits_u16(x: U16) -> U16 {
-    let lo = reverse_bits_u8(macro(bits { integer and {x} {U8_MAX} }))
-    let hi = reverse_bits_u8(macro(bits { integer and (shift_right {x} 8) {U8_MAX} }))
-    macro(bits { integer or (shift_left {lo} 8) {hi} })
+    let lo = reverse_bits_u8(macro(Macro::binary(Macro::BitAnd, x, U8_MAX)))
+    let hi = reverse_bits_u8(
+        macro(Macro::binary(
+        Macro::BitAnd,
+        macro(Macro::binary(Macro::ShiftRight, x, 8)),
+        U8_MAX,
+    ))
+    )
+    macro(Macro::binary(Macro::BitOr, macro(Macro::binary(Macro::ShiftLeft, lo, 8)), hi))
 }
 
 -- Reverses all 32 bits of `x`.
 pub fn reverse_bits_u32(x: U32) -> U32 {
-    let a = macro(bits {
-        integer or
-            (shift_right (and {x} 0xFFFF0000) 16)
-            (shift_left (and {x} 0x0000FFFF) 16)
-    })
-    let b = macro(bits {
-        integer or
-            (shift_right (and {a} 0xFF00FF00) 8)
-            (shift_left (and {a} 0x00FF00FF) 8)
-    })
-    let c = macro(bits {
-        integer or
-            (shift_right (and {b} 0xF0F0F0F0) 4)
-            (shift_left (and {b} 0x0F0F0F0F) 4)
-    })
-    let d = macro(bits {
-        integer or
-            (shift_right (and {c} 0xCCCCCCCC) 2)
-            (shift_left (and {c} 0x33333333) 2)
-    })
-    macro(bits {
-        integer and
-            (or (shift_right (and {d} 0xAAAAAAAA) 1) (shift_left (and {d} 0x55555555) 1))
-            {U32_MAX}
-    })
+    let halves = swap_groups(x, 0x0000FFFF, 16)
+    let bytes_swapped = swap_groups(halves, 0x00FF00FF, 8)
+    let nibbles = swap_groups(bytes_swapped, 0x0F0F0F0F, 4)
+    let pairs = swap_groups(nibbles, 0x33333333, 2)
+    swap_groups(pairs, 0x55555555, 1)
 }
 
 -- Extracts `width` bits starting at bit offset `shift` from `x`.
 pub fn extract_u32(x: U32, shift: 0..32, width: 1..=32) -> U32 {
-    let shifted = macro(bits { integer shift_right {x} {shift} })
+    let shifted = macro(Macro::binary(Macro::ShiftRight, x, shift))
     if width == 32 {
         shifted
     } else {
-        let mask = macro(bits { integer and {(macro(bits { integer shift_left 1 {width} }) - 1)} {I32_MAX} })
-        macro(bits { integer and {shifted} {mask} })
+        let mask = macro(Macro::binary(
+            Macro::BitAnd,
+            (macro(Macro::binary(Macro::ShiftLeft, 1, width)) - 1),
+            I32_MAX,
+        ))
+        macro(Macro::binary(Macro::BitAnd, shifted, mask))
     }
 }
 
@@ -207,29 +256,65 @@ pub fn insert_u32(x: U32, bits: U32, shift: 0..32, width: 1..=32) -> U32 {
         if width == 32 {
             return bits
         }
-        let mask = macro(bits { integer and {(macro(bits { integer shift_left 1 {width} }) - 1)} {I32_MAX} })
-        return macro(bits { integer or (and {x} (xor {U32_MAX} {mask})) (and {bits} {mask}) })
+        let mask = macro(Macro::binary(
+            Macro::BitAnd,
+            (macro(Macro::binary(Macro::ShiftLeft, 1, width)) - 1),
+            I32_MAX,
+        ))
+        return macro(Macro::binary(
+            Macro::BitOr,
+            macro(Macro::binary(
+                Macro::BitAnd,
+                x,
+                macro(Macro::binary(Macro::BitXor, U32_MAX, mask)),
+            )),
+            macro(Macro::binary(Macro::BitAnd, bits, mask)),
+        ))
     }
     let w = if width >= 32 { 31 } else { width }
-    let mask = macro(bits { integer and {(macro(bits { integer shift_left 1 {w} }) - 1)} {I32_MAX} })
-    let shifted_mask = macro(bits { integer and (shift_left {mask} {shift}) {U32_MAX} })
-    let cleared = macro(bits { integer and {x} (xor {U32_MAX} {shifted_mask}) })
-    let inserted = macro(bits { integer and (shift_left (and {bits} {mask}) {shift}) {U32_MAX} })
-    macro(bits { integer or {cleared} {inserted} })
+    let mask = macro(Macro::binary(
+        Macro::BitAnd,
+        (macro(Macro::binary(Macro::ShiftLeft, 1, w)) - 1),
+        I32_MAX,
+    ))
+    let shifted_mask = macro(Macro::binary(
+        Macro::BitAnd,
+        macro(Macro::binary(Macro::ShiftLeft, mask, shift)),
+        U32_MAX,
+    ))
+    let cleared = macro(Macro::binary(
+        Macro::BitAnd,
+        x,
+        macro(Macro::binary(Macro::BitXor, U32_MAX, shifted_mask)),
+    ))
+    let inserted = macro(Macro::binary(
+        Macro::BitAnd,
+        macro(Macro::binary(
+            Macro::ShiftLeft,
+            macro(Macro::binary(Macro::BitAnd, bits, mask)),
+            shift,
+        )),
+        U32_MAX,
+    ))
+    macro(Macro::binary(Macro::BitOr, cleared, inserted))
 }
 
 -- Extracts `width` bits starting at bit offset `shift` from `x`.
 pub fn extract_u64(x: U64, shift: 0..64, width: 1..=64) -> U64 {
-    let shifted = macro(bits { integer shift_right {x} {shift} })
-    let mask = macro(bits { integer shift_right {U64_MAX} {(64 - width)} })
-    macro(bits { integer and {shifted} {mask} })
+    let shifted = macro(Macro::binary(Macro::ShiftRight, x, shift))
+    let mask = macro(Macro::binary(Macro::ShiftRight, U64_MAX, (64 - width)))
+    macro(Macro::binary(Macro::BitAnd, shifted, mask))
 }
 
 -- Replaces `width` bits starting at bit offset `shift` in `x` with the low bits of `bits`.
 pub fn insert_u64(x: U64, bits: U64, shift: 0..64, width: 1..=64) -> U64 {
     let eff_w = if shift + width > 64 { 64 - shift } else { width }
-    let mask = macro(bits { integer shift_right {U64_MAX} {(64 - eff_w)} })
+    let mask = macro(Macro::binary(Macro::ShiftRight, U64_MAX, (64 - eff_w)))
     let r = rotate_right_u64(x, shift)
-    let replaced = macro(bits { integer or (and {r} (xor {U64_MAX} {mask})) (and {bits} {mask}) })
+    let replaced = macro(Macro::binary(
+        Macro::BitOr,
+        macro(Macro::binary(Macro::BitAnd, r, macro(Macro::binary(Macro::BitXor, U64_MAX, mask)))),
+        macro(Macro::binary(Macro::BitAnd, bits, mask)),
+    ))
     rotate_left_u64(replaced, shift)
 }

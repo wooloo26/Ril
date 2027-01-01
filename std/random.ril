@@ -50,13 +50,13 @@ pub fn next_u64() @Entropy -> !<U64, Error> {
 
 -- Generates a uniformly random boolean from `Random::Entropy`.
 pub fn next_bool() @Entropy -> !<bool, Error> {
-    Ok(macro(bits { integer and {^next_u64()} 1 }) != 0)
+    Ok(macro(Macro::binary(Macro::BitAnd, ^next_u64(), 1)) != 0)
 }
 
 -- Generates a uniformly random `f64` in `[0.0, 1.0)` with 53 bits of precision.
 pub fn next_f64() @Entropy -> !<f64, Error> {
     Ok(
-        Int::to_float<f64>(macro(bits { integer shift_right {^next_u64()} 11 })) *
+        Int::to_float<f64>(macro(Macro::binary(Macro::ShiftRight, ^next_u64(), 11))) *
             (1.0 / 9007199254740992.0)
     )
 }
@@ -64,7 +64,7 @@ pub fn next_f64() @Entropy -> !<f64, Error> {
 fn next_below_u62(bound: 1..=U62_MAX) @Entropy -> !<U62 |> ..bound, Error> {
     let threshold = (U62_MAX - bound + 1) % bound
     loop @diverge {
-        let sample: U62 = macro(bits { integer shift_right {^next_u64()} 2 })
+        let sample: U62 = macro(Macro::binary(Macro::ShiftRight, ^next_u64(), 2))
         if sample >= threshold {
             Ok(sample % bound)
         } else {
@@ -111,7 +111,7 @@ where
     fn draw_wide() @Entropy @gc -> !<Nat, Error> {
         let value = per 0..words, 0 as acc
         where acc >= 0 {
-            let chunk: U62 = macro(bits { integer shift_right {^next_u64()} 2 })
+            let chunk: U62 = macro(Macro::binary(Macro::ShiftRight, ^next_u64(), 2))
             acc * word_base + chunk
         }
         Ok(value)
@@ -168,15 +168,15 @@ pub sub Rng {
     })
 
     fn pack_u64(lo: U32, hi: U32) -> U64 {
-        macro(bits { integer or (shift_left {hi} 32) {lo} })
+        macro(Macro::binary(Macro::BitOr, macro(Macro::binary(Macro::ShiftLeft, hi, 32)), lo))
     }
 
     fn lo_u32(x: U64) -> U32 {
-        macro(bits { integer and {x} 0xFFFFFFFF })
+        macro(Macro::binary(Macro::BitAnd, x, 0xFFFFFFFF))
     }
 
     fn hi_u32(x: U64) -> U32 {
-        macro(bits { integer shift_right {x} 32 })
+        macro(Macro::binary(Macro::ShiftRight, x, 32))
     }
 
     fn make_rng(s0: U64, s1: U64, s2: U64, s3: U64) -> new Rng {
@@ -198,14 +198,18 @@ pub sub Rng {
 
     fn splitmix64_mix(s: U64) -> U64 {
         let z0 = Bits::wrapping_mul_u64(
-            macro(bits { integer xor {s} (shift_right {s} 30) }),
+            macro(Macro::binary(Macro::BitXor, s, macro(Macro::binary(Macro::ShiftRight, s, 30)))),
             0xBF58476D1CE4E5B9,
         )
         let z1 = Bits::wrapping_mul_u64(
-            macro(bits { integer xor {z0} (shift_right {z0} 27) }),
+            macro(Macro::binary(
+                Macro::BitXor,
+                z0,
+                macro(Macro::binary(Macro::ShiftRight, z0, 27)),
+            )),
             0x94D049BB133111EB,
         )
-        macro(bits { integer xor {z1} (shift_right {z1} 31) })
+        macro(Macro::binary(Macro::BitXor, z1, macro(Macro::binary(Macro::ShiftRight, z1, 31))))
     }
 
     -- Creates a new deterministic `Rng` seeded from `seed` via SplitMix64.
@@ -265,12 +269,12 @@ pub sub Rng {
             Bits::rotate_left_u64(Bits::wrapping_add_u64(s0, s3), 23),
             s0,
         )
-        let t = Bits::rotate_left_u64(macro(bits { integer and {s1} 0x7FFFFFFFFFFF }), 17)
-        let n2 = macro(bits { integer xor {s2} {s0} })
-        let n3 = macro(bits { integer xor {s3} {s1} })
-        let n1 = macro(bits { integer xor {s1} {n2} })
-        let n0 = macro(bits { integer xor {s0} {n3} })
-        let n2f = macro(bits { integer xor {n2} {t} })
+        let t = Bits::rotate_left_u64(macro(Macro::binary(Macro::BitAnd, s1, 0x7FFFFFFFFFFF)), 17)
+        let n2 = macro(Macro::binary(Macro::BitXor, s2, s0))
+        let n3 = macro(Macro::binary(Macro::BitXor, s3, s1))
+        let n1 = macro(Macro::binary(Macro::BitXor, s1, n2))
+        let n0 = macro(Macro::binary(Macro::BitXor, s0, n3))
+        let n2f = macro(Macro::binary(Macro::BitXor, n2, t))
         let n3f = Bits::rotate_left_u64(n3, 45)
         rng._.s0_lo = lo_u32(n0)
         rng._.s0_hi = hi_u32(n0)
@@ -306,11 +310,36 @@ pub sub Rng {
         per 0..4 as i {
             let word = jump[i]
             per 0..64 as b {
-                if macro(bits { integer and (shift_right {word} {b}) 1 }) != 0 {
-                    a0 = macro(bits { integer xor {a0} {pack_u64(rng._.s0_lo, rng._.s0_hi)} })
-                    a1 = macro(bits { integer xor {a1} {pack_u64(rng._.s1_lo, rng._.s1_hi)} })
-                    a2 = macro(bits { integer xor {a2} {pack_u64(rng._.s2_lo, rng._.s2_hi)} })
-                    a3 = macro(bits { integer xor {a3} {pack_u64(rng._.s3_lo, rng._.s3_hi)} })
+                if macro(Macro::binary(
+                    Macro::BitAnd,
+                    macro(Macro::binary(Macro::ShiftRight, word, b)),
+                    1,
+                )) !=
+                    0 {
+                    a0 =
+                        macro(Macro::binary(
+                        Macro::BitXor,
+                        a0,
+                        pack_u64(rng._.s0_lo, rng._.s0_hi),
+                    ))
+                    a1 =
+                        macro(Macro::binary(
+                        Macro::BitXor,
+                        a1,
+                        pack_u64(rng._.s1_lo, rng._.s1_hi),
+                    ))
+                    a2 =
+                        macro(Macro::binary(
+                        Macro::BitXor,
+                        a2,
+                        pack_u64(rng._.s2_lo, rng._.s2_hi),
+                    ))
+                    a3 =
+                        macro(Macro::binary(
+                        Macro::BitXor,
+                        a3,
+                        pack_u64(rng._.s3_lo, rng._.s3_hi),
+                    ))
                 }
                 let _ = next_u64(mut rng)
             }
@@ -337,19 +366,19 @@ pub sub Rng {
 
     -- Generates a uniformly random boolean from `rng`.
     pub mut fn next_bool(mut rng: Rng) -> bool {
-        macro(bits { integer shift_right {next_u64(mut rng)} 63 }) != 0
+        macro(Macro::binary(Macro::ShiftRight, next_u64(mut rng), 63)) != 0
     }
 
     -- Generates a uniformly random `f64` in `[0.0, 1.0)` with 53 bits of precision.
     pub mut fn next_f64(mut rng: Rng) -> f64 {
-        Int::to_float<f64>(macro(bits { integer shift_right {next_u64(mut rng)} 11 })) *
+        Int::to_float<f64>(macro(Macro::binary(Macro::ShiftRight, next_u64(mut rng), 11))) *
             (1.0 / 9007199254740992.0)
     }
 
     mut fn next_below_u62(mut rng: Rng, bound: 1..=U62_MAX) -> 0..bound {
         let threshold = (U62_MAX - bound + 1) % bound
         loop @diverge {
-            let sample: U62 = macro(bits { integer shift_right {next_u64(mut rng)} 2 })
+            let sample: U62 = macro(Macro::binary(Macro::ShiftRight, next_u64(mut rng), 2))
             if sample >= threshold {
                 sample % bound
             } else {
@@ -398,8 +427,8 @@ pub sub Rng {
             let tail = total - offset
             var rem: U64 = word
             per 0..tail as i {
-                dst[offset + i] = macro(bits { integer and {rem} {U8_MAX} })
-                rem = macro(bits { integer shift_right {rem} 8 })
+                dst[offset + i] = macro(Macro::binary(Macro::BitAnd, rem, U8_MAX))
+                rem = macro(Macro::binary(Macro::ShiftRight, rem, 8))
             }
             ()
         }

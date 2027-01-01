@@ -138,7 +138,15 @@ fn encode_write_flags(options: WriteOptions) -> U32 {
     let f_create_new: U32 = if options._.create_new { 8 } else { 0 }
     let f_trunc: U32 = if options._.truncate { 16 } else { 0 }
     let f_append: U32 = if options._.append { 32 } else { 0 }
-    macro(bits { integer or {f_write} {f_create} {f_create_new} {f_trunc} {f_append} })
+    macro(Macro::binary(
+        Macro::BitOr,
+        macro(Macro::binary(
+            Macro::BitOr,
+            macro(Macro::binary(Macro::BitOr, f_write, f_create)),
+            f_create_new,
+        )),
+        macro(Macro::binary(Macro::BitOr, f_trunc, f_append)),
+    ))
 }
 
 fn encode_open_flags(options: OpenOptions) -> U32 {
@@ -148,7 +156,19 @@ fn encode_open_flags(options: OpenOptions) -> U32 {
     let f_create_new: U32 = if options._.create_new { 8 } else { 0 }
     let f_trunc: U32 = if options._.truncate { 16 } else { 0 }
     let f_append: U32 = if options._.append { 32 } else { 0 }
-    macro(bits { integer or {f_read} {f_write} {f_create} {f_create_new} {f_trunc} {f_append} })
+    macro(Macro::binary(
+        Macro::BitOr,
+        macro(Macro::binary(
+            Macro::BitOr,
+            macro(Macro::binary(Macro::BitOr, f_read, f_write)),
+            f_create,
+        )),
+        macro(Macro::binary(
+            Macro::BitOr,
+            macro(Macro::binary(Macro::BitOr, f_create_new, f_trunc)),
+            f_append,
+        )),
+    ))
 }
 
 fn read_bytes_host(path: str) @io @gc -> !<bytes, Error> {
@@ -1032,7 +1052,7 @@ pub sub Memory {
         if id < U62_MAX {
             mem._.next_handle = id + 1
         }
-        let position: U62 = if macro(bits { integer and {flags} 32 }) != 0 {
+        let position: U62 = if macro(Macro::binary(Macro::BitAnd, flags, 32)) != 0 {
             len(mem._.inodes[inode].data)
         } else {
             0
@@ -1076,7 +1096,7 @@ pub sub Memory {
         Ok(Super::Metadata::(.{
             kind: Super::FileKind::File,
             size: len(inode.data),
-            read_only: macro(bits { integer and {inode.mode} 0o222 }) == 0,
+            read_only: macro(Macro::binary(Macro::BitAnd, inode.mode, 0o222)) == 0,
             modified_ms: inode.modified_ms,
         }))
     }
@@ -1259,9 +1279,9 @@ where
     }
 
     mut fn mem_open_flags(p: str, flags: U32) @gc &up(mut state) -> !<U64, Error> {
-        let create = macro(bits { integer and {flags} 4 }) != 0
-        let create_new = macro(bits { integer and {flags} 8 }) != 0
-        let truncate = macro(bits { integer and {flags} 16 }) != 0
+        let create = macro(Macro::binary(Macro::BitAnd, flags, 4)) != 0
+        let create_new = macro(Macro::binary(Macro::BitAnd, flags, 8)) != 0
+        let truncate = macro(Macro::binary(Macro::BitAnd, flags, 16)) != 0
         let norm = Path::normalize(p)
         if create_new {
             if state._.paths?[norm] != None || state._.symlinks?[norm] != None {
@@ -1305,7 +1325,8 @@ where
 
     ref fn checked_inode(handle: U64, required: U32) @gc &up(ref state) -> !<U62, Error> {
         if !in(handle, ref state._.handles) { return Err(Error::InvalidInput) }
-        if macro(bits { integer and {state._.handles[handle].flags} {required} }) != required {
+        if macro(Macro::binary(Macro::BitAnd, state._.handles[handle].flags, required)) !=
+            required {
             return Err(Error::PermissionDenied)
         }
         Ok(state._.handles[handle].inode)
@@ -1335,7 +1356,7 @@ where
         let ino = ^checked_inode(handle, 2)
         if !in(handle, ref state._.handles) { return Err(Error::InvalidInput) }
         if !in(ino, ref state._.inodes) { return Err(Error::NotFound) }
-        let pos = if macro(bits { integer and {state._.handles[handle].flags} 32 }) != 0 {
+        let pos = if macro(Macro::binary(Macro::BitAnd, state._.handles[handle].flags, 32)) != 0 {
             len(state._.inodes[ino].data)
         } else {
             state._.handles[handle].position

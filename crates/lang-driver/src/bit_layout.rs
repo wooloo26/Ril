@@ -1,12 +1,12 @@
 //! Data boundary between the host's bound integer expressions and `std/bit_layout`.
-//! The Ril module owns the fixed-width grammar, width checks, and layout optimization.
+//! Ril owns both grammars, layout planning and the choice of output contract.
 //! This module never evaluates host expressions or marks an operation as proved.
 
+pub use crate::domain_plan::build as build_plan;
 pub use lang_hir::domain::Argument as Input;
 use lang_hir::domain::strict_input;
 
 use std::{
-    collections::HashSet,
     path::Path,
     sync::{Arc, Mutex},
 };
@@ -30,6 +30,7 @@ pub enum Token {
     Word(String),
     Number(BigInt),
     Input(usize),
+    Inputs(usize, usize),
     Parentheses(Vec<Token>),
     Brackets(Vec<Token>),
 }
@@ -48,8 +49,129 @@ pub struct Plan {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Computation {
+    Fixed(Plan),
+    Integer(Expression),
+    Invalid(LayoutError),
+}
+
+/// Data returned by the planner. The host owns every source coordinate.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum LayoutError {
+    Name(String),
+    Slot(usize),
+    Slice {
+        low: BigInt,
+        high: BigInt,
+        width: BigInt,
+    },
+}
+
+impl LayoutError {
+    fn decode(value: Value, inputs: &[Input]) -> Option<Self> {
+        let Value::Tag(kind, payload) = value else {
+            return None;
+        };
+        match (kind.as_str(), payload.as_slice()) {
+            ("InvalidSlice", [Value::Int(low), Value::Int(high), Value::Int(width)]) => {
+                Some(Self::Slice {
+                    low: low.clone(),
+                    high: high.clone(),
+                    width: width.clone(),
+                })
+            }
+            ("UnboundedInput", [Value::Int(index)]) => {
+                let index = usize::try_from(index).ok()?;
+                let input = inputs.get(index)?;
+                if let Some(name) = &input.name {
+                    Some(Self::Name(name.clone()))
+                } else {
+                    Some(Self::Slot(
+                        index.checked_sub(
+                            inputs
+                                .iter()
+                                .take_while(|prior| prior.name.is_some())
+                                .count(),
+                        )?,
+                    ))
+                }
+            }
+            _ => None,
+        }
+    }
+
+    pub(super) fn diagnostic(
+        &self,
+        source: &SourceFile,
+        nodes: &[TokenTree],
+        invocation: Span,
+    ) -> Diagnostic {
+        let message = match self {
+            Self::Slice { low, high, width } => {
+                format!("slice [{low}..{high}] outside {width}-bit field")
+            }
+            Self::Name(_) | Self::Slot(_) => "expected a bounded unsigned input".into(),
+        };
+        let mut pending: Vec<_> = nodes.iter().rev().collect();
+        let mut slot = 0;
+        let mut locations = Vec::new();
+        while let Some(node) = pending.pop() {
+            match node {
+                TokenTree::Token(token) => {
+                    if let Self::Name(name) = self
+                        && token.text(source) == name
+                    {
+                        locations.push(token.span);
+                    }
+                }
+                TokenTree::Group(group) if group.open.kind == Kind::LBrace => {
+                    if *self == Self::Slot(slot) {
+                        locations.push(group.span());
+                    }
+                    slot += 1;
+                }
+                TokenTree::Group(group) if group.open.kind == Kind::LBracket => {
+                    let Self::Slice { low, high, width } = self else {
+                        continue;
+                    };
+                    let mut numbers = group.content.iter().filter_map(|item| match item {
+                        TokenTree::Token(token) if token.kind == Kind::Int => Some(*token),
+                        _ => None,
+                    });
+                    if let (Some(first), Some(last)) = (numbers.next(), numbers.next())
+                        && number(source, first).is_ok_and(|n| n == *low)
+                        && number(source, last).is_ok_and(|n| n == *high)
+                    {
+                        locations.push(if high > width {
+                            last.span
+                        } else {
+                            group.span()
+                        });
+                    }
+                }
+                TokenTree::Group(group) => pending.extend(group.content.iter().rev()),
+            }
+        }
+        let primary = if let [single] = locations.as_slice() {
+            *single
+        } else {
+            invocation
+        };
+        let mut diagnostic = Diagnostic::error(Code::E0832, primary, message);
+        if locations.len() > 1 {
+            for span in locations {
+                diagnostic.add_label(span, "matching layout operand");
+            }
+        }
+        diagnostic
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Expression {
     Constant(BigInt),
+    IntegerInput(usize),
+    Complement(Box<Expression>),
     /// Index and required unsigned width of the strict input.
     Input(usize, usize),
     Binary(TirBinaryOp, Box<Expression>, Box<Expression>),
@@ -77,12 +199,7 @@ impl View {
                 "expected named inputs before brace inputs",
             ));
         }
-        let unproved_names = inputs
-            .iter()
-            .filter(|input| input.required_width.is_none())
-            .filter_map(|input| input.name.as_deref())
-            .collect();
-        let nodes = convert_tokens(source, nodes, &inputs, &unproved_names, &mut next)?;
+        let nodes = convert_tokens(source, nodes, &inputs, &mut next)?;
         if next != inputs.len() {
             return Err(Diagnostic::error(
                 Code::E0314,
@@ -131,7 +248,7 @@ impl View {
     }
 }
 
-fn number(source: &SourceFile, token: lexer::Token) -> Result<BigInt, Diagnostic> {
+pub(super) fn number(source: &SourceFile, token: lexer::Token) -> Result<BigInt, Diagnostic> {
     let literal = Literal {
         kind: LiteralKind::Int,
         text: token.text(source).to_owned(),
@@ -150,7 +267,6 @@ fn convert_tokens(
     source: &SourceFile,
     nodes: &[TokenTree],
     inputs: &[Input],
-    unproved_names: &HashSet<&str>,
     next: &mut usize,
 ) -> Result<Vec<Token>, Diagnostic> {
     let mut converted = Vec::with_capacity(nodes.len());
@@ -164,51 +280,41 @@ fn convert_tokens(
             TokenTree::Token(token) => match token.kind {
                 Kind::Newline => continue,
                 Kind::Int => Token::Number(number(source, *token)?),
-                Kind::Ident(_) => {
-                    let name = token.text(source);
-                    if unproved_names.contains(name) {
-                        return Err(Diagnostic::error(
-                            Code::E0832,
-                            span,
-                            "expected a bounded unsigned input",
-                        ));
-                    }
-                    Token::Word(name.to_owned())
-                }
+                Kind::Ident(_) => Token::Word(token.text(source).to_owned()),
                 Kind::Pipe | Kind::Arrow | Kind::DotDot | Kind::Colon => {
                     Token::Word(token.text(source).to_owned())
                 }
                 _ => return Err(invalid()),
             },
             TokenTree::Group(group) => match group.open.kind {
-                Kind::LParen => Token::Parentheses(convert_tokens(
-                    source,
-                    &group.content,
-                    inputs,
-                    unproved_names,
-                    next,
-                )?),
-                Kind::LBracket => Token::Brackets(convert_tokens(
-                    source,
-                    &group.content,
-                    inputs,
-                    unproved_names,
-                    next,
-                )?),
+                Kind::LParen => {
+                    Token::Parentheses(convert_tokens(source, &group.content, inputs, next)?)
+                }
+                Kind::LBracket => {
+                    Token::Brackets(convert_tokens(source, &group.content, inputs, next)?)
+                }
                 Kind::LBrace => {
-                    let (index, input) = strict_input(source, group, inputs, next)?;
-                    if input.required_width.is_none() {
-                        return Err(Diagnostic::error(
-                            Code::E0832,
-                            span,
-                            "expected a bounded unsigned input",
-                        ));
-                    }
+                    let (index, _) = strict_input(source, group, inputs, next)?;
                     Token::Input(index)
                 }
                 _ => return Err(invalid()),
             },
         };
+        if let Token::Input(index) = value
+            && let Some(last) = converted.last_mut()
+        {
+            match *last {
+                Token::Input(start) if start + 1 == index => {
+                    *last = Token::Inputs(start, index + 1);
+                    continue;
+                }
+                Token::Inputs(_, ref mut end) if *end == index => {
+                    *end += 1;
+                    continue;
+                }
+                _ => {}
+            }
+        }
         converted.push(value);
     }
     Ok(converted)
@@ -223,6 +329,12 @@ fn token_values(tokens: &[Token]) -> Value {
                     Token::Word(text) => ("Word", Value::Str(text.clone())),
                     Token::Number(number) => ("Number", Value::Int(number.clone())),
                     Token::Input(index) => ("Input", Value::Int((*index).into())),
+                    Token::Inputs(first, end) => {
+                        return Value::Tag(
+                            "Inputs".into(),
+                            vec![Value::Int((*first).into()), Value::Int((*end).into())],
+                        );
+                    }
                     Token::Parentheses(nodes) => ("Parentheses", token_values(nodes)),
                     Token::Brackets(nodes) => ("Brackets", token_values(nodes)),
                 };
@@ -233,7 +345,24 @@ fn token_values(tokens: &[Token]) -> Value {
 }
 
 impl Expression {
-    fn decode(value: Value, inputs: &[Input]) -> Option<Self> {
+    fn combine(operator: TirBinaryOp, start: usize, end: usize) -> Self {
+        if start + 1 == end {
+            return Self::IntegerInput(start);
+        }
+        let middle = start + (end - start).div_ceil(2);
+        Self::Binary(
+            operator,
+            Box::new(Self::combine(operator, start, middle)),
+            Box::new(Self::combine(operator, middle, end)),
+        )
+    }
+
+    fn decode(
+        value: Value,
+        inputs: &[Input],
+        unbounded: bool,
+        remaining: &mut Option<u64>,
+    ) -> Option<Self> {
         let Value::Tag(tag, fields) = value else {
             return None;
         };
@@ -248,7 +377,21 @@ impl Expression {
                 }
                 Self::Constant(value)
             }
-            "Input" => {
+            "Input" if unbounded => {
+                let Value::Int(index) = fields.next()? else {
+                    return None;
+                };
+                let index = usize::try_from(index).ok()?;
+                inputs.get(index)?;
+                Self::IntegerInput(index)
+            }
+            "Complement" if unbounded => Self::Complement(Box::new(Self::decode(
+                fields.next()?,
+                inputs,
+                true,
+                remaining,
+            )?)),
+            "Input" if !unbounded => {
                 let Value::Int(index) = fields.next()? else {
                     return None;
                 };
@@ -262,7 +405,7 @@ impl Expression {
                 }
                 Self::Input(index, width)
             }
-            "Binary" => {
+            "Binary" | "ReduceInputs" => {
                 let Value::Tag(operator, payload) = fields.next()? else {
                     return None;
                 };
@@ -277,9 +420,34 @@ impl Expression {
                     "ShiftRight" => TirBinaryOp::Shr,
                     _ => return None,
                 };
-                let left = Self::decode(fields.next()?, inputs)?;
-                let right = Self::decode(fields.next()?, inputs)?;
-                Self::Binary(operator, Box::new(left), Box::new(right))
+                if tag == "ReduceInputs" {
+                    if !unbounded
+                        || !matches!(
+                            operator,
+                            TirBinaryOp::BitAnd | TirBinaryOp::BitOr | TirBinaryOp::BitXor
+                        )
+                    {
+                        return None;
+                    }
+                    let (Value::Int(first), Value::Int(end)) = (fields.next()?, fields.next()?)
+                    else {
+                        return None;
+                    };
+                    let (first, end) = (usize::try_from(first).ok()?, usize::try_from(end).ok()?);
+                    let count = end.checked_sub(first)?;
+                    if count < 2 || end > inputs.len() {
+                        return None;
+                    }
+                    // Charge every generated operand and operator before allocating any of them.
+                    let nodes = u64::try_from(count).ok()?.checked_mul(2)? - 1;
+                    *remaining = remaining.and_then(|left| left.checked_sub(nodes));
+                    (*remaining)?;
+                    Self::combine(operator, first, end)
+                } else {
+                    let left = Self::decode(fields.next()?, inputs, unbounded, remaining)?;
+                    let right = Self::decode(fields.next()?, inputs, unbounded, remaining)?;
+                    Self::Binary(operator, Box::new(left), Box::new(right))
+                }
             }
             _ => return None,
         };
@@ -288,7 +456,7 @@ impl Expression {
 }
 
 impl Plan {
-    fn decode(value: Value, inputs: &[Input]) -> Option<Self> {
+    fn decode(value: Value, inputs: &[Input], remaining: &mut Option<u64>) -> Option<Self> {
         let Value::Record(mut fields) = value else {
             return None;
         };
@@ -303,7 +471,7 @@ impl Plan {
         }
         let roots = roots
             .into_iter()
-            .map(|value| Expression::decode(value, inputs))
+            .map(|value| Expression::decode(value, inputs, false, remaining))
             .collect::<Option<_>>()?;
         let limits = limits
             .into_iter()
@@ -321,9 +489,31 @@ impl Plan {
     }
 }
 
-/// Plan a fixed-width layout using an already checked dependency environment.
+impl Computation {
+    fn decode(value: Value, inputs: &[Input], remaining: &mut Option<u64>) -> Option<Self> {
+        match value {
+            Value::Tag(name, mut items) if items.len() == 1 => match name.as_str() {
+                "Invalid" => LayoutError::decode(items.pop()?, inputs).map(Self::Invalid),
+                "Fixed" => Plan::decode(items.pop()?, inputs, remaining).map(Self::Fixed),
+                "Integer" => {
+                    Expression::decode(items.pop()?, inputs, true, remaining).map(Self::Integer)
+                }
+                _ => None,
+            },
+            // A planner with an explicit limits projection returns a fixed plan.
+            record @ Value::Record(_) => Plan::decode(record, inputs, remaining).map(Self::Fixed),
+            _ => None,
+        }
+    }
+}
+
+/// Plan a layout using an already checked dependency environment.
 /// A same-named user declaration cannot substitute for the embedded planner.
-pub fn plan(program: &TypedProgram, caller: Span, view: &View) -> Result<Plan, Vec<Diagnostic>> {
+pub fn plan(
+    program: &TypedProgram,
+    caller: Span,
+    view: &View,
+) -> Result<Computation, Vec<Diagnostic>> {
     let declaration = program.hir.standard_layout().map_err(|error| vec![error])?;
     if !program.hir.is_embedded_stdlib_file(declaration.caller.file) {
         return Err(vec![Diagnostic::error(
@@ -340,13 +530,27 @@ pub(super) fn plan_with(
     caller: Span,
     function: lang_hir::DefinitionId,
     view: &View,
-) -> Result<Plan, Vec<Diagnostic>> {
-    let result = program.evaluate_meta_function(caller, function, vec![view.value()])?;
-    Plan::decode(result, &view.inputs).ok_or_else(|| {
+) -> Result<Computation, Vec<Diagnostic>> {
+    let mut budget = program.static_budget();
+    let result = program.evaluate_meta_function_metered(
+        caller,
+        function,
+        vec![view.value()],
+        &mut budget,
+    )?;
+    let mut remaining = Some(budget);
+    Computation::decode(result, &view.inputs, &mut remaining).ok_or_else(|| {
+        if remaining.is_none() {
+            return vec![Diagnostic::error(
+                Code::E0811,
+                caller,
+                "integer reduction exceeds the remaining static budget",
+            )];
+        }
         vec![Diagnostic::error(
             Code::E0301,
             caller,
-            "invalid fixed-width bit layout plan",
+            "invalid bit layout plan",
         )]
     })
 }
@@ -403,7 +607,8 @@ pub fn plan_for_call(
     budget: Option<u64>,
     inputs: Vec<Input>,
     nodes: &[TokenTree],
-) -> Result<Plan, Diagnostic> {
+) -> Result<Computation, Diagnostic> {
+    let view = View::from_tokens(source, inputs, nodes)?;
     let anchor = |diagnostics: Vec<Diagnostic>| {
         let mut first = diagnostics
             .into_iter()
@@ -412,8 +617,10 @@ pub fn plan_for_call(
         first.project_spans(|_| span);
         first
     };
-    let view = View::from_tokens(source, inputs, nodes)?;
     let program = dependencies(target, budget).map_err(anchor)?;
     let caller = program.hir.file(program.hir.entry).source().span(0, 0);
-    plan(&program, caller, &view).map_err(anchor)
+    match plan(&program, caller, &view).map_err(anchor)? {
+        Computation::Invalid(error) => Err(error.diagnostic(source, nodes, span)),
+        plan => Ok(plan),
+    }
 }

@@ -2731,11 +2731,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn embedded_integer_layouts_expand_without_a_type_checker_or_driver() {
+    fn binary_builders_expand_without_a_type_checker_or_driver() {
         use lang_syntax::syntax::Expr;
 
         let source = "pub fn read(word: int) -> int {
-    macro(bits { integer xor (shift_right {word} 1) 0xff })
+    macro(Macro::binary(Macro::BitXor, macro(Macro::binary(Macro::ShiftRight, word, 1)), 0xff))
 }";
         let file = parse_embedded("std/probe.ril", source);
         assert_eq!(file.original().source_text(), source);

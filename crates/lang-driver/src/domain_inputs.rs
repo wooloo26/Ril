@@ -119,6 +119,9 @@ pub(super) fn resolve(
         return contracts;
     }
     let diagnostics = super::declared_layouts::prepare(package, entry, files, &context);
+    for file in files.iter_mut() {
+        lang_hir::domain::plan_independent_inputs(file, package.target, crate::domain_plan::build);
+    }
     // A completed layout can determine the type of another input. Rebuild
     // the probe only after learning a new source slot, never on a blind retry.
     let mut known = BTreeSet::new();

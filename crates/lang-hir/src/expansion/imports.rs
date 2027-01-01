@@ -36,7 +36,7 @@ struct Binding {
 type Members = BTreeMap<String, Binding>;
 
 struct Index<'a> {
-    program: &'a Program,
+    mounts: &'a BTreeMap<(String, String), String>,
     modules: BTreeMap<PathBuf, &'a File>,
     resolving: BTreeSet<FileId>,
     resolved: BTreeMap<FileId, Members>,
@@ -79,23 +79,30 @@ fn insert(
 }
 
 impl<'a> Index<'a> {
-    fn new(program: &'a Program) -> Self {
-        let mut modules = BTreeMap::new();
-        for module in builtins::stdlib_modules() {
-            modules.insert(PathBuf::from(module.import_key), &module.file);
-        }
-        for file in program
-            .files()
-            .filter(|file| file.kind != FileKind::Executable)
-        {
-            modules.insert(program.module_key_for(&file.path), file.original());
-        }
+    fn embedded(mounts: &'a BTreeMap<(String, String), String>) -> Self {
+        let modules = builtins::stdlib_modules()
+            .iter()
+            .map(|module| (PathBuf::from(module.import_key), module.file.original()))
+            .collect();
         Self {
-            program,
+            mounts,
             modules,
             resolving: BTreeSet::new(),
             resolved: BTreeMap::new(),
         }
+    }
+
+    fn new(program: &'a Program) -> Self {
+        let mut index = Self::embedded(&program.dep_mounts);
+        for file in program
+            .files()
+            .filter(|file| file.kind != FileKind::Executable)
+        {
+            index
+                .modules
+                .insert(program.module_key_for(&file.path), file.original());
+        }
+        index
     }
 
     fn target(&self, caller: &File, parts: &[Name]) -> Option<&'a File> {
@@ -104,8 +111,7 @@ impl<'a> Index<'a> {
         let root = if anchor == "pkg" {
             package
         } else {
-            self.program
-                .dep_mounts
+            self.mounts
                 .get(&(package.to_owned(), anchor.clone()))
                 .map_or(anchor.as_str(), String::as_str)
         };
@@ -308,6 +314,39 @@ impl<'a> Index<'a> {
     }
 }
 
+/// Prelude declarations are resolved once through the same import rules
+/// that apply to source modules. They never become re-exports of a consumer.
+pub(crate) fn prelude_macros() -> &'static BTreeMap<String, Span> {
+    static PRELUDE: std::sync::OnceLock<BTreeMap<String, Span>> = std::sync::OnceLock::new();
+    PRELUDE.get_or_init(|| {
+        let mounts = BTreeMap::new();
+        let mut index = Index::embedded(&mounts);
+        let Some(&prelude) = index.modules.get(std::path::Path::new("std/prelude")) else {
+            lang_source::ice!("missing embedded prelude")
+        };
+        let members = index
+            .module(prelude)
+            .unwrap_or_else(|error| lang_source::ice!("invalid prelude import: {error}"));
+        members
+            .into_iter()
+            .filter_map(|(name, binding)| {
+                if binding.visibility != Visibility::Public {
+                    return None;
+                }
+                let file = index
+                    .modules
+                    .values()
+                    .find(|file| file.id == binding.file)?;
+                let StmtKind::Macro(declaration) = &file.ast.stmt(binding.declaration).value.kind
+                else {
+                    return None;
+                };
+                Some((name, declaration.name.span))
+            })
+            .collect()
+    })
+}
+
 /// Include local and imported declarations, preserving aliases and the
 /// actual definition in its original source file.
 pub(crate) fn macro_bindings(
@@ -338,7 +377,7 @@ struct MacroScope {
 }
 
 impl MacroScopes {
-    pub(super) fn collect(
+    pub(crate) fn collect(
         program: &Program,
         caller: &File,
     ) -> Result<(Self, Vec<(FileId, StmtId)>), Diagnostic> {

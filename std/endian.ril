@@ -1,119 +1,101 @@
 -- Zero-allocation big-endian and little-endian byte codecs.
 
-use std/core::U8_MAX
+use std/core::(U8_MAX, U16_MAX, U32_MAX)
 
 -- Reads a big-endian `U16` at `buf[offset..offset + 2]`.
 pub ref fn read_u16_be(ref buf: []U8, offset: 0..=(Len<buf> - 2)) -> U16 {
-    macro(bits { integer or (shift_left {buf[offset]} 8) {buf[offset + 1]} })
+    let high = buf[offset]
+    let low = buf[offset + 1]
+    let shifted = macro(Macro::binary(Macro::ShiftLeft, high, 8))
+    macro(Macro::binary(Macro::BitOr, shifted, low))
 }
 
 -- Reads a little-endian `U16` at `buf[offset..offset + 2]`.
 pub ref fn read_u16_le(ref buf: []U8, offset: 0..=(Len<buf> - 2)) -> U16 {
-    macro(bits { integer or {buf[offset]} (shift_left {buf[offset + 1]} 8) })
+    let low = buf[offset]
+    let high = buf[offset + 1]
+    let shifted = macro(Macro::binary(Macro::ShiftLeft, high, 8))
+    macro(Macro::binary(Macro::BitOr, shifted, low))
 }
 
 -- Reads a big-endian `U32` at `buf[offset..offset + 4]`.
 pub ref fn read_u32_be(ref buf: []U8, offset: 0..=(Len<buf> - 4)) -> U32 {
-    macro(bits {
-        integer or
-            (shift_left {buf[offset]} 24)
-            (shift_left {buf[offset + 1]} 16)
-            (shift_left {buf[offset + 2]} 8)
-            {buf[offset + 3]}
-    })
+    let high = read_u16_be(ref buf, offset)
+    let low = read_u16_be(ref buf, offset + 2)
+    let shifted = macro(Macro::binary(Macro::ShiftLeft, high, 16))
+    macro(Macro::binary(Macro::BitOr, shifted, low))
 }
 
 -- Reads a little-endian `U32` at `buf[offset..offset + 4]`.
 pub ref fn read_u32_le(ref buf: []U8, offset: 0..=(Len<buf> - 4)) -> U32 {
-    macro(bits {
-        integer or
-            {buf[offset]}
-            (shift_left {buf[offset + 1]} 8)
-            (shift_left {buf[offset + 2]} 16)
-            (shift_left {buf[offset + 3]} 24)
-    })
+    let low = read_u16_le(ref buf, offset)
+    let high = read_u16_le(ref buf, offset + 2)
+    let shifted = macro(Macro::binary(Macro::ShiftLeft, high, 16))
+    macro(Macro::binary(Macro::BitOr, shifted, low))
 }
 
 -- Reads a big-endian `U64` at `buf[offset..offset + 8]`.
 pub ref fn read_u64_be(ref buf: []U8, offset: 0..=(Len<buf> - 8)) -> U64 {
-    macro(bits {
-        integer or
-            (shift_left {buf[offset]} 56)
-            (shift_left {buf[offset + 1]} 48)
-            (shift_left {buf[offset + 2]} 40)
-            (shift_left {buf[offset + 3]} 32)
-            (shift_left {buf[offset + 4]} 24)
-            (shift_left {buf[offset + 5]} 16)
-            (shift_left {buf[offset + 6]} 8)
-            {buf[offset + 7]}
-    })
+    let high = read_u32_be(ref buf, offset)
+    let low = read_u32_be(ref buf, offset + 4)
+    let shifted = macro(Macro::binary(Macro::ShiftLeft, high, 32))
+    macro(Macro::binary(Macro::BitOr, shifted, low))
 }
 
 -- Reads a little-endian `U64` at `buf[offset..offset + 8]`.
 pub ref fn read_u64_le(ref buf: []U8, offset: 0..=(Len<buf> - 8)) -> U64 {
-    macro(bits {
-        integer or
-            {buf[offset]}
-            (shift_left {buf[offset + 1]} 8)
-            (shift_left {buf[offset + 2]} 16)
-            (shift_left {buf[offset + 3]} 24)
-            (shift_left {buf[offset + 4]} 32)
-            (shift_left {buf[offset + 5]} 40)
-            (shift_left {buf[offset + 6]} 48)
-            (shift_left {buf[offset + 7]} 56)
-    })
+    let low = read_u32_le(ref buf, offset)
+    let high = read_u32_le(ref buf, offset + 4)
+    let shifted = macro(Macro::binary(Macro::ShiftLeft, high, 32))
+    macro(Macro::binary(Macro::BitOr, shifted, low))
 }
 
 -- Writes a big-endian `U16` into `buf[offset..offset + 2]`.
 pub mut fn write_u16_be(mut buf: [n]U8, offset: 0..=(Len<buf> - 2), value: U16) -> () {
-    buf[offset] = macro(bits { integer and (shift_right {value} 8) {U8_MAX} })
-    buf[offset + 1] = macro(bits { integer and {value} {U8_MAX} })
+    let high = macro(Macro::binary(Macro::ShiftRight, value, 8))
+    let low = macro(Macro::binary(Macro::BitAnd, value, U8_MAX))
+    buf[offset] = high
+    buf[offset + 1] = low
 }
 
 -- Writes a little-endian `U16` into `buf[offset..offset + 2]`.
 pub mut fn write_u16_le(mut buf: [n]U8, offset: 0..=(Len<buf> - 2), value: U16) -> () {
-    buf[offset] = macro(bits { integer and {value} {U8_MAX} })
-    buf[offset + 1] = macro(bits { integer and (shift_right {value} 8) {U8_MAX} })
+    let high = macro(Macro::binary(Macro::ShiftRight, value, 8))
+    let low = macro(Macro::binary(Macro::BitAnd, value, U8_MAX))
+    buf[offset] = low
+    buf[offset + 1] = high
 }
 
 -- Writes a big-endian `U32` into `buf[offset..offset + 4]`.
 pub mut fn write_u32_be(mut buf: [n]U8, offset: 0..=(Len<buf> - 4), value: U32) -> () {
-    buf[offset] = macro(bits { integer and (shift_right {value} 24) {U8_MAX} })
-    buf[offset + 1] = macro(bits { integer and (shift_right {value} 16) {U8_MAX} })
-    buf[offset + 2] = macro(bits { integer and (shift_right {value} 8) {U8_MAX} })
-    buf[offset + 3] = macro(bits { integer and {value} {U8_MAX} })
+    let high = macro(Macro::binary(Macro::ShiftRight, value, 16))
+    let low = macro(Macro::binary(Macro::BitAnd, value, U16_MAX))
+    write_u16_be(mut buf, offset, high)
+    write_u16_be(mut buf, offset + 2, low)
 }
 
 -- Writes a little-endian `U32` into `buf[offset..offset + 4]`.
 pub mut fn write_u32_le(mut buf: [n]U8, offset: 0..=(Len<buf> - 4), value: U32) -> () {
-    buf[offset] = macro(bits { integer and {value} {U8_MAX} })
-    buf[offset + 1] = macro(bits { integer and (shift_right {value} 8) {U8_MAX} })
-    buf[offset + 2] = macro(bits { integer and (shift_right {value} 16) {U8_MAX} })
-    buf[offset + 3] = macro(bits { integer and (shift_right {value} 24) {U8_MAX} })
+    let high = macro(Macro::binary(Macro::ShiftRight, value, 16))
+    let low = macro(Macro::binary(Macro::BitAnd, value, U16_MAX))
+    write_u16_le(mut buf, offset, low)
+    write_u16_le(mut buf, offset + 2, high)
 }
 
 -- Writes a big-endian `U64` into `buf[offset..offset + 8]`.
 pub mut fn write_u64_be(mut buf: [n]U8, offset: 0..=(Len<buf> - 8), value: U64) -> () {
-    buf[offset] = macro(bits { integer and (shift_right {value} 56) {U8_MAX} })
-    buf[offset + 1] = macro(bits { integer and (shift_right {value} 48) {U8_MAX} })
-    buf[offset + 2] = macro(bits { integer and (shift_right {value} 40) {U8_MAX} })
-    buf[offset + 3] = macro(bits { integer and (shift_right {value} 32) {U8_MAX} })
-    buf[offset + 4] = macro(bits { integer and (shift_right {value} 24) {U8_MAX} })
-    buf[offset + 5] = macro(bits { integer and (shift_right {value} 16) {U8_MAX} })
-    buf[offset + 6] = macro(bits { integer and (shift_right {value} 8) {U8_MAX} })
-    buf[offset + 7] = macro(bits { integer and {value} {U8_MAX} })
+    let high = macro(Macro::binary(Macro::ShiftRight, value, 32))
+    let low = macro(Macro::binary(Macro::BitAnd, value, U32_MAX))
+    write_u32_be(mut buf, offset, high)
+    write_u32_be(mut buf, offset + 4, low)
 }
 
 -- Writes a little-endian `U64` into `buf[offset..offset + 8]`.
 pub mut fn write_u64_le(mut buf: [n]U8, offset: 0..=(Len<buf> - 8), value: U64) -> () {
-    buf[offset] = macro(bits { integer and {value} {U8_MAX} })
-    buf[offset + 1] = macro(bits { integer and (shift_right {value} 8) {U8_MAX} })
-    buf[offset + 2] = macro(bits { integer and (shift_right {value} 16) {U8_MAX} })
-    buf[offset + 3] = macro(bits { integer and (shift_right {value} 24) {U8_MAX} })
-    buf[offset + 4] = macro(bits { integer and (shift_right {value} 32) {U8_MAX} })
-    buf[offset + 5] = macro(bits { integer and (shift_right {value} 40) {U8_MAX} })
-    buf[offset + 6] = macro(bits { integer and (shift_right {value} 48) {U8_MAX} })
-    buf[offset + 7] = macro(bits { integer and (shift_right {value} 56) {U8_MAX} })
+    let high = macro(Macro::binary(Macro::ShiftRight, value, 32))
+    let low = macro(Macro::binary(Macro::BitAnd, value, U32_MAX))
+    write_u32_le(mut buf, offset, low)
+    write_u32_le(mut buf, offset + 4, high)
 }
 
 -- Reads a big-endian IEEE-754 `f32` at `buf[offset..offset + 4]`.

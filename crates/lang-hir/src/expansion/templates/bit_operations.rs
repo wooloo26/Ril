@@ -15,7 +15,7 @@ use lang_syntax::{
 use super::{Environment, Evaluator, Result, Value, fragments::Piece};
 use crate::domain::Operator;
 
-pub(super) enum Operation {
+pub(in crate::expansion) enum Operation {
     Input(ExprId),
     Lookup(ExprId, ExprId),
     Binary(Operator, ExprId, ExprId),
@@ -29,7 +29,7 @@ fn member(path: &Path) -> Option<&str> {
         .then_some(&name.name.value)
 }
 
-pub(super) fn parse(
+pub(in crate::expansion) fn parse(
     tree: &Ast,
     path: &Path,
     arguments: &[Argument],

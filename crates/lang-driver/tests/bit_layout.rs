@@ -1,5 +1,7 @@
-use lang_driver::bit_layout::{Expression, Input, Plan, Token, View, plan_for_call};
-use lang_hir::domain::{Expression as IntegerExpression, Operator, integer_plan};
+use lang_driver::bit_layout::{
+    Computation, Expression, Input, Plan, Token, View, build_plan, plan_for_call,
+};
+use lang_hir::domain::{Expression as IntegerExpression, Operator};
 use lang_source::{
     diag::Code,
     span::{FileId, SourceFile},
@@ -93,14 +95,14 @@ fn strict_slot_order_and_nested_operations_are_preserved() -> Result<(), String>
     let selected = binary(TirBinaryOp::BitOr, left, right);
     assert_eq!(
         plan,
-        Plan {
+        Computation::Fixed(Plan {
             roots: vec![binary(
                 TirBinaryOp::BitXor,
                 selected,
                 Expression::Input(2, 8)
             )],
             limits: vec![256.into()],
-        }
+        })
     );
     Ok(())
 }
@@ -118,10 +120,10 @@ fn arbitrary_precision_and_static_dependency_budgets() -> Result<(), String> {
             &group.content,
         )
     };
-    let expected = Plan {
+    let expected = Computation::Fixed(Plan {
         roots: vec![Expression::Constant(BigInt::from(1) << 64)],
         limits: vec![BigInt::from(1) << 65],
-    };
+    });
     for target in [CompileTarget::Native, CompileTarget::JsBrowser] {
         assert_eq!(
             plan(target, None).map_err(|diagnostic| diagnostic.message)?,
@@ -150,12 +152,12 @@ fn invalid_inputs_and_layouts_report_original_source_positions() -> Result<(), S
             "{missing}",
         ),
         (
-            "not {quote operation()}",
+            "not {quote(operation())}",
             vec![byte(None)],
             Code::E0120,
-            "{quote operation()}",
+            "{quote(operation())}",
         ),
-        ("not quote[read()]", vec![], Code::E0120, "macro"),
+        ("not quote[read()]", vec![], Code::E0120, "quote"),
         (
             "xor {value} (not {signed})",
             vec![
@@ -182,6 +184,13 @@ fn invalid_inputs_and_layouts_report_original_source_positions() -> Result<(), S
             Code::E0832,
             "signed",
         ),
+        ("byte[0..9]", vec![byte(Some("byte"))], Code::E0832, "9"),
+        (
+            "(byte | byte)[1..17]",
+            vec![byte(Some("byte"))],
+            Code::E0832,
+            "17",
+        ),
         (
             "{byte} -> 7",
             vec![byte(None)],
@@ -201,6 +210,12 @@ fn invalid_inputs_and_layouts_report_original_source_positions() -> Result<(), S
             return Err(format!("unexpectedly accepted {text}"));
         };
         assert_eq!(error.code, Some(expected), "{text}: {error:?}");
+        if text == "byte[0..9]" {
+            assert!(error.message.contains("8-bit"), "{error:?}");
+        }
+        if text == "(byte | byte)[1..17]" {
+            assert!(error.message.contains("16-bit"), "{error:?}");
+        }
         let span = error.primary.ok_or("missing source position")?;
         assert_eq!(span.file, source.id());
         assert_eq!(
@@ -210,6 +225,33 @@ fn invalid_inputs_and_layouts_report_original_source_positions() -> Result<(), S
         );
     }
     Ok(())
+}
+
+fn integer_plan(
+    source: &SourceFile,
+    span: lang_source::span::Span,
+    inputs: &[Input],
+    nodes: &[lang_syntax::macro_syntax::TokenTree],
+) -> Result<IntegerExpression, lang_source::diag::Diagnostic> {
+    let plan = build_plan(
+        source,
+        span,
+        CompileTarget::Native,
+        lang_source::DEFAULT_STATIC_BUDGET,
+        inputs.to_vec(),
+        nodes,
+    )?;
+    let [(expression, None)]: [(_, _); 1] = plan.results.try_into().map_err(|_| {
+        lang_source::diag::Diagnostic::error(Code::E0301, span, "expected one integer result")
+    })?
+    else {
+        return Err(lang_source::diag::Diagnostic::error(
+            Code::E0301,
+            span,
+            "expected unbounded output",
+        ));
+    };
+    Ok(expression)
 }
 
 fn integer_input(name: Option<&str>) -> Input {
@@ -352,8 +394,7 @@ fn variadic_integer_operands_keep_source_order_in_a_balanced_tree() -> Result<()
 }
 
 #[test]
-fn generated_integer_expressions_do_not_require_a_registered_layout_planner() -> Result<(), String>
-{
+fn generated_integer_expressions_use_the_registered_layout_planner() -> Result<(), String> {
     let source = SourceFile::from_bytes(
         FileId(421),
         "pkg/user.ril".into(),
@@ -366,7 +407,8 @@ pub fn invert(value: int) -> int { macro(complement(value)) }
     let tokens = lexer::lex(&source).map_err(|error| error.message)?;
     let syntax =
         parser::parse(&source, &tokens, FileKind::Module).map_err(|error| error.message)?;
-    let file = lang_hir::File::new(source, FileKind::Module, syntax, tokens);
+    let mut file = lang_hir::File::new(source, FileKind::Module, syntax, tokens);
+    file.set_domain_planner(build_plan);
     let program =
         lang_hir::lower(vec![file], FileId(421)).map_err(|errors| format!("{errors:?}"))?;
     let typed = lang_ty::check(program, None).map_err(|errors| format!("{errors:?}"))?;

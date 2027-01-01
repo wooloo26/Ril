@@ -1,14 +1,18 @@
 //! Binding information for a domain invocation. Probes own no runtime effects
 //! and their inferred widths are not proof certificates.
 mod declarations;
-mod integer;
 
 pub use declarations::LayoutDeclaration;
 
-pub use integer::{integer_plan, strict_input};
-
 use crate::File;
-use lang_source::{diag::Diagnostic, span::Span};
+use lang_source::{
+    diag::{Code, Diagnostic},
+    span::{SourceFile, Span},
+};
+use lang_syntax::{
+    lexer::Kind,
+    macro_syntax::{TokenGroup, TokenTree},
+};
 use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, Debug)]
@@ -52,6 +56,14 @@ impl File {
             .or_default()
             .uninitialized = true;
     }
+}
+
+pub fn plan_independent_inputs(
+    file: &mut File,
+    target: lang_source::target::CompileTarget,
+    planner: Planner,
+) {
+    crate::expansion::domain::plan_independent_inputs(file, target, planner);
 }
 
 pub fn probe(
@@ -143,4 +155,33 @@ impl File {
         std::sync::Arc::make_mut(&mut self.layout_planners)
             .insert(name, LayoutPlanner(std::sync::Arc::new(planner)));
     }
+}
+
+/// Bind a strict brace group without interpreting the host expression inside.
+pub fn strict_input<'a>(
+    source: &SourceFile,
+    group: &TokenGroup,
+    inputs: &'a [Argument],
+    next: &mut usize,
+) -> Result<(usize, &'a Argument), Diagnostic> {
+    let mut contents = group
+        .content
+        .iter()
+        .filter(|item| !matches!(item, TokenTree::Token(token) if token.kind == Kind::Newline));
+    let first = contents.next().ok_or_else(|| {
+        Diagnostic::error(Code::E0120, group.span(), "expected a strict bit input")
+    })?;
+    if matches!(first, TokenTree::Token(token) if token.text(source) == "quote") {
+        return Err(Diagnostic::error(
+            Code::E0120,
+            group.span(),
+            "bit layouts require strict inputs",
+        ));
+    }
+    let index = *next;
+    let input = inputs.get(index).ok_or_else(|| {
+        Diagnostic::error(Code::E0314, group.span(), "missing strict input binding")
+    })?;
+    *next += 1;
+    Ok((index, input))
 }

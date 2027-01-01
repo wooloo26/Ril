@@ -249,7 +249,7 @@ impl Program {
     /// Resolve the source macro namespace, including imports, aliases and
     /// explicit re-exports. Never consult the ordinary function namespace.
     pub fn macro_definitions(&self, caller: &File) -> BTreeMap<String, Span> {
-        let mut result = BTreeMap::new();
+        let mut result = imports::prelude_macros().clone();
         if let Ok(bindings) = imports::macro_bindings(self, caller) {
             for (path, owner, item) in bindings {
                 if let Some(file) = imports::definition_file(self, owner)
@@ -258,11 +258,6 @@ impl Program {
                     result.insert(path, declaration.name.span);
                 }
             }
-        }
-        if !result.contains_key("bits")
-            && let Ok(layout) = self.standard_layout()
-        {
-            result.insert("bits".into(), layout.caller);
         }
         result
     }

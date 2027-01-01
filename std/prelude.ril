@@ -1,6 +1,7 @@
 -- Ambient top-level facade automatically in scope for every Ril module.
 
 pub use std/array
+pub use std/bit_layout::bits
 pub use std/bytes
 pub use std/core::(
     Effect,

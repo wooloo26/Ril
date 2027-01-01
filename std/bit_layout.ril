@@ -1,11 +1,15 @@
--- Plans unsigned, fixed-width bit layouts at compile time. The host binds each input once.
+-- Plans fixed-width layouts and arbitrary-precision integer operations. The host binds each input once.
 -- A plan describes integer operations and carries no executable code or unchecked proofs.
 
 -- A single grouped token. Input numbers refer to the current call's input table.
 pub type sum Token {
     Word(str)
     Number(int)
-    Input(int)
+    Input(
+        int
+        -- A half-open run of adjacent strict inputs in written order.
+    )
+    Inputs(int, int)
     Parentheses([]Token)
     Brackets([]Token)
 }
@@ -194,15 +198,21 @@ meta fn bind_inputs(slots: []Input) -> Inputs {
     Inputs.{ slots, names }
 }
 
-meta fn load_input(inputs: Inputs, index: int, hint: ?int) -> Layout {
-    let slot = inputs.slots?[index] ?? Meta::compile_error("unknown bit input slot")
-    let width = hint ?? slot.width ?? Meta::compile_error("input needs an explicit width")
-    let required = slot.required_width ?? Meta::compile_error("expected a bounded unsigned input")
-    if required > width { Meta::compile_error("input does not fit, use a slice to truncate") }
-    [segment(Expression::Input(index, width), width)]
+-- Failures refer to original strict slots or to the bounds supplied to a slice.
+pub type sum LayoutError {
+    UnboundedInput(int)
+    InvalidSlice(int, int, int)
 }
 
-meta fn atom(token: Token, hint: ?int, inputs: Inputs) -> Layout {
+meta fn load_input(inputs: Inputs, index: int, hint: ?int) -> !<Layout, LayoutError> {
+    let slot = inputs.slots?[index] ?? Meta::compile_error("unknown bit input slot")
+    let Some(required) = slot.required_width else { return Err(LayoutError::UnboundedInput(index)) }
+    let width = hint ?? slot.width ?? Meta::compile_error("input needs an explicit width")
+    if required > width { Meta::compile_error("input does not fit, use a slice to truncate") }
+    Ok([segment(Expression::Input(index, width), width)])
+}
+
+meta fn atom(token: Token, hint: ?int, inputs: Inputs) -> !<Layout, LayoutError> {
     match token {
         Token::Number(value) -> {
             if value < 0 { Meta::compile_error("expected an unsigned literal") }
@@ -210,7 +220,7 @@ meta fn atom(token: Token, hint: ?int, inputs: Inputs) -> Layout {
                 Meta::compile_error("literal does not fit the field")
             }
             -- Only an unsized literal can inherit another operand's width.
-            [segment(Expression::Constant(value), hint ?? 0)]
+            Ok([segment(Expression::Constant(value), hint ?? 0)])
         }
         Token::Input(index) -> load_input(inputs, index, hint)
         Token::Word(name) -> {
@@ -222,7 +232,7 @@ meta fn atom(token: Token, hint: ?int, inputs: Inputs) -> Layout {
     }
 }
 
-meta fn operand(nodes: []Token, position: int, inputs: Inputs) -> (Layout, int) {
+meta fn operand(nodes: []Token, position: int, inputs: Inputs) -> !<(Layout, int), LayoutError> {
     let first = nodes?[position] ?? Meta::compile_error("missing operand")
     var next = position + 1
     let hint: ?int = if nodes?[next] == Some(Token::Word(":")) {
@@ -235,14 +245,20 @@ meta fn operand(nodes: []Token, position: int, inputs: Inputs) -> (Layout, int) 
     } else {
         None
     }
-    let layout = atom(first, hint, inputs)
+    let layout = ^atom(first, hint, inputs)
     if let Some(Token::Brackets(bounds)) = nodes?[next] {
         let [Token::Number(low), Token::Word(".."), Token::Number(high)] = bounds else {
             Meta::compile_error("expected a half-open bit range")
         }
-        return (slice(layout, low, high), next + 1)
+        let width = layout_width(layout)
+        if !in(low, 0..high) || high > width {
+            return Err(LayoutError::InvalidSlice(low, high, width))
+        }
+        let selected = (slice(layout, low, high), next + 1)
+        return Ok(selected)
     }
-    (layout, next)
+    let whole = (layout, next)
+    Ok(whole)
 }
 
 meta fn fit(layout: Layout, width: int) -> Expression {
@@ -283,20 +299,20 @@ meta fn shifted(layout: Layout, left: bool, count: int) -> Layout {
     }
 }
 
-meta fn term(nodes: []Token, inputs: Inputs) -> Layout {
-    match nodes {
-        [Token::Word("and"), ..rest] -> combine(Operator::And, parse_operands(rest, inputs))
-        [Token::Word("or"), ..rest] -> combine(Operator::Or, parse_operands(rest, inputs))
-        [Token::Word("xor"), ..rest] -> combine(Operator::Xor, parse_operands(rest, inputs))
+meta fn term(nodes: []Token, inputs: Inputs) -> !<Layout, LayoutError> {
+    Ok(match nodes {
+        [Token::Word("and"), ..rest] -> combine(Operator::And, ^parse_operands(rest, inputs))
+        [Token::Word("or"), ..rest] -> combine(Operator::Or, ^parse_operands(rest, inputs))
+        [Token::Word("xor"), ..rest] -> combine(Operator::Xor, ^parse_operands(rest, inputs))
         [Token::Word("not"), ..rest] -> {
-            let (layout, next) = operand(rest, 0, inputs)
+            let (layout, next) = ^operand(rest, 0, inputs)
             if next != len(rest) { Meta::compile_error("not takes one operand") }
             let width = layout_width(layout)
             let mask = Expression::Constant(power_of_two(width) - 1)
             [segment(Expression::Binary(Operator::Xor, scalar(layout), mask), width)]
         }
         [Token::Word(name), ..rest] if name == "shift_left" || name == "shift_right" -> {
-            let (layout, next) = operand(rest, 0, inputs)
+            let (layout, next) = ^operand(rest, 0, inputs)
             let Some(Token::Number(count)) = rest?[next] else {
                 Meta::compile_error("expected a static shift count")
             }
@@ -304,29 +320,46 @@ meta fn term(nodes: []Token, inputs: Inputs) -> Layout {
             shifted(layout, name == "shift_left", count)
         }
         _ -> {
-            let (layout, next) = operand(nodes, 0, inputs)
+            let (layout, next) = ^operand(nodes, 0, inputs)
             if next != len(nodes) { Meta::compile_error("expected | or a prefix operation") }
             layout
         }
-    }
+    })
 }
 
-meta fn parse_operands(nodes: []Token, inputs: Inputs) -> []Layout {
+meta fn parse_operands(nodes: []Token, inputs: Inputs) -> !<[]Layout, LayoutError> {
     let mut layouts: []Layout = []
     var position = 0
     per nodes {
         if position == len(nodes) { leave }
-        let (layout, next) = operand(nodes, position, inputs)
+        let (layout, next) = ^operand(nodes, position, inputs)
         Array::push(mut layouts, layout)
         position = next
     }
-    layouts
+    Ok(layouts)
+}
+
+-- Custom token consumers can inspect each source slot or process runs directly.
+pub meta fn individual_inputs(nodes: []Token) -> []Token {
+    let mut result: []Token = []
+    per nodes as token {
+        match token {
+            Token::Inputs(first, end) -> {
+                if !in(first, 0..end) { Meta::compile_error("invalid input range") }
+                per first..end as slot {
+                    Array::push(mut result, Token::Input(slot))
+                }
+            }
+            _ -> Array::push(mut result, token)
+        }
+    }
+    result
 }
 
 meta fn groups(nodes: []Token, separator: str) -> [][]Token {
     let mut result: [][]Token = []
     var mut group: []Token = []
-    per nodes as token {
+    per individual_inputs(nodes) as token {
         if let Token::Word(word) = token && word == separator {
             if len(ref group) == 0 { Meta::compile_error("missing expression") }
             Array::push(mut result, [per ref group as item -> item])
@@ -340,14 +373,14 @@ meta fn groups(nodes: []Token, separator: str) -> [][]Token {
     result
 }
 
-meta fn concatenate(nodes: []Token, inputs: Inputs) -> Layout {
+meta fn concatenate(nodes: []Token, inputs: Inputs) -> !<Layout, LayoutError> {
     let mut result: Layout = []
     per groups(nodes, "|") as group {
-        let layout = term(group, inputs)
+        let layout = ^term(group, inputs)
         let _ = layout_width(layout)
         Array::extend(mut result, layout)
     }
-    result
+    Ok(result)
 }
 
 meta fn output_width(nodes: []Token) -> int {
@@ -357,26 +390,150 @@ meta fn output_width(nodes: []Token) -> int {
     }
 }
 
--- Checks the layout and returns a fixed-width plan with one root per output field.
-pub meta fn plan(view: View) -> Plan {
+meta fn fixed(view: View) -> !<Plan, LayoutError> {
     let inputs = bind_inputs(view.inputs)
     let (layout, widths) = match groups(view.nodes, "->") {
         [source] -> {
-            let fields = concatenate(source, inputs)
+            let fields = ^concatenate(source, inputs)
             (fields, [layout_width(fields)])
         }
         [source, target] ->
             (
-                concatenate(source, inputs),
+                ^concatenate(source, inputs),
                 [per groups(target, "|") as group -> output_width(group)],
             )
         _ -> Meta::compile_error("only one output layout is allowed")
     }
     let roots = regroup(layout, widths)
-    Plan.{ roots, limits: [per widths as width -> power_of_two(width)] }
+    Ok(Plan.{ roots, limits: [per widths as width -> power_of_two(width)] })
 }
 
--- Applies the fixed-width layout planner to the strict inputs of one invocation.
-pub quote fn bits(site: Macro::Call) -> Output<{ plan(site.view).limits }> {
-    quote[Macro::layout(plan(site.view))]
+-- Checks the layout and returns a fixed-width plan with one root per output field.
+pub meta fn plan(view: View) -> Plan {
+    match fixed(view) {
+        Ok(layout) -> layout
+        Err(LayoutError::UnboundedInput(_)) ->
+            Meta::compile_error("expected a bounded unsigned input")
+        Err(LayoutError::InvalidSlice(low, high, width)) ->
+            Meta::compile_error("slice [{low}..{high}] outside {width}-bit field")
+    }
+}
+
+-- An integer expression uses an existing slot and makes no width claim.
+pub type sum IntegerExpression {
+    Constant(int)
+    Input(int)
+    Complement(
+        IntegerExpression
+        -- Combine adjacent input slots with an associative operator.
+    )
+    ReduceInputs(Operator, int, int)
+    Binary(Operator, IntegerExpression, IntegerExpression)
+}
+
+type IntegerInputs = .{ count: int, names: [str: int] }
+
+-- The integer plan deliberately has no finite output width.
+pub type sum Computation {
+    Fixed(Plan)
+    Integer(IntegerExpression)
+    Invalid(LayoutError)
+}
+
+-- An integer program produces int. The fixed case preserves each field's refinement.
+pub type fn ComputedOutput<program: Computation> -> type {
+    match program {
+        Computation::Fixed(layout) -> match layout.limits {
+            [] -> Meta::compile_error("a bit layout needs an output")
+            [limit] -> <0..limit>
+            _ -> <(per layout.limits as limit -> 0..limit)>
+        }
+        Computation::Integer(_) -> <int>
+        Computation::Invalid(_) -> Meta::compile_error("invalid bit layout")
+    }
+}
+
+meta fn integer_operand(token: Token, inputs: IntegerInputs) -> IntegerExpression {
+    match token {
+        Token::Number(value) -> IntegerExpression::Constant(value)
+        Token::Input(index) -> {
+            if !in(index, 0..inputs.count) { Meta::compile_error("unknown bit input slot") }
+            IntegerExpression::Input(index)
+        }
+        Token::Word(name) -> {
+            let slot = inputs.names?[name] ?? Meta::compile_error("unknown bit input {name}")
+            IntegerExpression::Input(slot)
+        }
+        Token::Parentheses(items) -> integer_expression(items, inputs)
+        Token::Brackets(_) -> Meta::compile_error("an integer does not have a field width")
+        Token::Inputs(..) -> Meta::compile_error("expected one integer operand")
+    }
+}
+
+-- Balance associative operations while keeping their leaves in source order.
+meta fn combine_integers(operator: Operator, nodes: []Token, inputs: IntegerInputs)
+    -> IntegerExpression {
+    if let [single] = nodes { return integer_operand(single, inputs) }
+    if len(nodes) < 2 { Meta::compile_error("missing integer operand") }
+    let middle = (len(nodes) + 1) / 2
+    IntegerExpression::Binary(
+        operator,
+        combine_integers(operator, nodes[..middle], inputs),
+        combine_integers(operator, nodes[middle..], inputs),
+    )
+}
+
+meta fn integer_expression(nodes: []Token, inputs: IntegerInputs) -> IntegerExpression {
+    if let [Token::Word(name), ..rest] = nodes && (name == "and" || name == "or" || name == "xor") {
+        let operator = match name {
+            "and" -> Operator::And
+            "or" -> Operator::Or
+            _ -> Operator::Xor
+        }
+        if let [Token::Inputs(first, end)] = rest {
+            if first < 0 || end - first < 2 || end > inputs.count {
+                Meta::compile_error("invalid integer input range")
+            }
+            return IntegerExpression::ReduceInputs(operator, first, end)
+        }
+        let operands = individual_inputs(rest)
+        if len(operands) < 2 { Meta::compile_error("expected at least two integer operands") }
+        return combine_integers(operator, operands, inputs)
+    }
+    match individual_inputs(nodes) {
+        [Token::Word("not"), value] -> IntegerExpression::Complement(integer_operand(value, inputs))
+        [Token::Word(name), left, count] if name == "shift_left" || name == "shift_right" ->
+            IntegerExpression::Binary(
+                if name == "shift_left" { Operator::ShiftLeft } else { Operator::ShiftRight },
+                integer_operand(left, inputs),
+                integer_operand(count, inputs),
+            )
+        [Token::Word(name), ..] if name == "not" || name == "shift_left" || name == "shift_right" ->
+            Meta::compile_error("wrong operand count for {name}")
+        [single] -> integer_operand(single, inputs)
+        _ -> Meta::compile_error("expected an integer expression")
+    }
+}
+
+-- Select the unbounded grammar before applying any unsigned layout requirements.
+pub meta fn compute(view: View) -> Computation {
+    match view.nodes {
+        [Token::Word("integer"), ..nodes] -> {
+            let names: [str: int] = match view.inputs {
+                [.{ name: Some(_), .. }, ..] -> bind_inputs(view.inputs).names
+                _ -> [:]
+            }
+            let inputs = IntegerInputs.{ count: len(view.inputs), names }
+            Computation::Integer(integer_expression(nodes, inputs))
+        }
+        _ -> match fixed(view) {
+            Ok(layout) -> Computation::Fixed(layout)
+            Err(error) -> Computation::Invalid(error)
+        }
+    }
+}
+
+-- Applies one checked plan to the strict inputs of this invocation.
+pub quote fn bits(site: Macro::Call) -> ComputedOutput<{ compute(site.view) }> {
+    quote[Macro::layout(compute(site.view))]
 }

@@ -137,19 +137,19 @@ pub fn copysign<F: Float>(magnitude: F, sign: F) -> F {
     meta match <F> {
         <f32> ->
             from_bits_u32(
-                macro(bits {
-                    integer or
-                        (and {to_bits_u32(magnitude)} {MAG_MASK_F32})
-                        (and {to_bits_u32(sign)} {SIGN_MASK_F32})
-                })
+                macro(Macro::binary(
+                    Macro::BitOr,
+                    macro(Macro::binary(Macro::BitAnd, to_bits_u32(magnitude), MAG_MASK_F32)),
+                    macro(Macro::binary(Macro::BitAnd, to_bits_u32(sign), SIGN_MASK_F32)),
+                ))
             )
         <f64> ->
             from_bits_u64(
-                macro(bits {
-                    integer or
-                        (and {to_bits_u64(magnitude)} {MAG_MASK_F64})
-                        (and {to_bits_u64(sign)} {SIGN_MASK_F64})
-                })
+                macro(Macro::binary(
+                    Macro::BitOr,
+                    macro(Macro::binary(Macro::BitAnd, to_bits_u64(magnitude), MAG_MASK_F64)),
+                    macro(Macro::binary(Macro::BitAnd, to_bits_u64(sign), SIGN_MASK_F64)),
+                ))
             )
     }
 }
@@ -208,29 +208,33 @@ pub fn to_int_exact<F: Float>(x: F) @gc -> ?int {
 
 meta let FRACTION_BITS = 52
 meta let EXPONENT_BIAS = 1023
-meta let HIDDEN_BIT = macro(bits { integer shift_left 1 {FRACTION_BITS} })
+meta let HIDDEN_BIT = macro(Macro::binary(Macro::ShiftLeft, 1, FRACTION_BITS))
 
 -- Decode binary64 exactly as a significand times a power of two.
 -- Round the scaled magnitude once, with halfway cases away from zero.
 fn rounded_magnitude(bits: U64, scale: 1..) @gc -> int {
-    let biased = macro(bits { integer shift_right (and {bits} {MAG_MASK_F64}) {FRACTION_BITS} })
-    let fraction = macro(bits { integer and {bits} {(HIDDEN_BIT - 1)} })
+    let biased = macro(Macro::binary(
+        Macro::ShiftRight,
+        macro(Macro::binary(Macro::BitAnd, bits, MAG_MASK_F64)),
+        FRACTION_BITS,
+    ))
+    let fraction = macro(Macro::binary(Macro::BitAnd, bits, (HIDDEN_BIT - 1)))
     let significand = if biased == 0 {
         fraction
     } else {
-        macro(bits { integer or {HIDDEN_BIT} {fraction} })
+        macro(Macro::binary(Macro::BitOr, HIDDEN_BIT, fraction))
     }
     let exponent = (if biased == 0 { 1 } else { biased }) - EXPONENT_BIAS - FRACTION_BITS
     let scaled = significand * scale
     if exponent >= 0 {
-        macro(bits { integer shift_left {scaled} {exponent} })
+        macro(Macro::binary(Macro::ShiftLeft, scaled, exponent))
     } else {
         let shift = -exponent
-        macro(bits {
-            integer shift_right
-                {(scaled + macro(bits { integer shift_left 1 {(shift - 1)} }))}
-                {shift}
-        })
+        macro(Macro::binary(
+            Macro::ShiftRight,
+            (scaled + macro(Macro::binary(Macro::ShiftLeft, 1, (shift - 1)))),
+            shift,
+        ))
     }
 }
 
@@ -246,7 +250,7 @@ pub fn format_fixed<F: Float>(value: F |> Finite, decimals: 0..=12) @gc -> str {
     }
     let bits = to_bits_u64(v64)
     let magnitude = rounded_magnitude(bits, scale)
-    let sign = if macro(bits { integer and {bits} {SIGN_MASK_F64} }) != 0 && magnitude != 0 {
+    let sign = if macro(Macro::binary(Macro::BitAnd, bits, SIGN_MASK_F64)) != 0 && magnitude != 0 {
         "-"
     } else {
         ""

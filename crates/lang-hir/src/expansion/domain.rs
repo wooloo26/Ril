@@ -16,11 +16,16 @@ pub(super) struct Input {
     pub span: Span,
 }
 
+enum Body<'a> {
+    Layout(&'a TokenGroup),
+    Binary(crate::domain::Operator),
+}
+
 pub(super) struct Site<'a> {
     pub invocation: Span,
     path: &'a lang_syntax::syntax::Path,
     pub prefix: Option<Span>,
-    pub body: &'a TokenGroup,
+    body: Body<'a>,
     planner: Option<&'a crate::domain::LayoutPlanner>,
     pub inputs: Vec<Input>,
 }
@@ -70,16 +75,16 @@ pub(super) fn invocation_span(file: &File, expression: Span) -> Span {
 /// Probes run before the import graph is attached. For an authored source
 /// call, use the innermost isolated scope. Once expanding templates, use
 /// the actual definition-site namespace, never copied helper declarations.
-fn shadows_default(file: &File, name: Span) -> bool {
+fn shadows_default(file: &File, name: Span, spelling: &str) -> bool {
     let site = file.origin(name).authored;
-    if let Some(shadowed) = file.macro_scopes.contains(site, "bits") {
+    if let Some(shadowed) = file.macro_scopes.contains(site, spelling) {
         return shadowed;
     }
     let ast = &file.original().ast;
     let Some(items) = super::libraries::lexical_items(file, site) else {
         return false;
     };
-    items.iter().any(|&id| matches!(&ast.stmt(id).value.kind, StmtKind::Macro(definition) if definition.name.value == "bits"))
+    items.iter().any(|&id| matches!(&ast.stmt(id).value.kind, StmtKind::Macro(definition) if definition.name.value == spelling))
 }
 
 pub(super) fn sites(file: &File) -> Result<Vec<Site<'_>>, Diagnostic> {
@@ -100,6 +105,48 @@ pub(super) fn sites(file: &File) -> Result<Vec<Site<'_>>, Diagnostic> {
             MacroExpression::FunctionBody { path, .. } => path,
             _ => continue,
         };
+        // The closed binary builder also works before static library
+        // functions can run. Its two operands stay ordinary Ril expressions.
+        if let MacroExpression::Call(call) = node.as_ref()
+            && matches!(path.segments.as_slice(), [module, name] if module.name.value == "Macro" && name.name.value == "binary")
+        {
+            use super::templates::bit_operations::{self, Operation};
+            let arguments = call
+                .arguments
+                .iter()
+                .map(|input| input.argument.clone())
+                .collect::<Vec<_>>();
+            let Some(Operation::Binary(operator, left, right)) =
+                bit_operations::parse(&file.ast, path, &arguments, false)?
+            else {
+                return Err(Diagnostic::error(
+                    Code::E0301,
+                    path.span,
+                    "expected a binary integer builder",
+                ));
+            };
+            if call.body.is_some() || call.arguments.iter().any(|input| input.quote.is_some()) {
+                return Err(Diagnostic::error(
+                    Code::E0405,
+                    path.span,
+                    "expected strict binary operands",
+                ));
+            }
+            sites.push(Site {
+                path,
+                invocation: invocation_span(file, expression.span),
+                prefix: None,
+                body: Body::Binary(operator),
+                planner: None,
+                inputs: [left, right]
+                    .map(|id| Input {
+                        name: None,
+                        span: file.ast.expr(id).span,
+                    })
+                    .into(),
+            });
+            continue;
+        }
         let planner = if file.layout_planners.is_empty() {
             None
         } else {
@@ -113,7 +160,8 @@ pub(super) fn sites(file: &File) -> Result<Vec<Site<'_>>, Diagnostic> {
         };
         if planner.is_none()
             && !matches!(path.segments.as_slice(), [segment]
-                if segment.name.value == "bits" && !shadows_default(file, segment.name.span))
+                if super::imports::prelude_macros().contains_key(&segment.name.value)
+                    && !shadows_default(file, segment.name.span, &segment.name.value))
         {
             continue;
         }
@@ -244,7 +292,7 @@ pub(super) fn sites(file: &File) -> Result<Vec<Site<'_>>, Diagnostic> {
             path,
             invocation,
             prefix,
-            body,
+            body: Body::Layout(body),
             planner,
             inputs,
         });
@@ -402,16 +450,92 @@ fn integer_type(
 }
 
 impl Site<'_> {
-    fn integer_mode(&self, file: &File) -> bool {
-        if self.planner.is_some() {
-            return false;
+    fn plan(
+        &self,
+        file: &File,
+        body: &TokenGroup,
+        inputs: Vec<Argument>,
+        default: Option<(crate::domain::Planner, CompileTarget)>,
+    ) -> Result<Plan, Diagnostic> {
+        if let Some(planner) = self.planner {
+            return (planner.0)(file.source(), self.invocation, inputs, &body.content);
         }
-        let first = self
-            .body
-            .content
-            .iter()
-            .find(|item| !matches!(item,TokenTree::Token(token) if token.kind==Kind::Newline));
-        matches!(first, Some(TokenTree::Token(token)) if token.text(file.source())=="integer")
+        let Some((planner, target)) = default else {
+            return Err(Diagnostic::error(
+                Code::E0810,
+                self.invocation,
+                "a layout needs a static planner",
+            ));
+        };
+        planner(
+            file.source(),
+            self.invocation,
+            target,
+            file.expansion_budget,
+            inputs,
+            &body.content,
+        )
+    }
+}
+
+/// Ask the declared Ril planner for a width-independent result before
+/// probing host types. A bounded result needs the ordinary contextual
+/// check, including a planner that did not use any of its strict slots.
+pub(crate) fn plan_independent_inputs(
+    file: &mut File,
+    target: CompileTarget,
+    planner: crate::domain::Planner,
+) {
+    let mut consumed = std::collections::BTreeSet::new();
+    loop {
+        let Ok(available) = sites(file) else { return };
+        let mut ready = Vec::new();
+        let mut plans = std::collections::BTreeMap::new();
+        let mut end = 0;
+        for site in available {
+            let Body::Layout(body) = site.body else {
+                continue;
+            };
+            if site.invocation.start < end
+                || site.inputs.is_empty()
+                || !consumed.insert(file.authored_span(site.invocation))
+            {
+                continue;
+            }
+            let inputs = site
+                .inputs
+                .iter()
+                .map(|input| Argument {
+                    name: input.name.clone(),
+                    width: None,
+                    required_width: None,
+                })
+                .collect();
+            // A missing width or malformed expression is diagnosed only
+            // on the final check against the real host environment.
+            if let Ok(plan) = site.plan(file, body, inputs, Some((planner, target)))
+                && matches!(plan.results.as_slice(), [(_, None)])
+            {
+                end = site.invocation.end;
+                plans.insert(site.invocation, plan);
+                ready.push(site);
+            }
+        }
+        if ready.is_empty() {
+            return;
+        }
+        let updated = replace(file, &ready, |writer, site, generated| {
+            let Some(plan) = plans.remove(&site.invocation) else {
+                return Err(Diagnostic::error(
+                    Code::E0811,
+                    site.invocation,
+                    "repeated input planning",
+                ));
+            };
+            emit(writer, file, site, generated, plan)
+        });
+        let Ok(output) = updated else { return };
+        *file = output;
     }
 }
 
@@ -580,7 +704,7 @@ pub(crate) fn expand(file: &mut File, target: CompileTarget) -> Result<(), Diagn
 }
 
 /// The embedded graph must load before its own static functions can be called.
-/// Integer mode only needs lexical slots, so it has no dependency on that graph.
+/// Closed expression builders rely only on the regular syntax tree.
 pub(crate) fn expand_embedded(file: &mut File) -> Result<(), Diagnostic> {
     expand_with(file, None, None)
 }
@@ -597,13 +721,13 @@ fn expand_with(
             return Ok(());
         }
         // Probe only files containing dependent fixed-width operands. A
-        // lexical integer-only file and a file of constant layouts need no
+        // file of binary builders or constant layouts needs no
         // speculative program unless another layout consumes their results.
         if pending.is_some()
             && consumed.is_empty()
             && sites
                 .iter()
-                .all(|site| site.inputs.is_empty() || site.integer_mode(file))
+                .all(|site| site.inputs.is_empty() || matches!(site.body, Body::Binary(_)))
             && sites.iter().all(|site| {
                 site.inputs.iter().all(|input| {
                     !file
@@ -625,6 +749,24 @@ fn expand_with(
                     "cyclic bit layout expansion",
                 ));
             }
+            let body = match site.body {
+                Body::Binary(operator) => {
+                    if file.expansion_budget < 3 {
+                        return Err(Diagnostic::error(
+                            Code::E0811,
+                            site.invocation,
+                            "binary builder exceeds its expansion budget",
+                        ));
+                    }
+                    let root = Expression::Binary(
+                        operator,
+                        Box::new(Expression::Input(0)),
+                        Box::new(Expression::Input(1)),
+                    );
+                    return integer(writer, file, &root, &site.inputs, generated, true);
+                }
+                Body::Layout(body) => body,
+            };
             let inputs: Vec<_> = site
                 .inputs
                 .iter()
@@ -647,49 +789,12 @@ fn expand_with(
                 })
                 .collect::<Result<_, Diagnostic>>()?;
             if let Some(pending) = pending.as_deref_mut()
-                && !site.integer_mode(file)
                 && inputs.iter().any(|input| input.required_width.is_none())
             {
                 emit_probe(writer, file, site, generated, pending);
                 return Ok(());
             }
-            let plan = if let Some(planner) = site.planner {
-                (planner.0)(file.source(), site.invocation, inputs, &site.body.content)?
-            } else if site.integer_mode(file) {
-                if file.tokens_in(site.body.span()).len() as u64 > file.expansion_budget {
-                    return Err(Diagnostic::error(
-                        Code::E0811,
-                        site.invocation,
-                        "integer layout exceeds its expansion budget",
-                    ));
-                }
-                let expression = crate::domain::integer_plan(
-                    file.source(),
-                    site.invocation,
-                    &inputs,
-                    &site.body.content,
-                )?;
-                Plan {
-                    inputs: vec![None; inputs.len()],
-                    results: vec![(expression, None)],
-                }
-            } else {
-                let Some((planner, target)) = fixed else {
-                    return Err(Diagnostic::error(
-                        Code::E0810,
-                        site.invocation,
-                        "fixed-width bit layouts need a static planner",
-                    ));
-                };
-                planner(
-                    file.source(),
-                    site.invocation,
-                    target,
-                    file.expansion_budget,
-                    inputs,
-                    &site.body.content,
-                )?
-            };
+            let plan = site.plan(file, body, inputs, fixed)?;
             emit(writer, file, site, generated, plan)
         })?;
         *file = result;
