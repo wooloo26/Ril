@@ -197,11 +197,7 @@ fn write_signature_type(
         else {
             continue;
         };
-        if segment.arguments.is_empty()
-            && parameter.bound.is_empty()
-            && !parameter.is_effect
-            && parameter.default.is_none()
-        {
+        if segment.arguments.is_empty() && !parameter.is_effect && parameter.default.is_none() {
             writer.fragment(
                 file,
                 Span::new(span.file, previous, token.span.start),
@@ -298,7 +294,6 @@ fn expand_call(
         );
     }
     writer.punctuation(Kind::LBrace, generated);
-    contracts::witness(writer, file, definition, call, generated);
     let bindings = if body::open_call(file, definition) {
         Vec::new()
     } else {
@@ -375,6 +370,9 @@ fn expand_call(
         writer.punctuation(Kind::RParen, input_origin);
         writer.punctuation(Kind::Semi, generated);
     }
+    // Shared inference variables have received their strict argument types.
+    // Check the declaration's generic bounds before entering its template.
+    contracts::witness(writer, file, definition, call, generated);
     if position == Some(MacroPosition::Statements) {
         templates::expand(
             writer,

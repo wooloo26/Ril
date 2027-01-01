@@ -52,3 +52,12 @@ quote fn wrong() -> int { missing }
 
 -- @case an_unused_template_does_not_hide_an_unknown_type compile-fail E0204
 quote fn wrong(value: NotDefined) -> int { 1 }
+
+-- @case inferred_templates_preserve_predicates run-pass backend=both
+type sum State { Idle; Done }
+quote fn identity<T |> Meta::Sum>(value: T) -> T { value }
+fn main() -> () { assert(macro(identity(State::Done)) == State::Done) }
+
+-- @case inferred_templates_reject_unsatisfied_bounds compile-fail E0301
+quote fn identity<T |> Meta::Sum>(value: T) -> T { value }
+fn bad() -> int { macro(identity(42)) }

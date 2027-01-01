@@ -16,7 +16,16 @@ pub(super) fn witness(
     let Some(segment) = call.path.segments.last() else {
         return;
     };
-    if segment.arguments.is_empty() || definition.generics.is_empty() {
+    if definition.generics.is_empty() {
+        return;
+    }
+    let infer = segment.arguments.is_empty();
+    if infer
+        && !definition
+            .generics
+            .iter()
+            .any(|parameter| !parameter.bound.is_empty())
+    {
         return;
     }
     let header = Span::new(
@@ -73,8 +82,28 @@ pub(super) fn witness(
     writer.push(type_name, "Application", false, generated);
     writer.punctuation(Kind::Eq, generated);
     writer.push(type_name, "Parameters", false, generated);
-    for &token in file.tokens_in(actual) {
-        writer.copy(file, token);
+    if infer {
+        writer.push(Kind::Lt, "<", true, generated);
+        for (index, parameter) in definition.generics.iter().enumerate() {
+            if index > 0 {
+                writer.punctuation(Kind::Comma, generated);
+            }
+            writer.push(
+                type_name,
+                &parameter.name.value,
+                false,
+                Origin {
+                    inferred: true,
+                    authored: file.origin(parameter.name.span).authored,
+                    ..generated
+                },
+            );
+        }
+        writer.push(Kind::Gt, ">", true, generated);
+    } else {
+        for &token in file.tokens_in(actual) {
+            writer.copy(file, token);
+        }
     }
     writer.punctuation(Kind::RBrace, generated);
     writer.punctuation(Kind::Semi, generated);
