@@ -96,6 +96,7 @@ fn new_parser<'a>(file: &'a SourceFile, tokens: &'a [Token], kind: FileKind) -> 
         depth: 0,
         recover: false,
         template_patterns: false,
+        fragment_scopes: Default::default(),
         allow_record_field_vis: false,
         angles: AngleState::default(),
         diagnostics: Vec::new(),
@@ -103,7 +104,19 @@ fn new_parser<'a>(file: &'a SourceFile, tokens: &'a [Token], kind: FileKind) -> 
 }
 
 pub fn parse(file: &SourceFile, tokens: &[Token], kind: FileKind) -> Result<Ast> {
+    parse_expanded(file, tokens, kind, Default::default())
+}
+
+/// Copied declarations retain the structural namespace of their source
+/// module, even if the consumer has its own module named Macro.
+pub fn parse_expanded(
+    file: &SourceFile,
+    tokens: &[Token],
+    kind: FileKind,
+    fragment_modules: std::collections::BTreeMap<usize, bool>,
+) -> Result<Ast> {
     let mut parser = new_parser(file, tokens, kind);
+    parser.ast.fragment_modules = fragment_modules;
     parser.ast.items = parser.sequence(
         None,
         if kind == FileKind::Snippet {
@@ -354,6 +367,7 @@ struct Parser<'a> {
     depth: usize,
     recover: bool,
     template_patterns: bool,
+    fragment_scopes: std::collections::BTreeMap<usize, std::collections::BTreeMap<String, bool>>,
     allow_record_field_vis: bool,
     angles: AngleState,
     diagnostics: Vec<Diagnostic>,

@@ -40,6 +40,9 @@ macro_rules! arenas {
         pub struct Ast {
             $( $field: Vec<Spanned<$node>>, )*
             grouped: HashSet<ExprId>,
+            // Keyed by the authored module token. Unlike arena ids, those
+            // positions are stable across parser checkpoints.
+            pub(crate) fragment_modules: std::collections::BTreeMap<usize,bool>,
             macro_insertions: Vec<crate::macro_syntax::MacroInsertion>,
             arm_contracts: Vec<ArmContract>,
             pub items: Vec<StmtId>,
@@ -84,6 +87,26 @@ arenas! {
 }
 
 impl Ast {
+    pub fn fragment_module(&self, start: usize) -> Option<bool> {
+        self.fragment_modules.get(&start).copied()
+    }
+
+    pub fn fragment_position(&self, ty: TypeId) -> Option<crate::macro_syntax::MacroPosition> {
+        let Type::Named(path) = &self.ty(ty).value else {
+            return None;
+        };
+        let [module, kind] = path.segments.as_slice() else {
+            return None;
+        };
+        if !self
+            .fragment_module(module.name.span.start)
+            .unwrap_or(module.name.value == "Macro")
+        {
+            return None;
+        }
+        crate::macro_syntax::MacroPosition::from_type_name(&kind.name.value)
+    }
+
     pub fn arm_contracts(&self, value: ExprId) -> impl Iterator<Item = &ArmContract> {
         self.arm_contracts
             .iter()

@@ -2575,7 +2575,7 @@ impl Parser<'_> {
         }
     }
 
-    fn import(&mut self) -> Result<Import> {
+    pub(super) fn import(&mut self) -> Result<Import> {
         let span = self.require("use")?.span;
         let mut file = None;
         let mut modules = Vec::new();

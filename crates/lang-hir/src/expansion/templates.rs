@@ -344,16 +344,7 @@ pub(super) fn expand(
 }
 
 pub(super) fn result_position(tree: &Ast, result: TypeId) -> Option<MacroPosition> {
-    let Type::Named(path) = &tree.ty(result).value else {
-        return None;
-    };
-    let [namespace, name] = path.segments.as_slice() else {
-        return None;
-    };
-    if namespace.name.value != "Macro" {
-        return None;
-    }
-    MacroPosition::from_type_name(&name.name.value)
+    tree.fragment_position(result)
 }
 
 fn error(span: Span, message: &str) -> Diagnostic {

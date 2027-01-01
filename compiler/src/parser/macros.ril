@@ -9,6 +9,7 @@ use pkg/ast/nodes::(
     Expr,
     GenericArg,
     GenericParam,
+    ImportTarget,
     InputKind,
     InputType,
     MacroArgument,
@@ -24,12 +25,14 @@ use pkg/ast/nodes::(
 use pkg/diag
 use pkg/diag::(Code, Diagnostic)
 use pkg/parser/decl
+use pkg/parser/eff_ffi_import
 use pkg/parser/parse_expr
 use pkg/parser/parse_path
 use pkg/parser/state
 use pkg/parser/state::(Angle, Layout, Parser)
 use pkg/parser/ty
 use pkg/spans::Span
+use pkg/token
 use pkg/token::(IdentKind, Kind, Kw, Word)
 
 fn closing_delimiter(kind: Kind) -> ?(Kind, str) {
@@ -160,10 +163,95 @@ pkg fn structural_function() @Parser -> ?MacroDefinition {
     Some(item)
 }
 
+fn token_text_at(index: int) @Parser -> str {
+    let Some(token) = State::token_at(index) else { return "" }
+    Token::token_text(Parser::source(), token)
+}
+
+fn module_import(index: int, name: str) @Parser -> ?bool {
+    let checkpoint = State::checkpoint()
+    Parser::set_pos(index)
+    let parsed = EffFfiImport::parse_import()
+    State::rollback(checkpoint)
+    let Ok(item) = parsed else { return None }
+    let path = item.file ?? []
+    let standard = len(item.modules) == 0 && len(path) == 2 && path[0]._.value == "std" &&
+        path[1]._.value == "macro"
+    match item.target {
+        ImportTarget::Module(Some(alias)) if alias._.value == name -> Some(standard)
+        ImportTarget::Module(None) if name == "Macro" && len(path) > 0 &&
+            path[len(path) - 1]._.value == "macro" -> Some(standard)
+        ImportTarget::Items(items) -> {
+            per items as (original, alias) {
+                if (alias ?? original)._.value == name { return Some(false) }
+            }
+            None
+        }
+        _ -> None
+    }
+}
+
+-- Declarations can follow their uses. Scan only this scope and skip groups
+-- such as sibling modules, strings and domain text.
+fn structural_module(name: str) @Parser -> bool {
+    let start = if let Some(scope) = Parser::top_delimiter() {
+        scope._.opening._.end
+    } else {
+        0
+    }
+    let tokens = Parser::tokens()
+    var depth = 0
+    var standard = name == "Macro"
+    per 0..len(tokens) as index {
+        if tokens[index]._.span._.start < start { onward }
+        let kind = tokens[index]._.kind
+        if closing_delimiter(kind) != None {
+            depth += 1
+            onward
+        }
+        match kind {
+            | Kind::RightParen
+            | Kind::RightBracket
+            | Kind::RightBrace
+            | Kind::StringEnd
+            | Kind::InterpolationEnd -> {
+                if depth == 0 { leave }
+                depth -= 1
+            }
+            Kind::Keyword(Kw::Sub) if depth == 0 && token_text_at(index + 1) == name -> {
+                standard = false
+            }
+            Kind::Keyword(Kw::Use) if depth == 0 -> {
+                if let Some(found) = module_import(index, name) { standard = found }
+            }
+            _ -> ()
+        }
+    }
+    standard
+}
+
+fn structural_position(name: str) -> bool {
+    match name {
+        | "Arms"
+        | "Variants"
+        | "ForeignFunctions"
+        | "Statements"
+        | "Declarations"
+        | "RecordFields"
+        | "RecordValues"
+        | "TupleTypes"
+        | "TupleValues"
+        | "Type"
+        | "Pattern" -> true
+        _ -> false
+    }
+}
+
 fn structural_result(result: TypeId, generics: []GenericParam, opening: int) @Parser -> bool {
     let TypeNode::Named(path) = Parser::ty(result)._.value else { return false }
     match path._.segments {
-        [module, _] -> module._.name._.value == "Macro"
+        [module, member] ->
+            structural_position(member._.name._.value) && structural_module(module._.name._.value)
         [name] if Array::any(generics, \arg -> arg.name._.value == name._.name._.value) -> {
             per opening..Parser::pos() as index {
                 if State::is_token_kind_at(index, Kind::Keyword(Kw::Quote)) { leave true }

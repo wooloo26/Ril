@@ -303,6 +303,7 @@ pub(super) struct Writer {
     text: String,
     tokens: Vec<Token>,
     origins: Vec<Origin>,
+    fragment_modules: Vec<(usize, bool)>,
     pub(super) macro_inputs: Vec<crate::MacroInput>,
     pub(super) static_helpers: std::collections::BTreeMap<Span, lang_syntax::syntax::Path>,
 }
@@ -348,7 +349,14 @@ impl Writer {
         self.push(kind, spelling, false, origin);
     }
 
+    pub(super) fn copy_fragment_binding(&mut self, file: &File, token: Token) {
+        if let Some(bound) = file.ast.fragment_module(token.span.start) {
+            self.fragment_modules.push((self.tokens.len(), bound));
+        }
+    }
+
     pub(super) fn copy(&mut self, file: &File, token: Token) {
+        self.copy_fragment_binding(file, token);
         let origin = file.origin(token.span);
         // Leave original source ranges byte-for-byte intact. A comment can
         // matter to documentation, lint directives and source reflection.
@@ -498,7 +506,16 @@ impl Writer {
         for token in &mut self.tokens {
             token.span.file = file.id;
         }
-        let parsed = lang_syntax::parser::parse(&source, &self.tokens, file.kind);
+        let modules = self
+            .fragment_modules
+            .into_iter()
+            .filter_map(|(index, bound)| {
+                self.tokens
+                    .get(index)
+                    .map(|token| (token.span.start, bound))
+            })
+            .collect();
+        let parsed = lang_syntax::parser::parse_expanded(&source, &self.tokens, file.kind, modules);
         if file.original.is_none() {
             file.original = Some(Arc::new(file.clone()));
         }

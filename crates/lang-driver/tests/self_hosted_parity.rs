@@ -1753,6 +1753,53 @@ fn language_entries() -> Vec<(String, FileKind, Vec<u8>)> {
              quote fn map(value: int, meta transform: fn(quote<int>) -> quote<int>) -> int { quote[transform(quote(value))] }",
         ),
         (
+            "quote_structural_module_alias",
+            "meta fn tags() -> Syntax::Variants { quote { Ready } }\n\
+             meta fn fields() -> Macro::RecordFields { quote { value: int } }\n\
+             use std/macro as Syntax",
+        ),
+        (
+            "quote_user_sub_shadows_default",
+            "meta fn value() -> Macro::Variants { 42 }\n\
+             sub Macro { pub type Variants = int }",
+        ),
+        (
+            "quote_user_import_shadows_default",
+            "use pkg/records as Macro\n\
+             meta fn value() -> Macro::Pattern { 42 }",
+        ),
+        (
+            "quote_imported_member_shadows_default",
+            "meta fn value() -> Macro::Variants { 42 }\n\
+             use pkg/records::(Generator as Macro)",
+        ),
+        (
+            "quote_ordinary_module_members",
+            "use std/macro\n\
+             meta fn descriptor() -> Macro::Shape { .{ minimum: 0 } }\n\
+             meta fn scalar() -> Other::Variants { 42 }",
+        ),
+        (
+            "quote_module_scope_and_siblings",
+            "sub Left {\n\
+                 sub Macro { pub type Variants = int }\n\
+                 meta fn count() -> Macro::Variants { 0 }\n\
+             }\n\
+             sub Right {\n\
+                 meta fn tags() -> Syntax::Variants { quote { Ready } }\n\
+                 use std/macro as Syntax\n\
+             }\n\
+             meta fn fields() -> Macro::TupleTypes { quote { int, str } }\n\
+             meta fn count() -> Syntax::Variants { 1 }",
+        ),
+        (
+            "quote_ignore_nested_declarations",
+            "quote fn quote_text() -> str { \"sub Macro\" }\n\
+             fn embedded() -> int { macro(example { sub Macro { use std/macro as Syntax } }) }\n\
+             meta fn tags() -> Macro::Variants { quote { Ready } }\n\
+             meta fn count() -> Syntax::Variants { 1 }",
+        ),
+        (
             "quote_types_and_declaration_visibility",
             "type Generator = .{ transform: fn(int) -> quote<int>, action: quote<fn(int) -> int> }\n\
              pub macro(publish(quote(1 + 2)))\n\

@@ -395,9 +395,7 @@ impl Signatures {
         ty: &lang_ty::Ty,
         item: &TemplateArgument<'_>,
     ) -> bool {
-        use lang_syntax::macro_syntax::{
-            FragmentKind, InputKind, MacroParameterType, MacroPosition,
-        };
+        use lang_syntax::macro_syntax::{FragmentKind, InputKind, MacroParameterType};
         use lang_syntax::syntax::Type;
         use lang_ty::Ty;
         match (ty, item) {
@@ -465,11 +463,10 @@ impl Signatures {
                         let Type::Named(path) = &file.ast.ty(generator.result).value else {
                             return false;
                         };
-                        let [namespace, member] = path.segments.as_slice() else {
+                        let [_, member] = path.segments.as_slice() else {
                             return false;
                         };
-                        namespace.name.value == "Macro"
-                            && MacroPosition::from_type_name(&member.name.value) == Some(*position)
+                        file.ast.fragment_position(generator.result) == Some(*position)
                             && arguments.len() == member.arguments.len()
                             && arguments.iter().zip(&member.arguments).all(|(ty, arg)| {
                                 arg.as_type_id()

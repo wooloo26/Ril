@@ -86,6 +86,7 @@ pub(super) fn attach(program: &Program, file: &mut File) -> Result<usize, Diagno
         })?;
         writer.push(Kind::Newline, "\n", false, wrapper);
         for &token in source.tokens_in(source.ast.stmt(declaration).span) {
+            writer.copy_fragment_binding(source, token);
             writer.push(
                 token.kind,
                 token.text(source.source()),

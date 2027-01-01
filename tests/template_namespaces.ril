@@ -1,0 +1,49 @@
+-- @suite template_namespaces
+-- @default_stage access
+
+-- @case a_user_namespace_keeps_its_ordinary_static_results run-pass backend=both
+use std/test::assert
+sub Macro {
+    pub type Count = int
+    pub type Variants = int
+}
+meta fn increment(value: int) -> Macro::Count { value + 1 }
+meta fn double(value: int) -> Macro::Variants { value * 2 }
+fn main() -> () { assert(meta(double(increment(20))) == 42) }
+
+-- @case a_forward_user_namespace_does_not_hide_a_result_error compile-fail E0301
+meta fn incorrect(value: int) -> Macro::Variants { false }
+sub Macro { pub type Variants = int }
+
+-- @case a_shape_is_data_even_in_the_standard_macro_module run-pass backend=both
+use std/test::assert
+use std/macro
+meta fn copy(value: Macro::Shape) -> Macro::Shape { value }
+fn main() -> () {
+    let shape = meta(copy(.{
+        kind: Macro::ShapeKind::Expression,
+        minimum: 1,
+        can_append: false,
+    }))
+    assert(shape.minimum == 1 && !shape.can_append)
+}
+
+-- @case a_renamed_macro_module_preserves_its_fragment_contract run-pass backend=both
+use std/test::assert
+meta fn variant(name: str) -> Syntax::Variants {
+    quote { quote[Macro::identifier(name)] }
+}
+use std/macro as Syntax
+type sum Event { Start; macro(Syntax::each(["Enter", "Exit"], variant)) }
+fn main() -> () { assert(Event::Enter != Event::Exit) }
+
+-- @case a_caller_cannot_rebind_a_providers_fragment_namespace run-pass backend=both unit=bin
+-- @file pkg/main.ril
+use std/test::assert
+use pkg/helpers::variants
+sub Syntax { pub type Variants = int }
+type sum Event { Start; macro(variants()) }
+fn main() -> () { assert(Event::Enter != Event::Start) }
+-- @file pkg/helpers.ril
+use std/macro as Syntax
+pub meta fn variants() -> Syntax::Variants { quote { Enter } }

@@ -218,6 +218,106 @@ impl Parser<'_> {
         Ok(group)
     }
 
+    // Only declaration headers participate in classification. A matching
+    // word inside a nested module, a template or a DSL is not a declaration
+    // in this scope. Imports may follow their uses.
+    fn fragment_names(&self, start: usize) -> std::collections::BTreeMap<String, bool> {
+        use crate::{lexer::Kw, syntax::ImportTarget};
+        let mut names = std::collections::BTreeMap::new();
+        let mut depth = 0usize;
+        for (i, token) in self.tokens.iter().enumerate().skip(start) {
+            match token.kind {
+                Kind::RBrace if depth == 0 => break,
+                Kind::LParen
+                | Kind::LBrace
+                | Kind::DotLBrace
+                | Kind::LBracket
+                | Kind::StringStart
+                | Kind::InterpolationStart => depth += 1,
+                Kind::RParen
+                | Kind::RBrace
+                | Kind::RBracket
+                | Kind::StringEnd
+                | Kind::InterpolationEnd => depth = depth.saturating_sub(1),
+                Kind::Keyword(Kw::Sub) if depth == 0 => {
+                    if let Some(name) = self.tokens.get(i + 1)
+                        && name.kind == Kind::Ident(IdentKind::Pascal)
+                    {
+                        names.insert(name.text(self.file).to_owned(), false);
+                    }
+                }
+                Kind::Keyword(Kw::Use) if depth == 0 => {
+                    let mut reader = super::new_parser(self.file, self.tokens, self.kind);
+                    reader.pos = i;
+                    let Ok(import) = reader.import() else {
+                        continue;
+                    };
+                    let standard = matches!(import.file.as_deref(),Some([root,member]) if root.value=="std" && member.value=="macro")
+                        && import.modules.is_empty();
+                    match import.target {
+                        ImportTarget::Module(Some(name)) => {
+                            names.insert(name.value, standard);
+                        }
+                        ImportTarget::Module(None)
+                            if import
+                                .file
+                                .as_ref()
+                                .and_then(|path| path.last())
+                                .is_some_and(|name| name.value == "macro") =>
+                        {
+                            names.insert("Macro".to_owned(), standard);
+                        }
+                        ImportTarget::Items(items) => {
+                            for (name, alias) in items {
+                                names.insert(alias.unwrap_or(name).value, false);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                _ => {}
+            }
+        }
+        names
+    }
+
+    fn bind_fragment_type(&mut self, ty: crate::syntax::TypeId) -> bool {
+        let crate::syntax::Type::Named(path) = &self.ast.ty(ty).value else {
+            return false;
+        };
+        let [module, member] = path.segments.as_slice() else {
+            return false;
+        };
+        if MacroPosition::from_type_name(&member.name.value).is_none() {
+            return false;
+        }
+        let key = module.name.span.start;
+        if let Some(known) = self.ast.fragment_module(key) {
+            return known;
+        }
+        let start = self
+            .delimiters
+            .iter()
+            .rev()
+            .find(|item| item.close == "}")
+            .map_or(0, |item| {
+                self.tokens
+                    .partition_point(|token| token.span.start < item.opening.end)
+            });
+        if !self.fragment_scopes.contains_key(&start) {
+            let names = self.fragment_names(start);
+            self.fragment_scopes.insert(start, names);
+        }
+        let actual = self
+            .fragment_scopes
+            .get(&start)
+            .and_then(|names| names.get(&module.name.value))
+            .copied()
+            .unwrap_or(module.name.value == "Macro");
+        self.ast.fragment_modules.insert(key, actual);
+        actual
+    }
+
     fn quoted_type(&self, ty: crate::syntax::TypeId) -> Option<crate::syntax::TypeId> {
         use crate::syntax::{GenericArg, Type};
         let Type::Named(path) = &self.ast.ty(ty).value else {
@@ -335,12 +435,18 @@ impl Parser<'_> {
             return Err(self.unexpected("expected a macro definition body"));
         }
         let body = self.token_group()?;
+        let structural = self.bind_fragment_type(result);
+        for param in &parameters {
+            if let MacroParameterType::Generator { result, .. } = param.ty {
+                self.bind_fragment_type(result);
+            }
+        }
         let result = if is_template {
             result
         } else if let Some(inner) = self.quoted_type(result) {
             inner
         } else if let crate::syntax::Type::Named(path) = &self.ast.ty(result).value
-            && (matches!(&path.segments[..], [module,_] if module.name.value == "Macro")
+            && (structural
                 || matches!(&path.segments[..], [name] if generics.iter().any(|p| p.name.value==name.name.value)
                 && self.tokens.iter().take(self.pos).rev().take_while(|t| t.span.start>=body.open.span.start).any(|t| t.kind==Kind::Keyword(crate::lexer::Kw::Quote))))
         {
