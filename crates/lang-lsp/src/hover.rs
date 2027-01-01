@@ -25,12 +25,21 @@ pub(crate) fn hover(state: &mut LspState, params: &Value) -> Option<Value> {
     let file = typed.hir.files().find(|f| f.path == ws.entry_logical)?;
     let file_id = file.id;
     if file.original().source_text() == text
-        && let Some((declaration, reference)) = crate::macros::at(&file.original().ast, offset)
+        && let Some((declaration, reference)) = crate::macros::resolved(&typed.hir, file, offset)
     {
-        let mut markdown = format!("```ril\n{}\n```", declaration.signature(&text));
-        if let Some(documentation) = declaration.documentation(&text) {
+        let source = typed
+            .hir
+            .file(declaration.definition.name.span.file)
+            .original()
+            .source_text();
+        let mut markdown = format!("```ril\n{}\n```", declaration.signature(source));
+        if let Some(documentation) = declaration.documentation(source) {
             markdown.push_str("\n\n");
             markdown.push_str(&documentation);
+        }
+        if let Some(inputs) = crate::macros::hover_trace(file, reference) {
+            markdown.push('\n');
+            markdown.push_str(&inputs);
         }
         return Some(json!({
             "contents": { "kind": "markdown", "value": markdown },
@@ -677,7 +686,10 @@ fn format_witness_line(
         if let Some(span) = step.at
             && span.file != FileId::BUILTIN
             && let Some(file) = typed.hir.files().find(|f| f.id == span.file)
-            && let Some(loc) = file.source().location(span.start)
+            && let Some(loc) = file
+                .original()
+                .source()
+                .location(file.authored_span(span).start)
         {
             let line = loc.line;
             let name = file.path.file_name().map_or_else(
@@ -751,11 +763,33 @@ pub(crate) fn signature_help(state: &mut LspState, params: &Value) -> Option<Val
 
     // Resolve callee: prefer HIR resolution at `callee_ident_end - 1`, else resolve by path name.
     let probe_pos = callee_ident_end.saturating_sub(1);
+    if file.original().source_text() == text
+        && let Some((declaration, _)) = crate::macros::resolved(&typed.hir, file, probe_pos)
+    {
+        let owner = typed
+            .hir
+            .file(declaration.definition.name.span.file)
+            .original();
+        let label = declaration.signature(owner.source_text());
+        let parameters = declaration
+            .definition
+            .parameters
+            .iter()
+            .map(|parameter| json!({"label":parameter.name.value}))
+            .collect::<Vec<_>>();
+        let active = active_commas.min(parameters.len().saturating_sub(1));
+        return Some(json!({
+            "signatures":[{"label":label,"parameters":parameters,"activeParameter":active}],
+            "activeSignature":0,"activeParameter":active
+        }));
+    }
+    let probe_pos = file.expanded_offset(probe_pos);
     let def_id = typed
         .hir
         .resolutions()
         .filter(|(span, _)| {
-            span.file == file.id && probe_pos >= span.start && probe_pos <= span.end
+            span.file == file.id
+                && probe_pos.is_some_and(|pos| pos >= span.start && pos <= span.end)
         })
         .min_by_key(|(span, _)| span.end.saturating_sub(span.start))
         .and_then(|(_, res)| res.definition())

@@ -435,12 +435,12 @@ pub(super) fn convert_diagnostic(
         Severity::Error => "error",
         Severity::Warning => "warning",
     };
-    let loc = diag.primary.and_then(|sp| index.format_span(sp));
+    let loc = diag.primary.and_then(|sp| index.format_authored_span(sp));
     let labels = diag
         .labels()
         .iter()
         .filter_map(|l| {
-            let loc = index.format_span(l.span)?;
+            let loc = index.format_authored_span(l.span)?;
             Some(InspectLabel {
                 loc,
                 msg: l.message.clone(),

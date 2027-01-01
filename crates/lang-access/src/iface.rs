@@ -3,7 +3,7 @@ use std::{collections::BTreeMap, path::Path};
 use lang_hir::{DefinitionKind, Program, Resolution};
 use lang_source::{
     diag::{Code, Diagnostic},
-    span::{FileId, SourceFile, Span},
+    span::{FileId, ObservationAnchor, SourceFile, Span},
 };
 use lang_syntax::{
     lexer,
@@ -48,6 +48,7 @@ pub struct Interface {
     pub functions: BTreeMap<String, Export>,
     pub declarations: BTreeMap<String, Declaration>,
     pub modules: BTreeMap<String, String>,
+    pub observations: BTreeMap<String, Vec<ObservationAnchor>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub blobs: BTreeMap<String, Vec<u8>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -898,6 +899,7 @@ impl Interface {
             }
         }
         let mut blobs = BTreeMap::new();
+        let mut observations = BTreeMap::new();
         let modules = program
             .hir
             .files()
@@ -906,15 +908,17 @@ impl Interface {
                     && file.path.starts_with("pkg")
             })
             .map(|file| {
-                (
-                    file.path.display().to_string(),
-                    declaration_source(
-                        file,
-                        &program.hir,
-                        &program.staging.embedded_resources,
-                        &mut blobs,
-                    ),
-                )
+                let path = file.path.display().to_string();
+                let (source, anchors) = declaration_source(
+                    file,
+                    &program.hir,
+                    &program.staging.embedded_resources,
+                    &mut blobs,
+                );
+                if !anchors.is_empty() {
+                    observations.insert(path.clone(), anchors);
+                }
+                (path, source)
             })
             .collect();
         let mut eval_items = collect_eval_items(program, &blobs);
@@ -931,6 +935,7 @@ impl Interface {
             functions,
             declarations,
             modules,
+            observations,
             blobs,
             behavior,
         };
@@ -941,9 +946,22 @@ impl Interface {
     }
 
     fn compute_eval_hash(&self) -> String {
-        let data = serde_json::to_vec(&(&self.eval_items, &self.blobs))
+        let data = serde_json::to_vec(&(&self.eval_items, &self.blobs, &self.observations))
             .unwrap_or_else(|err| lang_source::ice!("eval hash serialization failed: {err}"));
-        format!("{:x}", Sha256::digest(data))
+        let mut hash = Sha256::new();
+        hash.update(data);
+        for (path, anchors) in &self.observations {
+            for anchor in anchors {
+                if let Some(text) = self
+                    .modules
+                    .get(path)
+                    .and_then(|module| module.get(anchor.start..anchor.end))
+                {
+                    hash.update(text.as_bytes());
+                }
+            }
+        }
+        format!("{:x}", hash.finalize())
     }
 
     fn compute_hash(&self) -> String {
@@ -1189,7 +1207,7 @@ fn declaration_source(
     hir: &lang_hir::Program,
     embedded_resources: &std::collections::HashMap<Span, (String, std::sync::Arc<[u8]>)>,
     blobs: &mut BTreeMap<String, Vec<u8>>,
-) -> String {
+) -> (String, Vec<ObservationAnchor>) {
     fn body_touches_stripped_same_file_internals(
         hir: &lang_hir::Program,
         file: &lang_hir::File,
@@ -1428,13 +1446,35 @@ fn declaration_source(
         &mut replacements,
         blobs,
     );
-    macros::preserve_static_calls(file, &mut replacements);
-    let mut source = file.source_text().to_owned();
+    let retained = macros::preserve_static_calls(file, &mut replacements);
+    let mut source = String::new();
+    let mut anchors = Vec::new();
+    let mut cursor = 0;
     replacements.sort_unstable_by_key(|(span, _)| *span);
-    for (span, repl) in replacements.into_iter().rev() {
-        source.replace_range(span.start..span.end, &repl);
+    for (span, repl) in replacements {
+        source.push_str(
+            file.source_text()
+                .get(cursor..span.start)
+                .unwrap_or_else(|| {
+                    lang_source::ice!("overlapping interface replacements at {span:?}")
+                }),
+        );
+        cursor = span.end;
+        if let Some(site) = retained.get(&span)
+            && let Some((original, location)) = file.original().source().observed_location(*site)
+        {
+            anchors.push(ObservationAnchor {
+                start: source.len(),
+                end: source.len() + repl.len(),
+                original_start: original.start,
+                line: location.line,
+                column: location.column,
+            });
+        }
+        source.push_str(&repl);
     }
-    source
+    source.push_str(file.source_text().get(cursor..).unwrap_or_default());
+    (source, anchors)
 }
 
 fn seal_opaque_representations(path: &str, text: &str) -> String {

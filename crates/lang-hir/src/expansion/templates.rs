@@ -215,8 +215,20 @@ pub(super) fn expand(
             .domain_inputs
             .sort_by_key(|slot| slot.expression.start);
         for slot in &evaluator.domain_inputs {
+            writer.macro_inputs.push(crate::MacroInput {
+                name: Some(slot.name(file).to_owned()),
+                span: file.origin(slot.expression).authored,
+                mode: if slot.quoted {
+                    crate::MacroInputMode::Quote
+                } else {
+                    crate::MacroInputMode::Strict
+                },
+            });
             slot.bind(writer, file, generated);
         }
+        writer
+            .macro_inputs
+            .extend(evaluator.inline.iter().map(|block| block.trace_input(file)));
     } else if !evaluator.domain_inputs.is_empty() || !evaluator.inline.is_empty() {
         return Err(error(
             call.path.span,

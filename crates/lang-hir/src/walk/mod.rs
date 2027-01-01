@@ -576,24 +576,9 @@ impl Walk<'_> {
         if origin.context == 0 {
             return self.scope;
         }
-        let source = origin.authored;
-        let Some(root) = self.program.roots.get(&source.file.0) else {
-            return self.scope;
-        };
-        let file = self.program.file(source.file);
         self.program
-            .scopes
-            .iter()
-            .enumerate()
-            .filter(|(_, scope)| scope.file == source.file)
-            .filter_map(|(index, scope)| {
-                let statement = scope.sub_stmt?;
-                let bounds = file.authored_span(file.ast.stmt(statement).span);
-                (bounds.start <= source.start && source.end <= bounds.end)
-                    .then_some((bounds.end - bounds.start, ScopeId(index)))
-            })
-            .min_by_key(|(length, _)| *length)
-            .map_or(*root, |(_, scope)| scope)
+            .template_scope(origin.authored)
+            .unwrap_or(self.scope)
     }
 
     fn resolve_name(&mut self, name: &Name) -> Option<Target> {

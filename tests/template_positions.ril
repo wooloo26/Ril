@@ -225,3 +225,23 @@ fn bad(pair: (int, int)) -> int {
 -- @case single_pattern_must_not_be_empty compile-fail E0301
 macro fn empty() -> Macro::Pattern { macro {} }
 fn bad(n: int) -> int { match n { macro(empty()) -> 1; _ -> 0 } }
+
+-- @case inline_forward_preserves_caller_binding_and_control_flow run-pass backend=both
+macro fn receive(action: Macro::Block<int>) -> int {
+    macro { let saved = 0; macro[action] }
+}
+macro fn relay(action: Macro::Block<int>) -> int {
+    macro { macro(receive { macro[action] }) }
+}
+fn read(saved: ?int) -> ?int { Some(macro(relay { ^saved })) }
+fn main() -> () {
+    assert(read(Some(42)) == Some(42))
+    assert(read(None) == None)
+}
+
+-- @case inline_forward_cannot_duplicate_the_caller_block compile-fail E0549
+macro fn receive(action: Macro::Block<int>) -> int { macro { macro[action] } }
+macro fn relay(action: Macro::Block<int>) -> int {
+    macro { macro(receive { macro[action] }) + macro[action] }
+}
+fn bad() -> int { macro(relay { 42 }) }

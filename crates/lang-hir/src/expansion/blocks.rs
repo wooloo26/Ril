@@ -18,11 +18,35 @@ use lang_syntax::{
 
 pub(super) struct Block {
     name: String,
+    original_name: Option<String>,
     ty: Span,
     input: Span,
 }
 
 impl Block {
+    fn signature(file: &File, parameter: &MacroParameter) -> Option<Span> {
+        let MacroParameterType::Input(parameter_type) = &parameter.ty else {
+            return None;
+        };
+        let Type::Named(path) = &file.ast.ty(parameter_type.ty).value else {
+            return None;
+        };
+        let [module, name] = path.segments.as_slice() else {
+            return None;
+        };
+        let [GenericArg::Type(result)] = name.arguments.as_slice() else {
+            return None;
+        };
+        if parameter_type.kind != InputKind::Value
+            || module.name.value != "Macro"
+            || !module.arguments.is_empty()
+            || name.name.value != "Block"
+        {
+            return None;
+        }
+        Some(file.ast.ty(*result).span)
+    }
+
     pub(super) fn bind(
         file: &File,
         parameter: &MacroParameter,
@@ -35,31 +59,14 @@ impl Block {
                 "a trailing Ril block requires a Macro::Block parameter",
             )
         };
-        let MacroParameterType::Input(parameter_type) = &parameter.ty else {
-            return Err(invalid());
-        };
-        let Type::Named(path) = &file.ast.ty(parameter_type.ty).value else {
-            return Err(invalid());
-        };
-        let [module, name] = path.segments.as_slice() else {
-            return Err(invalid());
-        };
-        let [GenericArg::Type(result)] = name.arguments.as_slice() else {
-            return Err(invalid());
-        };
-        if parameter_type.kind != InputKind::Value
-            || module.name.value != "Macro"
-            || !module.arguments.is_empty()
-            || name.name.value != "Block"
-        {
-            return Err(invalid());
-        }
+        let ty = Self::signature(file, parameter).ok_or_else(invalid)?;
         // Check delimiter contents even when the selected template never uses
         // this input. Semantic checks happen in the actual control flow.
         parse_block(file, input)?;
         Ok(Self {
             name: parameter.name.value.clone(),
-            ty: file.ast.ty(*result).span,
+            original_name: None,
+            ty,
             input: input.span(),
         })
     }
@@ -67,6 +74,7 @@ impl Block {
     pub(super) fn expression(name: &str, ty: Span, input: Span) -> Self {
         Self {
             name: name.into(),
+            original_name: None,
             ty,
             input,
         }
@@ -77,7 +85,18 @@ impl Block {
     }
 
     pub(super) fn rename(&mut self, index: usize) {
-        self.name = format!("macro_inline{index}");
+        self.original_name = Some(std::mem::replace(
+            &mut self.name,
+            format!("macro_inline{index}"),
+        ));
+    }
+
+    pub(super) fn trace_input(&self, file: &File) -> crate::MacroInput {
+        crate::MacroInput {
+            name: Some(self.original_name.as_ref().unwrap_or(&self.name).clone()),
+            span: super::trace::input_span(file, self.input),
+            mode: crate::MacroInputMode::Inline,
+        }
     }
 
     pub(super) fn insert_all(
@@ -152,6 +171,7 @@ impl Block {
         };
         for block in blocks {
             let mut uses = Uses {
+                owner: file,
                 file: rendered,
                 name: &block.name,
                 positions: Vec::new(),
@@ -238,6 +258,7 @@ fn parse_block(file: &File, group: &TokenGroup) -> Result<Ast, Diagnostic> {
 }
 
 struct Uses<'a> {
+    owner: &'a File,
     file: &'a File,
     name: &'a str,
     positions: Vec<Span>,
@@ -247,6 +268,35 @@ struct Uses<'a> {
 }
 
 impl Uses<'_> {
+    // A nested trailing block can forward the caller's input. Parse only a
+    // resolved Ril block, never an arbitrary domain's token tree.
+    fn forwarded_block(
+        &self,
+        call: &lang_syntax::macro_syntax::MacroCall,
+    ) -> Result<Option<Ast>, Diagnostic> {
+        let Some(group) = &call.body else {
+            return Ok(None);
+        };
+        let mut definitions = std::collections::BTreeMap::new();
+        super::libraries::definitions(self.owner, &self.owner.ast.items, "", &mut definitions)?;
+        let path = call
+            .path
+            .segments
+            .iter()
+            .map(|segment| segment.name.value.as_str())
+            .collect::<Vec<_>>()
+            .join("::");
+        if definitions
+            .get(&path)
+            .and_then(|definition| definition.parameters.last())
+            .and_then(|parameter| Block::signature(self.owner, parameter))
+            .is_none()
+        {
+            return Ok(None);
+        }
+        parse_block(self.file, group).map(Some)
+    }
+
     fn record(&mut self, group: &TokenGroup) {
         let mut content = group
             .content
@@ -314,13 +364,18 @@ impl<'ast> AstVisitor<'ast> for Uses<'_> {
 
     fn visit_expr(&mut self, ast: &'ast Ast, id: ExprId) {
         match &ast.expr(id).value {
-            Expr::Macro(expression)
-                if matches!(expression.as_ref(), MacroExpression::Splice(_)) =>
-            {
-                if let MacroExpression::Splice(group) = expression.as_ref() {
-                    self.record(group);
+            Expr::Macro(expression) => match expression.as_ref() {
+                MacroExpression::Splice(group) => self.record(group),
+                MacroExpression::Call(call) => {
+                    visit::walk_expr(self, ast, id);
+                    match self.forwarded_block(call) {
+                        Ok(Some(nested)) => self.visit_ast(&nested),
+                        Ok(None) => {}
+                        Err(diagnostic) => self.error = Some(diagnostic),
+                    }
                 }
-            }
+                MacroExpression::Template(_) | MacroExpression::FunctionBody { .. } => {}
+            },
             Expr::If {
                 condition, yes, no, ..
             } => {

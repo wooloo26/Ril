@@ -277,6 +277,15 @@ pub(crate) fn compute_tokens_for_file(
         }
     }
     collect_macro_roles(&file.original().ast, text, &mut tokens_by_start);
+    // Calls exposed only after expanding a template can still have a real
+    // identifier in the authored body. Do not classify arbitrary DSL words.
+    for trace in file.macro_expansions() {
+        let span = trace.reference;
+        if span.file == file_id && text.get(span.start..span.end) == trace.path.rsplit("::").next()
+        {
+            insert_token(&mut tokens_by_start, text, span, TT_MACRO, 0);
+        }
+    }
 
     // Layer 2 (lexical fill): exact `lang-syntax` lexer tokens & trivia (comments, strings,
     // interpolations, numbers, keywords, modifiers, @effects, &state clauses, operators).

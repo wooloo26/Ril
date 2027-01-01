@@ -2313,3 +2313,191 @@ fn guarded_cleanup_hover_reports_binding_and_disarm_rule() -> Result<(), Box<dyn
     );
     Ok(())
 }
+
+#[test]
+fn macro_tools_follow_real_imports_and_rename_only_authored_macro_names() -> Result<(), String> {
+    let base = std::env::temp_dir().join(format!("ril_lsp_macros_{}", std::process::id()));
+    let src = base.join("src");
+    std::fs::create_dir_all(&src).map_err(|e| e.to_string())?;
+    std::fs::write(base.join("ril.toml"), "[package]\nname = \"demo\"\n")
+        .map_err(|e| e.to_string())?;
+    let helper = concat!(
+        "pub macro fn bump(value: int) -> int { macro { value + 1 } }\n",
+        "pub fn bump(value: int) -> int { value }\n",
+        "macro fn sibling() -> int { macro { 1 } }\n",
+    );
+    let main = concat!(
+        "use pkg/helper\n",
+        "fn main() -> () {\n",
+        "    let first = macro(Helper::bump(1))\n",
+        "    let _ = Helper::bump(first)\n",
+        "    let _ = macro(Helper::bump(2))\n",
+        "    let _ = \"Helper::bump\"\n",
+        "}\n",
+    );
+    let as_uri = |path: &std::path::Path| {
+        let path = path.to_string_lossy().replace('\\', "/");
+        if path.starts_with('/') {
+            format!("file://{path}")
+        } else {
+            format!("file:///{path}")
+        }
+    };
+    let root = base.canonicalize().map_err(|e| e.to_string())?;
+    let helper_uri = as_uri(&root.join("src/helper.ril"));
+    let main_uri = as_uri(&root.join("src/main.ril"));
+    std::fs::write(src.join("helper.ril"), helper).map_err(|e| e.to_string())?;
+    std::fs::write(src.join("main.ril"), main).map_err(|e| e.to_string())?;
+    let mut input = frame_lsp(
+        &json!({"jsonrpc":"2.0","method":"initialize","id":1,"params":{"rootUri":as_uri(&root)}}),
+    );
+    for (uri, text) in [(&helper_uri, helper), (&main_uri, main)] {
+        input.extend(frame_lsp(
+            &json!({"jsonrpc":"2.0","method":"textDocument/didOpen","params":{
+                "textDocument":{"uri":uri,"version":1,"languageId":"ril","text":text}
+            }}),
+        ));
+    }
+    for (id, method, name) in [
+        (2, "definition", ""),
+        (3, "hover", ""),
+        (4, "completion", ""),
+        (5, "prepareRename", ""),
+        (6, "references", ""),
+        (7, "rename", "adjust"),
+        (8, "rename", "let"),
+        (9, "rename", "sibling"),
+    ] {
+        input.extend(frame_lsp(&json!({"jsonrpc":"2.0","id":id,"method":format!("textDocument/{method}"),"params":{
+            "textDocument":{"uri":main_uri},"position":{"line":2,"character":"    let first = macro(Helper::bu".len()},
+            "newName":name,"context":{"includeDeclaration":true}
+        }})));
+    }
+    input.extend(frame_lsp(
+        &json!({"jsonrpc":"2.0","id":10,"method":"shutdown"}),
+    ));
+    input.extend(frame_lsp(&json!({"jsonrpc":"2.0","method":"exit"})));
+    let mut output = Vec::new();
+    lang_lsp::handle_session(Cursor::new(input), &mut output)?;
+    std::fs::remove_dir_all(&base).map_err(|e| e.to_string())?;
+    let frames = parse_lsp_frames(&output)?;
+    let result = |id: usize| {
+        frames
+            .iter()
+            .find(|frame| frame.get("id") == Some(&json!(id)))
+            .and_then(|frame| frame.get("result"))
+            .ok_or_else(|| format!("no result for {id}"))
+    };
+    assert_eq!(
+        result(2)?.get("uri"),
+        Some(&json!(helper_uri)),
+        "{frames:?}"
+    );
+    assert_eq!(result(2)?.pointer("/range/start/line"), Some(&json!(0)));
+    assert!(
+        result(3)?
+            .pointer("/contents/value")
+            .and_then(Value::as_str)
+            .is_some_and(|text| text.contains("macro fn bump") && text.contains("strict"))
+    );
+    assert!(
+        result(4)?
+            .get("items")
+            .unwrap_or(result(4)?)
+            .as_array()
+            .is_some_and(|items| items.iter().any(|item| item["label"] == "bump")),
+        "{}",
+        result(4)?
+    );
+    assert_eq!(result(5)?["placeholder"], "bump");
+    assert_eq!(result(6)?.as_array().map(Vec::len), Some(3));
+    let changes = &result(7)?["changes"];
+    assert_eq!(
+        changes[&helper_uri].as_array().map(Vec::len),
+        Some(1),
+        "{changes}"
+    );
+    let main_edits = changes[&main_uri].as_array().ok_or("no caller changes")?;
+    assert_eq!(main_edits.len(), 2);
+    assert_eq!(main_edits[0]["range"]["start"]["line"], 2);
+    assert_eq!(main_edits[1]["range"]["start"]["line"], 4);
+    assert!(main_edits.iter().all(|edit| edit["newText"] == "adjust"));
+    assert!(result(8)?.is_null() && result(9)?.is_null());
+    Ok(())
+}
+
+#[test]
+fn macro_expansion_preserves_editor_positions_and_hides_synthetic_bindings() -> Result<(), String> {
+    let uri = "file:///workspace/pkg/after_macro.ril";
+    let text = concat!(
+        "macro fn combine(left: int, right: int) -> int { macro { left + right } }\n",
+        "macro fn make(meta name: str) -> Macro::Declarations {\n",
+        "    let id = Macro::identifier(name)\n",
+        "    macro { fn macro[id]() -> int { 42 } }\n",
+        "}\n",
+        "macro(make(\"created\"))\n",
+        "fn demo() -> int {\n",
+        "    let result = macro(combine(20, 22))\n",
+        "    let copy = result\n",
+        "    copy + created()\n",
+        "}\n",
+    );
+    let mut input = frame_lsp(&json!({"jsonrpc":"2.0","method":"initialize","id":1,"params":{}}));
+    input.extend(frame_lsp(
+        &json!({"jsonrpc":"2.0","method":"textDocument/didOpen","params":{
+            "textDocument":{"uri":uri,"version":1,"languageId":"ril","text":text}
+        }}),
+    ));
+    for (id, method, line, prefix) in [
+        (2, "inlayHint", 8, ""),
+        (3, "completion", 8, "    let copy = "),
+        (4, "signatureHelp", 7, "    let result = macro(combine(20, "),
+        (5, "prepareRename", 9, "    copy + cre"),
+        (6, "rename", 9, "    copy + cre"),
+        (7, "definition", 8, "    let copy = res"),
+    ] {
+        input.extend(frame_lsp(&json!({"jsonrpc":"2.0","id":id,"method":format!("textDocument/{method}"),"params":{
+            "textDocument":{"uri":uri},"position":{"line":line,"character":prefix.len()},
+            "range":{"start":{"line":7,"character":0},"end":{"line":9,"character":0}},"newName":"invalid_edit"
+        }})));
+    }
+    input.extend(frame_lsp(
+        &json!({"jsonrpc":"2.0","id":8,"method":"shutdown"}),
+    ));
+    input.extend(frame_lsp(&json!({"jsonrpc":"2.0","method":"exit"})));
+    let mut output = Vec::new();
+    lang_lsp::handle_session(Cursor::new(input), &mut output)?;
+    let frames = parse_lsp_frames(&output)?;
+    let result = |id: usize| {
+        frames
+            .iter()
+            .find(|frame| frame.get("id") == Some(&json!(id)))
+            .and_then(|frame| frame.get("result"))
+            .ok_or_else(|| format!("missing result {id}"))
+    };
+    let hints = result(2)?.as_array().ok_or("missing hints")?;
+    for (line, text) in [(7, "    let result"), (8, "    let copy")] {
+        assert!(
+            hints
+                .iter()
+                .any(|hint| hint["position"] == json!({"line":line,"character":text.len()})),
+            "{frames:?}"
+        );
+    }
+    let items = result(3)?
+        .get("items")
+        .unwrap_or(result(3)?)
+        .as_array()
+        .ok_or("missing completion")?;
+    assert!(items.iter().any(|item| item["label"] == "result"));
+    assert!(!items.iter().any(|item| item["label"] == "macro_result"));
+    assert_eq!(result(4)?["activeParameter"], 1);
+    assert!(
+        result(4)?["signatures"][0]["label"]
+            .as_str()
+            .is_some_and(|value| value.contains("macro fn combine"))
+    );
+    assert!(result(5)?.is_null() && result(6)?.is_null());
+    assert_eq!(result(7)?["range"]["start"]["line"], 7);
+    Ok(())
+}

@@ -220,12 +220,34 @@ pub(crate) fn complete(
     } else {
         (file.ast.as_ref(), text)
     };
-    let names = visible(tree, offset, qualifiers);
+    let mut names = visible(tree, offset, qualifiers.iter().copied());
+    let namespace = qualifiers.join("::");
+    let imports = typed.hir.macro_definitions(file);
+    for (path, &span) in &imports {
+        let (parent, name) = path.rsplit_once("::").unwrap_or(("", path));
+        if parent != namespace || span.file == file.id {
+            continue;
+        }
+        if let Some(imported) = declaration(&typed.hir, span) {
+            names.entry(name).or_insert(Some(imported));
+        }
+    }
     Some(
         names
             .into_iter()
             .filter_map(|(name, declaration)| {
                 let declaration = declaration?;
+                let owner = declaration.definition.name.span.file;
+                let text = if owner == file.id {
+                    text
+                } else {
+                    typed
+                        .hir
+                        .files()
+                        .find(|other| other.id == owner)?
+                        .original()
+                        .source_text()
+                };
                 if !name.starts_with(prefix) {
                     return None;
                 }
@@ -246,4 +268,164 @@ pub(crate) fn complete(
             })
             .collect(),
     )
+}
+
+fn declaration(program: &lang_hir::Program, name: Span) -> Option<Declaration<'_>> {
+    let file = program
+        .files()
+        .find(|file| file.id == name.file)?
+        .original();
+    file.ast.statements().find_map(|statement| {
+        if let StmtKind::Macro(definition) = &statement.value.kind
+            && definition.name.span == name
+        {
+            Some(Declaration {
+                definition,
+                span: statement.span,
+            })
+        } else {
+            None
+        }
+    })
+}
+
+/// Resolve imports and nested uses by their actual expansion identity. A
+/// source-only lookup is retained for incomplete edits and quoted calls.
+pub(crate) fn resolved<'a>(
+    program: &'a lang_hir::Program,
+    file: &'a lang_hir::File,
+    offset: usize,
+) -> Option<(Declaration<'a>, Span)> {
+    let original = file.original();
+    if let Some(local) = at(&original.ast, offset) {
+        return Some(local);
+    }
+    for owner in program.files() {
+        if let Some(trace) = owner
+            .macro_expansions()
+            .iter()
+            .find(|trace| trace.reference.file == file.id && contains(trace.reference, offset))
+        {
+            let target = trace
+                .definition
+                .or_else(|| program.macro_definitions(owner).get(&trace.path).copied())?;
+            return Some((declaration(program, target)?, trace.reference));
+        }
+    }
+    if !original
+        .ast
+        .expressions()
+        .any(|node| call_path(&node.value).is_some_and(|path| contains(path.span, offset)))
+        && !original.ast.statements().any(|node| {
+            matches!(node.value.kind, StmtKind::Import(_)) && contains(node.span, offset)
+        })
+    {
+        return None;
+    }
+    let (target, reference) = authored_uses(program, file)
+        .into_iter()
+        .find(|(_, span)| contains(*span, offset))?;
+    Some((declaration(program, target)?, reference))
+}
+
+fn authored_uses(program: &lang_hir::Program, file: &lang_hir::File) -> Vec<(Span, Span)> {
+    use lang_syntax::syntax::ImportTarget;
+    let file = file.original();
+    let names = program.macro_definitions(file);
+    let mut result = Vec::new();
+    for statement in file.ast.statements() {
+        if let StmtKind::Import(import) = &statement.value.kind
+            && let ImportTarget::Items(items) = &import.target
+        {
+            for (name, alias) in items {
+                let key = alias.as_ref().unwrap_or(name);
+                if let Some(&target) = names.get(&key.value) {
+                    result.push((target, name.span));
+                    if let Some(alias) = alias {
+                        result.push((target, alias.span));
+                    }
+                }
+            }
+        }
+    }
+    for node in file.ast.expressions() {
+        if let Some(path) = call_path(&node.value)
+            && let Some(last) = path.segments.last()
+        {
+            let reference = last.name.span;
+            if let Some((declaration, _)) = at(&file.ast, reference.start) {
+                result.push((declaration.definition.name.span, reference));
+            } else {
+                let key = path
+                    .segments
+                    .iter()
+                    .map(|segment| segment.name.value.as_str())
+                    .collect::<Vec<_>>()
+                    .join("::");
+                if let Some(&target) = names.get(&key) {
+                    result.push((target, reference));
+                }
+            }
+        }
+    }
+    result
+}
+
+pub(crate) fn references(
+    program: &lang_hir::Program,
+    target: Span,
+    include_declaration: bool,
+) -> std::collections::BTreeSet<Span> {
+    let mut result = std::collections::BTreeSet::new();
+    if include_declaration {
+        result.insert(target);
+    }
+    for file in program
+        .files()
+        .filter(|file| !program.is_embedded_stdlib_file(file.id))
+    {
+        if file.original().tokens().iter().any(|token| {
+            token.kind == Kind::Keyword(Kw::Macro) || token.kind == Kind::Keyword(Kw::Use)
+        }) {
+            for (declaration, reference) in authored_uses(program, file) {
+                if declaration == target {
+                    result.insert(reference);
+                }
+            }
+        }
+        for entry in file.macro_expansions() {
+            if entry.definition == Some(target) {
+                result.insert(entry.reference);
+            }
+        }
+    }
+    result
+}
+
+pub(crate) fn hover_trace(file: &lang_hir::File, reference: Span) -> Option<String> {
+    let trace = file
+        .macro_expansions()
+        .iter()
+        .find(|trace| trace.reference == reference)?;
+    let mut text = String::new();
+    let mut order = 0;
+    for input in &trace.inputs {
+        let name = input.name.as_deref().unwrap_or("input");
+        if input.mode == lang_hir::MacroInputMode::Strict {
+            order += 1;
+            text.push_str(&format!("\n- `{name}` — strict, evaluated #{order}"));
+        } else {
+            text.push_str(&format!("\n- `{name}` — {}", input.mode.name()));
+        }
+    }
+    let mut parent = trace.parent;
+    while let Some(ancestor) = parent.and_then(|index| file.macro_expansions().get(index)) {
+        text.push_str(&format!("\n\nExpanded from `{}`", ancestor.path));
+        parent = ancestor.parent;
+    }
+    (!text.is_empty()).then_some(text)
+}
+
+pub(crate) fn conflicts(file: &lang_hir::File, reference: Span, name: &str) -> bool {
+    visible(&file.original().ast, reference.start, std::iter::empty()).contains_key(name)
 }

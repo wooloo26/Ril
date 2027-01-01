@@ -38,12 +38,7 @@ impl Evaluator<'_> {
 
     fn location(&self, span: Span) -> Result<Value> {
         let original = self.file.origin(span).authored;
-        let Some(location) = self
-            .file
-            .original()
-            .source()
-            .location(original.start)
-            .filter(|_| original.file == self.file.id)
+        let Some((original, location)) = self.file.original().source().observed_location(original)
         else {
             return Err(error(span, "the position of this input is unavailable"));
         };

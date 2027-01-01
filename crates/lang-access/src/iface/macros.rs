@@ -52,10 +52,14 @@ pub(super) fn function_prefix(file: &File, statement: Span, body: ExprId) -> Opt
 // package. Replaying the authored invocation preserves binding identities
 // and avoids exposing internal instructions in an interface. Declaration
 // lists, in contrast, must publish their actual members.
-pub(super) fn preserve_static_calls(file: &File, replacements: &mut Vec<(Span, String)>) {
+pub(super) fn preserve_static_calls(
+    file: &File,
+    replacements: &mut Vec<(Span, String)>,
+) -> BTreeMap<Span, Span> {
+    let mut retained = BTreeMap::new();
     let ranges = file.expansion_ranges();
     if ranges.is_empty() {
-        return;
+        return retained;
     }
     let ast = &file.original().ast;
     let positions = ast
@@ -93,7 +97,9 @@ pub(super) fn preserve_static_calls(file: &File, replacements: &mut Vec<(Span, S
             continue;
         }
         replacements.push((expanded, authored_text(file, site).to_owned()));
+        retained.insert(expanded, site);
     }
+    retained
 }
 
 pub(super) fn collect(

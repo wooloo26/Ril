@@ -209,17 +209,19 @@ impl Checker<'_> {
                             };
                             fuel.step(span)?;
                             let path_span = self.ast(env.ctx.file).expr(path_arg.value).span;
+                            // Parentheses enclosing a strict input can belong to
+                            // its recipient. The callee itself owns the read.
+                            let callee_span = path.span;
                             let Value::Str(raw_path) =
                                 self.evaluate(env, slots, path_arg.value, fuel)?
                             else {
                                 return Err(nonstatic(path_span));
                             };
                             self.eval_embed_resource(
-                                env,
                                 intrinsic == Intrinsic::MetaEmbedStr,
                                 &raw_path,
                                 path_span,
-                                span,
+                                callee_span,
                             )
                         }
                         Some(Intrinsic::ArrayPush) => {

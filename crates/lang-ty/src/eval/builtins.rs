@@ -1059,15 +1059,15 @@ impl Checker<'_> {
         }
     }
 
-    pub(super) fn eval_embed_resource(
+    pub(crate) fn eval_embed_resource(
         &mut self,
-        _env: &Env,
         is_str: bool,
         raw_path: &str,
         path_span: Span,
-        call_span: Span,
+        callee_span: Span,
     ) -> Eval {
-        let file = self.hir.file(call_span.file);
+        let owner = self.hir.file(callee_span.file).token_source(callee_span);
+        let file = self.hir.file(owner.file);
         let is_interface = file.kind == lang_syntax::parser::FileKind::Interface;
         let mount = file
             .path

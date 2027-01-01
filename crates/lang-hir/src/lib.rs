@@ -6,6 +6,7 @@ mod collect;
 pub mod domain;
 mod effects;
 mod expansion;
+pub use expansion::trace::{MacroExpansion, MacroInput, MacroInputMode};
 mod imports;
 mod names;
 mod prelude;
@@ -623,6 +624,7 @@ pub struct File {
     input_widths: Arc<domain::InputWidths>,
     quote_checks: Arc<expansion::QuoteChecks>,
     origins: Arc<[expansion::origins::Origin]>,
+    expansions: Arc<Vec<MacroExpansion>>,
 }
 
 impl File {
@@ -643,6 +645,7 @@ impl File {
             input_widths: Arc::default(),
             quote_checks: Arc::default(),
             origins: Arc::default(),
+            expansions: Arc::default(),
         }
     }
 

@@ -21,6 +21,7 @@ pub(crate) struct InspectArgs {
     pub(crate) at: Vec<String>,
     #[arg(long)]
     pub(crate) symbols_only: bool,
+    /// Add fix_hints, proofs, effect_tiers or expansions. The expansions section includes generated source text.
     #[arg(long = "include", value_name = "SECTION")]
     pub(crate) includes: Vec<String>,
     #[arg(long, num_args = 0..=1, default_missing_value = ".ril-cache", value_name = "CACHE_DIR")]

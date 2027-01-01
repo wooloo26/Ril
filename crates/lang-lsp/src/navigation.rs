@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 
 use crate::{
     analysis::LspState,
+    macros,
     protocol::{authored_range, extract_position, line_col_to_offset, span_to_file_range},
     workspace::{WorkspacePackage, canonicalize_uri, logical_path_to_uri},
 };
@@ -19,10 +20,14 @@ pub(crate) fn definition(state: &mut LspState, params: &Value) -> Option<Value> 
     let file = typed.hir.files().find(|f| f.path == ws.entry_logical)?;
     let file_id = file.id;
     if file.original().source_text() == text
-        && let Some((declaration, _)) = crate::macros::at(&file.original().ast, offset)
+        && let Some((declaration, _)) = macros::resolved(&typed.hir, file, offset)
     {
-        let range = span_to_file_range(file.original().source(), declaration.definition.name.span)?;
-        return Some(json!({ "uri": uri, "range": range }));
+        let name = declaration.definition.name.span;
+        let target = typed.hir.file(name.file).original();
+        let range = span_to_file_range(target.source(), name)?;
+        let target_uri =
+            logical_path_to_uri(state.workspace_root.as_deref(), &ws, &target.path, uri);
+        return Some(json!({ "uri": target_uri, "range": range }));
     }
 
     let offset = file.expanded_offset(offset)?;
@@ -108,6 +113,26 @@ pub(crate) fn references(state: &mut LspState, params: &Value) -> Value {
     let Some(file) = typed.hir.files().find(|f| f.path == ws.entry_logical) else {
         return json!([]);
     };
+    if file.original().source_text() == text
+        && let Some((declaration, _)) = macros::resolved(&typed.hir, file, offset)
+    {
+        let locations = macro_locations(
+            state,
+            &ws,
+            &typed,
+            uri,
+            declaration.definition.name.span,
+            include_decl,
+            None,
+        );
+        return json!(
+            locations
+                .into_iter()
+                .flatten()
+                .map(|(uri, range)| json!({"uri":uri, "range":range}))
+                .collect::<Vec<_>>()
+        );
+    }
     let Some(offset) = file.expanded_offset(offset) else {
         return json!([]);
     };
@@ -185,6 +210,18 @@ pub(crate) fn prepare_rename(state: &mut LspState, params: &Value) -> Option<Val
     let offset = line_col_to_offset(&text, line, character)?;
     let (ws, typed) = state.best_typed(uri)?;
     let file = typed.hir.files().find(|f| f.path == ws.entry_logical)?;
+    if file.original().source_text() == text
+        && let Some((declaration, reference)) = macros::resolved(&typed.hir, file, offset)
+    {
+        let name = &declaration.definition.name;
+        if typed.hir.is_embedded_stdlib_file(name.span.file)
+            || text.get(reference.start..reference.end)? != name.value
+        {
+            return None;
+        }
+        let range = span_to_file_range(file.original().source(), reference)?;
+        return Some(json!({"range":range, "placeholder":name.value}));
+    }
     let (target_id, hit_span) =
         symbol_and_span_under_cursor(&typed, file.id, file.expanded_offset(offset)?)?;
     if !is_renameable(&typed, target_id) {
@@ -213,6 +250,29 @@ pub(crate) fn rename(state: &mut LspState, params: &Value) -> Option<Value> {
     let offset = line_col_to_offset(&text, line, character)?;
     let (ws, typed) = state.best_typed(uri)?;
     let file = typed.hir.files().find(|f| f.path == ws.entry_logical)?;
+    if file.original().source_text() == text
+        && let Some((declaration, reference)) = macros::resolved(&typed.hir, file, offset)
+    {
+        use lang_syntax::lexer::{Word, is_canonical_word, word_kind};
+        let name = &declaration.definition.name;
+        if typed.hir.is_embedded_stdlib_file(name.span.file)
+            || text.get(reference.start..reference.end)? != name.value
+            || word_kind(new_name) != Some(Word::Value)
+            || !is_canonical_word(new_name, Word::Value)
+        {
+            return None;
+        }
+        let mut changes: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+        for (uri, range) in
+            macro_locations(state, &ws, &typed, uri, name.span, true, Some(new_name))?
+        {
+            changes
+                .entry(uri)
+                .or_default()
+                .push(json!({"range":range, "newText":new_name}));
+        }
+        return (!changes.is_empty()).then(|| json!({"changes": changes}));
+    }
     let target_id = symbol_under_cursor(&typed, file.id, file.expanded_offset(offset)?)?;
     if !is_renameable(&typed, target_id) {
         return None;
@@ -372,6 +432,11 @@ fn is_renameable(typed: &TypedProgram, id: DefinitionId) -> bool {
     def.name.span.file != FileId::BUILTIN
         && !typed.hir.is_embedded_stdlib_file(def.name.span.file)
         && !matches!(def.kind, DefinitionKind::Primitive(_))
+        && typed
+            .hir
+            .file(def.name.span.file)
+            .authored_source_span(def.name.span)
+            .is_some()
 }
 
 fn symbol_under_cursor(
@@ -469,4 +534,86 @@ fn append_rename_changes(
             }
         }
     }
+}
+
+// Use real file locations even when the request starts in a downstream
+// importer. File IDs differ between independently mounted workspaces.
+fn macro_locations(
+    state: &mut LspState,
+    workspace: &WorkspacePackage,
+    typed: &TypedProgram,
+    uri: &str,
+    target: Span,
+    include_declaration: bool,
+    rename: Option<&str>,
+) -> Option<Vec<(String, Value)>> {
+    let owner = typed.hir.file(target.file).original();
+    let expected = owner.source_text().get(target.start..target.end)?;
+    let root = state.workspace_root.clone();
+    let owner_uri = logical_path_to_uri(root.as_deref(), workspace, &owner.path, uri);
+    let canonical = canonicalize_uri(&owner_uri);
+    let mut results = BTreeMap::new();
+    let mut collect = |ws: &WorkspacePackage,
+                       program: &lang_hir::Program,
+                       active: &str,
+                       definition: Span|
+     -> Option<()> {
+        for span in macros::references(program, definition, include_declaration) {
+            let file = program
+                .files()
+                .find(|file| file.id == span.file)?
+                .original();
+            if let Some(new_name) = rename {
+                // Never edit an alias, a synthesized token, or a coincident
+                // range which belongs to another spelling.
+                if file.source_text().get(span.start..span.end)? != expected {
+                    continue;
+                }
+                if program.is_embedded_stdlib_file(span.file)
+                    || macros::conflicts(file, span, new_name)
+                {
+                    return None;
+                }
+            }
+            let uri = logical_path_to_uri(root.as_deref(), ws, &file.path, active);
+            let key = (canonicalize_uri(&uri), span.start, span.end);
+            let range = span_to_file_range(file.source(), span)?;
+            results.insert(key, (uri, range));
+        }
+        Some(())
+    };
+    collect(workspace, &typed.hir, uri, target)?;
+    if !typed.hir.is_embedded_stdlib_file(target.file) {
+        let loaded = workspace
+            .logical_to_uri
+            .values()
+            .map(|uri| canonicalize_uri(uri))
+            .collect();
+        let downstream = state.dep_graph.downstream_candidates(
+            root.as_deref(),
+            workspace.package_dir.as_deref(),
+            &state.documents,
+            &owner_uri,
+            &loaded,
+        );
+        for active in downstream {
+            let Some((ws, candidate)) = state.best_typed(&active) else {
+                continue;
+            };
+            if let Some(file) = candidate.hir.files().find(|file| {
+                canonicalize_uri(&logical_path_to_uri(
+                    root.as_deref(),
+                    &ws,
+                    &file.path,
+                    &active,
+                )) == canonical
+            }) {
+                let name = Span::new(file.id, target.start, target.end);
+                if file.original().source_text().get(name.start..name.end) == Some(expected) {
+                    collect(&ws, &candidate.hir, &active, name)?;
+                }
+            }
+        }
+    }
+    Some(results.into_values().collect())
 }

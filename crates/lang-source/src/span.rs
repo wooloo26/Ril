@@ -70,12 +70,24 @@ pub struct Location {
     pub column: usize,
 }
 
+/// Coordinates of a verbatim call retained in a declaration-only interface.
+/// Neither the omitted implementation nor its surrounding text is needed.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ObservationAnchor {
+    pub start: usize,
+    pub end: usize,
+    pub original_start: usize,
+    pub line: usize,
+    pub column: usize,
+}
+
 #[derive(Clone, Debug)]
 pub struct SourceFile {
     id: FileId,
     path: PathBuf,
     text: Arc<str>,
     lines: Vec<usize>,
+    observations: Option<Arc<[ObservationAnchor]>>,
 }
 
 impl SourceFile {
@@ -105,6 +117,7 @@ impl SourceFile {
             path,
             text,
             lines,
+            observations: None,
         })
     }
 
@@ -129,6 +142,41 @@ impl SourceFile {
 
     pub fn span(&self, start: usize, end: usize) -> Span {
         Span::new(self.id, start, end)
+    }
+
+    /// Position exposed to a macro. Diagnostics and edits always use
+    /// `location` and the actual bytes in this file.
+    pub fn observed_location(&self, span: Span) -> Option<(Span, Location)> {
+        if span.file != self.id || self.text.get(span.start..span.end).is_none() {
+            return None;
+        }
+        let mut location = self.location(span.start)?;
+        let Some(anchor) = self.observations.as_deref().and_then(|anchors| {
+            let index = anchors.partition_point(|anchor| anchor.start <= span.start);
+            anchors
+                .get(index.checked_sub(1)?)
+                .filter(|anchor| span.end <= anchor.end)
+        }) else {
+            return Some((span, location));
+        };
+        let base = self.location(anchor.start)?;
+        if location.line == base.line {
+            location.column = anchor
+                .column
+                .checked_add(location.column.checked_sub(base.column)?)?;
+        }
+        location.line = anchor
+            .line
+            .checked_add(location.line.checked_sub(base.line)?)?;
+        let project = |offset: usize| {
+            anchor
+                .original_start
+                .checked_add(offset.checked_sub(anchor.start)?)
+        };
+        Some((
+            self.span(project(span.start)?, project(span.end)?),
+            location,
+        ))
     }
 }
 
@@ -185,6 +233,14 @@ impl SourceMap {
 
     pub fn record_path(&mut self, id: FileId, path: PathBuf) {
         self.paths.entry(id).or_insert(path);
+    }
+
+    pub fn set_observations(&mut self, id: FileId, anchors: Vec<ObservationAnchor>) {
+        if !anchors.is_empty()
+            && let Some(Some(file)) = self.files.get_mut(&id)
+        {
+            file.observations = Some(anchors.into());
+        }
     }
 
     pub fn get(&self, id: FileId) -> Option<&SourceFile> {

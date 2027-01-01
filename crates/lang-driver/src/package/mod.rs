@@ -72,22 +72,33 @@ fn opaque_macro_inputs(source: &SourceFile, tokens: &[Token]) -> Vec<lang_source
         return Vec::new();
     };
     let mut spans = Vec::new();
-    for node in ast.expressions() {
-        let Expr::Macro(expression) = &node.value else {
-            continue;
-        };
-        match expression.as_ref() {
-            MacroExpression::Call(call) => {
-                spans.extend(call.body.iter().map(|body| body.span()));
-                for argument in &call.arguments {
-                    if argument.quote.is_some() {
-                        spans.push(ast.expr(argument.argument.value).span);
-                    }
-                }
+    let mut pending = vec![ast];
+    while let Some(tree) = pending.pop() {
+        let opaque = parser::opaque_macro_inputs(&tree);
+        let definitions = tree.statements().filter_map(|statement| {
+            let StmtKind::Macro(definition) = &statement.value.kind else {
+                return None;
+            };
+            Some(&definition.body)
+        });
+        let templates = tree.expressions().filter_map(|node| {
+            let Expr::Macro(expression) = &node.value else {
+                return None;
+            };
+            let MacroExpression::Template(group) = expression.as_ref() else {
+                return None;
+            };
+            (!opaque
+                .iter()
+                .any(|span| span.start <= node.span.start && node.span.end <= span.end))
+            .then_some(group)
+        });
+        for group in definitions.chain(templates) {
+            if let Ok(host) = parser::parse_macro_group(source, group) {
+                pending.push(host);
             }
-            MacroExpression::FunctionBody { body, .. } => spans.push(body.span()),
-            MacroExpression::Template(_) | MacroExpression::Splice(_) => {}
         }
+        spans.extend(opaque);
     }
     spans.sort_unstable_by_key(|span| span.start);
     spans
@@ -608,6 +619,13 @@ mod tests {
             br##"use dep/library
 meta fn resource() -> str { Meta::embed_text(#"assets/helper.txt"#) }
 macro fn original(value: int) -> int { macro { value } }
+macro fn select(body: Macro::Body) -> str {
+    match body {
+        macro { Meta::embed_text("pattern") } ->
+            macro { Meta::embed_text("assets/template.txt") }
+        _ -> macro { macro(render(quote Meta::embed_text("quote")) { Meta::embed_text("raw") }) }
+    }
+}
 pub fn first() -> int {
     macro(example(Meta::embed_bytes("assets/input.bin"), quote Meta::embed_text("ignored")) {
         use false_package/missing
@@ -625,7 +643,11 @@ use pkg/afterwards
         let tokens = super::lexer::lex(&source).unwrap();
         assert_eq!(
             super::scan_embed_resources(&source, &tokens),
-            ["assets/helper.txt", "assets/input.bin"]
+            [
+                "assets/helper.txt",
+                "assets/template.txt",
+                "assets/input.bin"
+            ]
         );
         assert_eq!(
             super::scan_use_imports(&source, &tokens),

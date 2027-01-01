@@ -15,6 +15,8 @@ use serde::Serialize;
 use crate::PartialAnalysis;
 
 mod format;
+mod macros;
+pub use macros::{MacroFact, MacroFrame, MacroInputFact};
 mod stdlib;
 use format::{
     build_symbol_fact, convert_diagnostic, diag_matches_file, display_symbol_name,
@@ -39,7 +41,7 @@ const RESERVED_INCLUDES: &[&str] = &[
     "mir_summary",
 ];
 
-const SUPPORTED_INCLUDES: &[&str] = &["fix_hints", "proofs", "effect_tiers"];
+const SUPPORTED_INCLUDES: &[&str] = &["fix_hints", "proofs", "effect_tiers", "expansions"];
 
 #[derive(Clone, Debug, Default)]
 pub struct AtQuery {
@@ -241,6 +243,8 @@ pub struct InspectReport {
     pub symbols: Vec<SymbolFact>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sites: Vec<SiteFact>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub macros: Vec<MacroFact>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fix_hints: Vec<InspectFixHint>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -448,7 +452,7 @@ pub(super) struct FileIndex<'a> {
     files: Vec<String>,
     id_to_idx: BTreeMap<FileId, usize>,
     sources: &'a SourceMap,
-    hir: Option<&'a Program>,
+    files_by_id: BTreeMap<FileId, &'a lang_hir::File>,
 }
 
 impl<'a> FileIndex<'a> {
@@ -487,15 +491,25 @@ impl<'a> FileIndex<'a> {
             files,
             id_to_idx,
             sources,
-            hir,
+            files_by_id: hir
+                .into_iter()
+                .flat_map(Program::files)
+                .map(|file| (file.id, file))
+                .collect(),
         }
     }
 
     fn source_file(&self, id: FileId) -> Option<&SourceFile> {
-        self.sources.get(id).or_else(|| {
-            self.hir
-                .and_then(|h| h.files().find(|f| f.id == id).map(lang_hir::File::source))
-        })
+        self.files_by_id
+            .get(&id)
+            .map(|file| file.original().source())
+            .or_else(|| self.sources.get(id))
+    }
+
+    fn authored(&self, span: Span) -> Span {
+        self.files_by_id
+            .get(&span.file)
+            .map_or(span, |file| file.authored_span(span))
     }
 
     fn ensure_file(&mut self, id: FileId) -> Option<usize> {
@@ -513,6 +527,7 @@ impl<'a> FileIndex<'a> {
     }
 
     pub(super) fn format_point(&mut self, span: Span) -> Option<String> {
+        let span = self.authored(span);
         let idx = self.ensure_file(span.file)?;
         let sf = self.source_file(span.file)?;
         let loc = sf.location(span.start)?;
@@ -520,6 +535,10 @@ impl<'a> FileIndex<'a> {
     }
 
     pub(super) fn format_span(&mut self, span: Span) -> Option<String> {
+        self.format_authored_span(self.authored(span))
+    }
+
+    pub(super) fn format_authored_span(&mut self, span: Span) -> Option<String> {
         let idx = self.ensure_file(span.file)?;
         let sf = self.source_file(span.file)?;
         let start = sf.location(span.start)?;
@@ -542,6 +561,10 @@ impl<'a> FileIndex<'a> {
     }
 
     fn span_coords(&self, span: Span) -> Option<(usize, usize, usize, usize, usize)> {
+        self.authored_coords(self.authored(span))
+    }
+
+    fn authored_coords(&self, span: Span) -> Option<(usize, usize, usize, usize, usize)> {
         let &idx = self.id_to_idx.get(&span.file)?;
         let sf = self.source_file(span.file)?;
         let start = sf.location(span.start)?;
@@ -566,10 +589,14 @@ impl<'a> FileIndex<'a> {
     }
 
     fn span_matches_at(&self, span: Span, queries: &[AtQuery]) -> bool {
+        self.authored_matches_at(self.authored(span), queries)
+    }
+
+    fn authored_matches_at(&self, span: Span, queries: &[AtQuery]) -> bool {
         if queries.is_empty() {
             return true;
         }
-        let Some((idx, sl, sc, el, ec)) = self.span_coords(span) else {
+        let Some((idx, sl, sc, el, ec)) = self.authored_coords(span) else {
             return false;
         };
         let Some(path) = self.files.get(idx) else {
@@ -934,7 +961,7 @@ pub fn build_report_with_mir(
         for cand in candidates {
             let matches = cand.fix.edits.iter().any(|edit| {
                 index.file_matches_filter(edit.span.file, &query.files)
-                    && index.span_matches_at(edit.span, &query.at)
+                    && index.authored_matches_at(edit.span, &query.at)
             });
             if !matches {
                 continue;
@@ -944,7 +971,7 @@ pub fn build_report_with_mir(
                 .edits
                 .iter()
                 .filter_map(|edit| {
-                    let loc = index.format_span(edit.span)?;
+                    let loc = index.format_authored_span(edit.span)?;
                     Some(InspectFixEdit {
                         loc,
                         start: edit.span.start,
@@ -1047,8 +1074,17 @@ pub fn build_report_with_mir(
         Vec::new()
     };
 
+    let macros = if !query.symbols_only
+        && let Some(typed) = &partial.typed
+    {
+        macros::collect(&mut index, typed, query, &matches_profile)
+    } else {
+        Vec::new()
+    };
+
     InspectReport {
         schema_version: SCHEMA_VERSION,
+        macros,
         ok,
         stage: partial.stage,
         files: index.files,

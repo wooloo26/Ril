@@ -435,7 +435,8 @@ impl PropagationTarget {
 // Incomplete editor buffers may only resolve part of the enclosing frame.
 // Do not use an outer function's result as a constraint on a nested closure.
 fn propagation_target(typed: &TypedProgram, file_id: FileId, at: usize) -> PropagationTarget {
-    let ast = &typed.hir.file(file_id).ast;
+    let file = typed.hir.file(file_id);
+    let ast = &file.ast;
     let functions = ast.statements().filter_map(|stmt| {
         let StmtKind::Function(f) = &stmt.value.kind else {
             return None;
@@ -457,7 +458,10 @@ fn propagation_target(typed: &TypedProgram, file_id: FileId, at: usize) -> Propa
     });
     functions
         .chain(closures)
-        .filter(|(span, _)| span.start <= at && at < span.end)
+        .filter(|(span, _)| {
+            let authored = file.authored_span(*span);
+            authored.start <= at && at < authored.end
+        })
         .min_by_key(|(span, _)| span.end - span.start)
         .map_or(PropagationTarget::Unknown, |(_, kind)| kind)
 }

@@ -19,6 +19,14 @@ Use `--workspace` for all members or `-p NAME` for one. Incremental checks cache
 
 `ril check --no panic,block` checks entry points or exports. `ril inspect` shows [conditional behaviors](SPEC.md#conditional-effects-and-behaviors). Positions start at zero. An empty `kinds` still records invocation. `when` lists alternative sets of required facts. Omitted `phase` means a full call. Missing `suspension.cleanup` keeps the producer's upper bound. An empty object rules out implicit cleanup behaviors. See `effect_conditions` for named effects.
 
+### Inspecting macro calls
+
+`ril inspect . --pretty` includes a `macros` array when a file expands macros. Each entry records the call location, the referenced name, the definition when available, and any enclosing expansion frames. Inputs follow source order. Only strict inputs receive an `evaluation_order`, starting at 1. A `quote` input is checked without execution. An `inline` input executes only on a path that reaches its insertion.
+
+Use `ril inspect . --include expansions --symbol example` to include generated code. The output can contain source literals. Use `--file` or `--at` to narrow the report. Locations always refer to authored files.
+
+In the language server, hover on a macro name for its signature and input modes. Completion, go to definition and find references use the macro namespace. Rename edits source identifiers and preserves explicit aliases, ordinary functions with the same spelling and literal text inside domain bodies.
+
 ## `ril.toml`
 
 | Section | Settings |

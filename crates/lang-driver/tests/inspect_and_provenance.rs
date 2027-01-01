@@ -1237,3 +1237,148 @@ fn main() -> () { with @ctl Stop<Ticket>::send=\_,k -> Ctl::unwind(k); producer(
         assert_eq!(site["op"], name);
     }
 }
+
+#[test]
+fn inspect_macro_reports_source_order_and_expands_only_on_request() {
+    let source = concat!(
+        "macro fn pick(left: int, right: int) -> int { macro { left } }\n",
+        "macro fn number(value: int) -> int { macro { value + 1 } }\n",
+        "fn demo() -> int { macro(pick(right: 41, left: macro(number(1)))) }\n",
+        "fn next() -> int { 42 }\n",
+    );
+    let facts = inspect_src(source, Unit::Lib, &InspectQuery::default());
+    assert_eq!(facts["ok"], true, "{facts}");
+    let calls = facts["macros"].as_array().expect("expansion facts");
+    assert_eq!(calls.len(), 2, "{calls:?}");
+    let root = &calls[0];
+    assert_eq!(root["name"], "pick");
+    assert!(root["definition"].as_str().unwrap().starts_with("0:1:"));
+    assert!(root["loc"].as_str().unwrap().starts_with("0:3:"));
+    assert_eq!(root["inputs"][0]["name"], "right");
+    assert_eq!(root["inputs"][0]["evaluation_order"], 1);
+    assert_eq!(root["inputs"][1]["name"], "left");
+    assert_eq!(root["inputs"][1]["evaluation_order"], 2);
+    assert!(root.get("expansion").is_none());
+    assert_eq!(calls[1]["backtrace"][0]["name"], "pick", "{facts}");
+    assert!(
+        facts["symbols"].as_array().unwrap().iter().any(|fact| {
+            fact["sym"] == "next"
+                && fact["loc"]
+                    .as_str()
+                    .is_some_and(|loc| loc.starts_with("0:4:"))
+        }),
+        "{facts}"
+    );
+    let expanded = inspect_src(
+        source,
+        Unit::Lib,
+        &InspectQuery {
+            includes: vec!["expansions".into()],
+            symbols: vec!["number".into()],
+            ..InspectQuery::default()
+        },
+    );
+    let expansions = expanded["macros"].as_array().unwrap();
+    assert_eq!(expansions.len(), 1);
+    assert!(
+        expansions[0]["expansion"]
+            .as_str()
+            .unwrap()
+            .contains("value + 1"),
+        "{expanded}"
+    );
+}
+
+#[test]
+fn inspect_macro_distinguishes_static_quoted_and_domain_inputs() {
+    let source = concat!(
+        "macro fn ignore(meta size: int, quote lazy: int) -> int { macro { size } }\n",
+        "fn run() -> int { macro(ignore(9, quote 5)) }\n",
+        "fn low(number: int) -> int { macro(bits(number) { integer and number 7 }) }\n",
+    );
+    let facts = inspect_src(source, Unit::Lib, &InspectQuery::default());
+    assert_eq!(facts["ok"], true, "{facts}");
+    let calls = facts["macros"].as_array().expect("macro sites");
+    assert_eq!(calls[0]["inputs"][0]["mode"], "meta");
+    assert_eq!(calls[0]["inputs"][1]["mode"], "quote");
+    assert!(calls[0]["inputs"][1].get("evaluation_order").is_none());
+    assert_eq!(calls[1]["name"], "bits");
+    assert_eq!(calls[1]["inputs"][0]["mode"], "strict");
+    let line = inspect_src(
+        source,
+        Unit::Lib,
+        &InspectQuery {
+            at: vec![AtQuery::parse("3").unwrap()],
+            ..InspectQuery::default()
+        },
+    );
+    assert_eq!(line["macros"].as_array().unwrap().len(), 1);
+    assert_eq!(line["macros"][0]["name"], "bits");
+}
+
+#[test]
+fn inspect_macro_generated_call_preserves_two_definitions_and_distinct_outputs() {
+    let source = concat!(
+        "macro fn inner(value: int) -> int { macro { value + 1 } }\n",
+        "macro fn outer(value: int) -> int { macro { macro(inner(value)) + 20 } }\n",
+        "fn demo() -> int { macro(outer(21)) }\n",
+    );
+    let facts = inspect_src(
+        source,
+        Unit::Lib,
+        &InspectQuery {
+            includes: vec!["expansions".into()],
+            ..InspectQuery::default()
+        },
+    );
+    assert_eq!(facts["ok"], true, "{facts}");
+    let calls = facts["macros"].as_array().unwrap();
+    let outer = calls.iter().find(|call| call["name"] == "outer").unwrap();
+    let inner = calls.iter().find(|call| call["name"] == "inner").unwrap();
+    assert!(outer["expansion"].as_str().unwrap().contains("+ 20"));
+    assert!(
+        !inner["expansion"].as_str().unwrap().contains("+ 20"),
+        "{facts}"
+    );
+    assert_eq!(inner["backtrace"][0]["definition"], outer["definition"]);
+    assert_ne!(inner["definition"], outer["definition"]);
+}
+
+#[test]
+fn inspect_macro_forwarded_inline_keeps_the_authored_block_location() {
+    let source = concat!(
+        "macro fn receive(action: Macro::Block<int>) -> int { macro { macro[action] } }\n",
+        "macro fn relay(action: Macro::Block<int>) -> int { macro { macro(receive { macro[action] }) } }\n",
+        "fn demo() -> int { macro(relay { 42 }) }\n",
+    );
+    let facts = inspect_src(source, Unit::Lib, &InspectQuery::default());
+    assert_eq!(facts["ok"], true, "{facts}");
+    let calls = facts["macros"].as_array().unwrap();
+    assert_eq!(calls[1]["backtrace"][0]["name"], "relay", "{facts}");
+    let input = &calls[1]["inputs"][0];
+    assert_eq!(input["mode"], "inline");
+    assert_eq!(input["loc"], calls[0]["inputs"][0]["loc"], "{facts}");
+    assert!(input.get("evaluation_order").is_none());
+}
+
+#[test]
+fn inspect_macro_body_uses_selected_input_modes_and_names() {
+    let source = concat!(
+        "macro fn pick(ready: bool, body: Macro::Body) -> int {\n",
+        "    match body {\n",
+        "        macro { {let first: int} else macro[let other: int] } ->\n",
+        "            macro { if ready { first } else { macro[other] } }\n",
+        "        _ -> Meta::compile_error(\"expected fallback\")\n",
+        "    }\n",
+        "}\n",
+        "fn demo() -> int { macro(pick(true) { {1} else macro[2] }) }\n",
+    );
+    let facts = inspect_src(source, Unit::Lib, &InspectQuery::default());
+    assert_eq!(facts["ok"], true, "{facts}");
+    let inputs = &facts["macros"][0]["inputs"];
+    assert_eq!(inputs[0]["name"], "ready");
+    assert_eq!(inputs[1]["name"], "first");
+    assert_eq!(inputs[1]["evaluation_order"], 2);
+    assert_eq!(inputs[2]["name"], "other");
+    assert_eq!(inputs[2]["mode"], "inline");
+}

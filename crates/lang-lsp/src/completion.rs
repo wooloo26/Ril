@@ -719,7 +719,9 @@ fn lexical_completions(state: &mut LspState, uri: &str, text: &str, offset: usiz
         for (def_id, def) in typed.hir.definitions() {
             if def.name.span.file == file_id
                 && matches!(def.kind, DefinitionKind::Local | DefinitionKind::Generic)
-                && def.name.span.start <= offset
+                && file
+                    .authored_source_span(def.name.span)
+                    .is_some_and(|name| name.start <= offset)
                 && def.name.value != "_"
                 && (prefix_lower.is_empty()
                     || def

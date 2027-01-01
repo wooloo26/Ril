@@ -8,6 +8,7 @@ pub(crate) mod libraries;
 pub(super) mod origins;
 mod slots;
 mod templates;
+pub(crate) mod trace;
 
 use crate::File;
 use lang_source::{
@@ -216,7 +217,7 @@ fn expand_call(
         definition,
     } = site;
     let context = *next_context;
-    let invocation = file.authored_span(span);
+    let invocation = file.authored_span(domain::invocation_span(file, span));
     let template = single_template(&definition.body.content, definition.body.span()).ok();
     let computed = position.is_some()
         || template.is_none()
@@ -467,6 +468,7 @@ pub(super) fn expand(file: &mut File, program: &crate::Program) -> Result<(), Di
         let mut writer = Writer::default();
         let mut tokens = file.tokens().iter().copied().peekable();
         let mut end = 0;
+        let mut traces = Vec::new();
         for (span, call) in calls {
             if span.start < end {
                 continue;
@@ -547,6 +549,7 @@ pub(super) fn expand(file: &mut File, program: &crate::Program) -> Result<(), Di
                 call,
                 definition,
             };
+            let mut trace = trace::MacroExpansion::call(file, &site, context);
             if let Some(position) = position
                 && (position.comma_separated() || position == MacroPosition::Type)
             {
@@ -566,6 +569,14 @@ pub(super) fn expand(file: &mut File, program: &crate::Program) -> Result<(), Di
             } else {
                 expand_call(&mut writer, file, site, budget, &mut context)?;
             }
+            if !writer.macro_inputs.is_empty() {
+                writer.macro_inputs.sort_by_key(|input| input.span.start);
+                // The selected body describes its actual holes. The whole
+                // body placeholder must not count as a second input.
+                trace.inputs.truncate(call.arguments.len());
+                trace.inputs.append(&mut writer.macro_inputs);
+            }
+            traces.push(trace);
             end = span.end;
         }
         tuples.validate()?;
@@ -573,6 +584,7 @@ pub(super) fn expand(file: &mut File, program: &crate::Program) -> Result<(), Di
             writer.copy(file, token);
         }
         writer.finish(file)?;
+        file.record_expansions(traces);
         domain::expand(file, program.target)?;
     }
 }

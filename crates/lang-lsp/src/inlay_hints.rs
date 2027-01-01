@@ -25,6 +25,9 @@ pub(crate) fn inlay_hints(state: &mut LspState, params: &Value) -> Value {
         return json!([]);
     };
 
+    if file.original().source_text() != text {
+        return json!([]);
+    }
     let mut hints = Vec::new();
     let file_in_nogc_context = analysis.as_deref().is_some_and(|a| a.no.is_nogc())
         || file.ast.items.iter().any(|&sid| {
@@ -36,7 +39,8 @@ pub(crate) fn inlay_hints(state: &mut LspState, params: &Value) -> Value {
 
     // 1. Inferred types on unannotated `let` / `var` bindings (skip trivial literal RHS to cut noise).
     for stmt in file.ast.statements() {
-        if stmt.span.end < range_start || stmt.span.start > range_end {
+        let authored = file.authored_span(stmt.span);
+        if authored.end < range_start || authored.start > range_end {
             continue;
         }
         match &stmt.value.kind {
@@ -49,13 +53,14 @@ pub(crate) fn inlay_hints(state: &mut LspState, params: &Value) -> Value {
                 }
                 if let Pattern::Binding(_, name) = &file.ast.pattern(binding.pattern).value
                     && name.value != "_"
+                    && let Some(name_site) = file.authored_source_span(name.span)
                     && let Some(def_id) = typed.hir.resolve(name.span).and_then(|r| r.definition())
                     && let Some(inferred) = typed.bindings.get(&def_id)
                     && !matches!(inferred, Ty::Unknown | Ty::Infer(_) | Ty::Unit)
                 {
                     let rendered = inferred.display(&typed.hir).to_string();
                     if rendered.len() <= 48 {
-                        let (line, col) = offset_to_line_col(&text, name.span.end);
+                        let (line, col) = offset_to_line_col(&text, name_site.end);
                         hints.push(json!({
                             "position": { "line": line, "character": col },
                             "label": format!(": {rendered}"),
@@ -78,7 +83,10 @@ pub(crate) fn inlay_hints(state: &mut LspState, params: &Value) -> Value {
                         .body
                         .map_or(stmt.span.end, |b| file.ast.expr(b).span.start);
                     if let Some(behavior) = analysis.behavior.summaries.get(&def_id)
-                        && let Some(header) = text.get(function.name.span.end..header_end)
+                        && let Some(header_span) = file.authored_source_span(
+                            file.source().span(function.name.span.end, header_end),
+                        )
+                        && let Some(header) = text.get(header_span.start..header_span.end)
                     {
                         let mut implicit = Vec::new();
                         let fn_forbids_gc = typed.callables.get(&def_id).is_some_and(|c| {
@@ -106,7 +114,7 @@ pub(crate) fn inlay_hints(state: &mut LspState, params: &Value) -> Value {
                                             .map(|pos| (pos, format!("{} ", implicit.join(" "))))
                                     })
                         {
-                            let abs = function.name.span.end + rel;
+                            let abs = header_span.start + rel;
                             let (line, col) = offset_to_line_col(&text, abs);
                             hints.push(json!({
                                 "position": { "line": line, "character": col },
@@ -125,7 +133,8 @@ pub(crate) fn inlay_hints(state: &mut LspState, params: &Value) -> Value {
 
     // 3. Inferred types on unannotated closure parameters + non-pure closure effect/capture tail.
     for expr in file.ast.expressions() {
-        if expr.span.end < range_start || expr.span.start > range_end {
+        let authored = file.authored_span(expr.span);
+        if authored.end < range_start || authored.start > range_end {
             continue;
         }
         if let Expr::Closure { params, body, .. } = &expr.value {
@@ -135,13 +144,14 @@ pub(crate) fn inlay_hints(state: &mut LspState, params: &Value) -> Value {
                 }
                 if let Some(name) = &p.name
                     && name.value != "_"
+                    && let Some(name_site) = file.authored_source_span(name.span)
                     && let Some(def_id) = typed.hir.resolve(name.span).and_then(|r| r.definition())
                     && let Some(inferred) = typed.bindings.get(&def_id)
                     && !matches!(inferred, Ty::Unknown | Ty::Infer(_))
                 {
                     let rendered = inferred.display(&typed.hir).to_string();
                     if rendered.len() <= 36 {
-                        let (line, col) = offset_to_line_col(&text, name.span.end);
+                        let (line, col) = offset_to_line_col(&text, name_site.end);
                         hints.push(json!({
                             "position": { "line": line, "character": col },
                             "label": format!(": {rendered}"),
@@ -171,10 +181,12 @@ pub(crate) fn inlay_hints(state: &mut LspState, params: &Value) -> Value {
                 }
                 if !tail_parts.is_empty() {
                     let body_start = file.ast.expr(*body).span.start;
-                    if let Some(head) = text.get(expr.span.start..body_start)
+                    if let Some(header) =
+                        file.authored_source_span(file.source().span(expr.span.start, body_start))
+                        && let Some(head) = text.get(header.start..header.end)
                         && let Some(arrow_rel) = head.rfind("->")
                     {
-                        let abs = expr.span.start + arrow_rel;
+                        let abs = header.start + arrow_rel;
                         let (line, col) = offset_to_line_col(&text, abs);
                         hints.push(json!({
                             "position": { "line": line, "character": col },

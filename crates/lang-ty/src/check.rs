@@ -1,5 +1,6 @@
 mod behavior;
 mod decls;
+mod resources;
 mod subtyping;
 
 use std::{
@@ -3961,9 +3962,15 @@ impl Checker<'_> {
                 })
             };
 
+        let macros = self.macro_resources();
+        queue.extend(macros.keys().map(|&span| (span, span)));
         let mut reported: HashSet<(Span, DefinitionId)> = HashSet::new();
         while let Some((scan_span, origin_span)) = queue.pop_front() {
-            for (ref_span, target_id) in self.hir.references_within(scan_span) {
+            for (ref_span, target_id) in self
+                .hir
+                .references_within(scan_span)
+                .chain(macros.get(&scan_span).into_iter().flatten().copied())
+            {
                 let target_def = self.hir.definition(target_id);
                 if target_def.name.span.file == FileId::BUILTIN
                     || self.hir.is_stdlib_file(target_def.name.span.file)

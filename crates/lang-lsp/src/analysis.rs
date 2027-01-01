@@ -208,8 +208,25 @@ pub(crate) fn lookup_expr_type_near(
     expr_start: usize,
     expr_end: usize,
 ) -> Option<Ty> {
-    // 1. Exact span match.
+    let file = typed.hir.file(file_id);
     let exact = Span::new(file_id, expr_start, expr_end);
+    let exact = if std::ptr::eq(file, file.original()) {
+        exact
+    } else if let Some((_, output)) = file
+        .expansion_ranges()
+        .into_iter()
+        .find(|(site, _)| *site == exact)
+    {
+        output
+    } else {
+        Span::new(
+            file_id,
+            file.expanded_offset(expr_start)?,
+            file.expanded_offset(expr_end)?,
+        )
+    };
+    let (expr_start, expr_end) = (exact.start, exact.end);
+    // 1. Exact span match.
     if let Some(ty) = typed.types.get(&exact)
         && !matches!(ty, Ty::Unknown | Ty::Infer(_))
     {
@@ -233,7 +250,6 @@ pub(crate) fn lookup_expr_type_near(
     }
 
     // 3. Fallback: resolved identifier at the end of the expression (only if simple identifier).
-    let file = typed.hir.file(file_id);
     let expr_text = file.source_text().get(expr_start..expr_end).map(str::trim);
     let is_simple_ident = expr_text.is_some_and(|s| {
         !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')

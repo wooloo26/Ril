@@ -1218,6 +1218,7 @@ fn prepare_inputs(pkg: &VirtualPackage, cache: Option<&IncrementalCache>) -> Pre
             .extension()
             .is_some_and(|extension| extension == "rili");
         let declarations;
+        let mut observations = Vec::new();
         let data = if from_interface {
             logical.set_extension("ril");
             if pkg.files.contains_key(&logical) {
@@ -1232,6 +1233,9 @@ fn prepare_inputs(pkg: &VirtualPackage, cache: Option<&IncrementalCache>) -> Pre
                     .module(&logical)
                     .ok_or_else(|| format!("no declarations for {}", logical.display()))?;
                 let prefix = format!("{module}::");
+                if let Some(anchors) = interface.observations.get(module) {
+                    observations.clone_from(anchors);
+                }
                 let mounted = logical.to_string_lossy();
                 for (name, export) in &interface.functions {
                     let Some(local) = name.strip_prefix(&prefix) else {
@@ -1337,10 +1341,20 @@ fn prepare_inputs(pkg: &VirtualPackage, cache: Option<&IncrementalCache>) -> Pre
             });
             &file.bytes
         };
-        let content_hash = sha256(data);
+        // A cached parse also owns its source file. A body removed before
+        // a retained call can move the original site without changing the
+        // bytes of the declaration-only module.
+        let content_hash = if observations.is_empty() {
+            sha256(data)
+        } else {
+            let input = serde_json::to_vec(&(sha256(data), &observations))
+                .unwrap_or_else(|error| lang_source::ice!("cannot hash macro positions: {error}"));
+            sha256(&input)
+        };
         let stable_id = FileId::from_path(&logical);
         match sources.add_with_id(stable_id, logical, data) {
             Ok(id) => {
+                sources.set_observations(id, observations);
                 if path == &pkg.entry {
                     entry = Some(id);
                 }

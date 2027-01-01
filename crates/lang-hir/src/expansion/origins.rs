@@ -1,6 +1,6 @@
 //! An expansion has its own token coordinates. Never use a displayed span as
 //! the key for binding resolution, access facts or integer proofs.
-use super::super::{File, Program};
+use super::super::{DefinitionId, File, Program, ScopeId};
 use lang_source::{
     diag::Diagnostic,
     span::{SourceFile, Span},
@@ -131,18 +131,7 @@ impl File {
     /// A generated block may interleave its own tokens with caller inputs.
     /// Use the whole extent, never concatenate individual projected slices.
     pub fn expansion_ranges(&self) -> Vec<(Span, Span)> {
-        let mut ranges = std::collections::BTreeMap::<Span, Span>::new();
-        for (token, origin) in self.tokens().iter().zip(self.origins.iter()) {
-            if let Some(invocation) = origin.invocation
-                && invocation.file == self.id
-            {
-                ranges
-                    .entry(invocation)
-                    .and_modify(|extent| *extent = extent.join(token.span))
-                    .or_insert(token.span);
-            }
-        }
-        let mut ranges = ranges.into_iter().collect::<Vec<_>>();
+        let mut ranges = self.macro_output_ranges().into_iter().collect::<Vec<_>>();
         ranges.sort_by_key(|(site, _)| (site.start, std::cmp::Reverse(site.end)));
         let mut end = 0;
         ranges.retain(|(site, _)| {
@@ -194,10 +183,72 @@ impl File {
         {
             diagnostic.add_label(origin.authored, "generated from this macro template");
         }
+        if let Some(origin) = original
+            && let Some(invocation) = origin.invocation
+        {
+            let mut trace =
+                self.macro_expansions().iter().rev().find(|entry| {
+                    entry.invocation == invocation && entry.context == origin.context
+                });
+            let mut seen = std::collections::BTreeSet::new();
+            while let Some(entry) = trace {
+                if let Some(declaration) = entry.definition
+                    && seen.insert(declaration)
+                {
+                    diagnostic
+                        .add_label(declaration, format!("macro '{}' defined here", entry.path));
+                }
+                if let Some(parent) = entry.parent
+                    && let Some(caller) = self.macro_expansions().get(parent)
+                {
+                    if seen.insert(caller.invocation) {
+                        diagnostic.add_label(
+                            caller.invocation,
+                            format!("expanded from '{}'", caller.path),
+                        );
+                    }
+                    trace = Some(caller);
+                } else {
+                    break;
+                }
+            }
+        }
+    }
+
+    /// The source token that owns a static resource path. A definition-site
+    /// literal keeps its defining module even when diagnostics point to a call.
+    pub fn token_source(&self, span: Span) -> Span {
+        self.origin(span).authored
     }
 }
 
 impl Program {
+    pub(crate) fn template_scope(&self, source: Span) -> Option<ScopeId> {
+        let root = self.roots.get(&source.file.0)?;
+        let file = self.file(source.file);
+        let scope = self
+            .scopes
+            .iter()
+            .enumerate()
+            .filter(|(_, scope)| scope.file == source.file)
+            .filter_map(|(index, scope)| {
+                let statement = scope.sub_stmt?;
+                let bounds = file.authored_span(file.ast.stmt(statement).span);
+                (bounds.start <= source.start && source.end <= bounds.end)
+                    .then_some((bounds.end - bounds.start, ScopeId(index)))
+            })
+            .min_by_key(|(length, _)| *length)
+            .map_or(*root, |(_, scope)| scope);
+        Some(scope)
+    }
+
+    /// Resolve a free name in an unexpanded template without importing the
+    /// caller's bindings or recording the name as a runtime reference.
+    pub fn resolve_template_path(&self, path: &lang_syntax::syntax::Path) -> Option<DefinitionId> {
+        let source = self.file(path.span.file).token_source(path.span);
+        self.resolve_static_path(self.template_scope(source)?, path)
+    }
+
     pub fn project_diagnostics(&self, diagnostics: &mut [Diagnostic]) {
         for diagnostic in diagnostics {
             if let Some(span) = diagnostic.primary
@@ -216,6 +267,7 @@ pub(super) struct Writer {
     text: String,
     tokens: Vec<Token>,
     origins: Vec<Origin>,
+    pub(super) macro_inputs: Vec<crate::MacroInput>,
 }
 
 impl Writer {

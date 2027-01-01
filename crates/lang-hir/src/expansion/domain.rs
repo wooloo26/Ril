@@ -18,6 +18,7 @@ pub(super) struct Input {
 
 pub(super) struct Site<'a> {
     pub invocation: Span,
+    path: &'a lang_syntax::syntax::Path,
     pub prefix: Option<Span>,
     pub body: &'a TokenGroup,
     planner: Option<&'a crate::domain::LayoutPlanner>,
@@ -53,7 +54,7 @@ fn inline_inputs(group: &TokenGroup, inputs: &mut Vec<Input>) -> Result<(), Diag
 /// Parentheses belonging to the caller are part of the expression span,
 /// but not part of a nested invocation. In a probe they may even originate
 /// from a different macro's binding.
-fn invocation_span(file: &File, expression: Span) -> Span {
+pub(super) fn invocation_span(file: &File, expression: Span) -> Span {
     let mut tokens = file
         .tokens_in(expression)
         .iter()
@@ -228,6 +229,7 @@ pub(super) fn sites(file: &File) -> Result<Vec<Site<'_>>, Diagnostic> {
         }
         inline_inputs(body, &mut inputs)?;
         sites.push(Site {
+            path,
             invocation,
             prefix,
             body,
@@ -252,6 +254,7 @@ pub(super) fn replace(
     let mut writer = Writer::default();
     let mut tokens = file.tokens().iter().copied().peekable();
     let mut end = 0;
+    let mut traces = Vec::new();
     for (index, site) in sites.iter().enumerate() {
         if site.invocation.start < end {
             continue;
@@ -282,6 +285,23 @@ pub(super) fn replace(
             probe: false,
         };
         write(&mut writer, site, generated)?;
+        let inputs = site
+            .inputs
+            .iter()
+            .map(|input| crate::MacroInput {
+                name: input.name.clone(),
+                span: file.origin(input.span).authored,
+                mode: crate::MacroInputMode::Strict,
+            })
+            .collect();
+        traces.push(crate::MacroExpansion::new(
+            file,
+            site.path,
+            site.invocation,
+            None,
+            inputs,
+            generated.context,
+        ));
         end = site.invocation.end;
     }
     for token in tokens {
@@ -289,6 +309,7 @@ pub(super) fn replace(
     }
     let mut output = file.clone();
     writer.finish(&mut output)?;
+    output.record_expansions(traces);
     Ok(output)
 }
 

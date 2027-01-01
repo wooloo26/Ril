@@ -123,6 +123,58 @@ pub fn parse_macro_computation(file: &SourceFile, tokens: &[Token]) -> Result<As
     Ok(parser.ast)
 }
 
+/// Inspect the host grammar of a retained definition or template without
+/// interpreting the token groups supplied to other domain macros.
+pub fn parse_macro_group(
+    file: &SourceFile,
+    group: &crate::macro_syntax::TokenGroup,
+) -> Result<Ast> {
+    let mut tokens = vec![group.open];
+    for child in &group.content {
+        child.flatten_into(&mut tokens);
+    }
+    tokens.push(group.close);
+    tokens.push(Token {
+        kind: Kind::Eof,
+        span: Span::new(file.id(), group.close.span.end, group.close.span.end),
+        tight_left: false,
+    });
+    parse_macro_computation(file, &tokens)
+}
+
+/// Ranges that are syntax data until the receiving macro classifies them.
+/// They are never host reads merely because they contain familiar tokens.
+pub fn opaque_macro_inputs(tree: &Ast) -> Vec<Span> {
+    use crate::{
+        macro_syntax::MacroExpression,
+        syntax::{Expr, Pattern},
+    };
+    let mut spans = Vec::new();
+    for pattern in tree.patterns() {
+        if let Pattern::Macro(expression) = pattern.value {
+            spans.push(tree.expr(expression).span);
+        }
+    }
+    for node in tree.expressions() {
+        let Expr::Macro(expression) = &node.value else {
+            continue;
+        };
+        match expression.as_ref() {
+            MacroExpression::Call(call) => {
+                spans.extend(call.body.iter().map(|body| body.span()));
+                for argument in &call.arguments {
+                    if argument.quote.is_some() {
+                        spans.push(tree.expr(argument.argument.value).span);
+                    }
+                }
+            }
+            MacroExpression::FunctionBody { body, .. } => spans.push(body.span()),
+            MacroExpression::Template(_) | MacroExpression::Splice(_) => {}
+        }
+    }
+    spans
+}
+
 pub fn parse_with_recovery(file: &SourceFile, tokens: &[Token], kind: FileKind) -> ParseOutput {
     let mut parser = new_parser(file, tokens, kind);
     parser.recover = true;
