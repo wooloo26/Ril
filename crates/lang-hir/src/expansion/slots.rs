@@ -113,6 +113,7 @@ pub(super) fn expand(
         authored: file.origin(site.definition.body.span()).authored,
         invocation: Some(file.authored_span(call)),
         probe: false,
+        strict: false,
     };
     let mut pending = Writer::default();
     let closing = match position {

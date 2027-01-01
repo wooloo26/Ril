@@ -376,7 +376,15 @@ impl<'a> TirLowerer<'a> {
                         .value
                         .map(|v| self.lower_expr(file, v))
                         .unwrap_or_else(|| lang_source::ice!("checked binding value"));
+                    let group = self.typed.hir.file(file).strict_input_handoff(span);
+                    let input_handoff = group.map(|values| {
+                        values
+                            .iter()
+                            .map(|&value| self.lower_expr(file, value))
+                            .collect()
+                    });
                     TirStmt::Binding {
+                        input_handoff,
                         pattern: self.lower_pat(file, binding.pattern),
                         value,
                         fallback: binding.fallback.map(|f| self.lower_expr(file, f)),

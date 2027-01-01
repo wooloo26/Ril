@@ -295,6 +295,7 @@ pub(super) fn replace(
             authored,
             invocation: Some(authored),
             probe: false,
+            strict: false,
         };
         write(&mut writer, site, generated)?;
         let inputs = site

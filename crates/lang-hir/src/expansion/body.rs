@@ -247,7 +247,8 @@ impl Input {
             Kind::Keyword(Kw::Let),
             Origin {
                 probe: self.quoted,
-                ..origin
+                strict: !self.quoted,
+                ..generated
             },
         );
         if self.quoted {

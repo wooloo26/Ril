@@ -1007,13 +1007,20 @@ impl<'a> Builder<'_, 'a> {
                 value,
                 fallback,
                 is_meta,
+                input_handoff,
             } => {
                 if *is_meta {
                     return Ok(self.unit());
                 }
                 let val_ty = self.expr_ty(*value);
                 let value_reg = self.expr(*value)?;
-                self.disarm_consumed_expr(*value);
+                if let Some(inputs) = input_handoff {
+                    for &input in inputs {
+                        self.disarm_consumed_expr(input);
+                    }
+                } else {
+                    self.disarm_consumed_expr(*value);
+                }
                 if let Some(fallback) = *fallback {
                     if let Some(ref ty) = val_ty
                         && !self.pat_is_gadt_reachable(*pattern, ty)

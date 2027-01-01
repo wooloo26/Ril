@@ -198,6 +198,10 @@ struct ContextInner {
     outer_ctl_handlers: BTreeSet<Operation>,
     local_effects: BTreeSet<String>,
     defers: Vec<DeferredAction>,
+    // A by-value input is reserved during evaluation of later arguments.
+    // It is still owned by the caller until the handoff succeeds.
+    reserved_inputs: Vec<LinearOccurrence>,
+    strict_bindings: BTreeMap<Span, (PatternId, Datum, usize)>,
     no_ctl: Option<Span>,
     ctl_boundary: Option<Span>,
     recur_defer_depth: Option<usize>,
@@ -259,6 +263,8 @@ impl ContextInner {
             outer_ctl_handlers: BTreeSet::new(),
             local_effects: BTreeSet::new(),
             defers: Vec::new(),
+            reserved_inputs: Vec::new(),
+            strict_bindings: BTreeMap::new(),
             no_ctl: None,
             ctl_boundary: None,
             recur_defer_depth: None,

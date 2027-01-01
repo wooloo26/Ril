@@ -2166,6 +2166,11 @@ impl Analyzer<'_> {
             }
             ledger.holds.truncate(action.holds_len);
             let mut defer_ctx = ctx.clone();
+            // A failed argument list did not transfer its inputs. A guard
+            // registered by the owner can still consume its own value.
+            defer_ctx
+                .reserved_inputs
+                .retain(|item| !action.auto_disarm.contains(item));
             defer_ctx.file = action.file;
             defer_ctx.scope = action.span;
             defer_ctx.handlers = action.handlers;

@@ -1,0 +1,142 @@
+-- @suite input_handoff
+-- @default_stage access
+
+-- @prelude
+use std/test::assert
+linear type nom Ticket(int)
+fn finish(ticket: Ticket) -> int { let Ticket::(id) = ticket; id }
+fn accept(ticket: Ticket, value: int) -> int { finish(ticket) + value }
+macro fn take(ticket: Ticket, value: int) -> int { macro { accept(ticket, value) } }
+
+-- @case call_rejects_a_live_binding_on_argument_failure compile-fail E0625
+fn bad(maybe: ?int) -> ?int {
+    let ticket = Ticket::(1)
+    Some(accept(ticket, ^maybe))
+}
+
+-- @case call_rejects_a_fresh_linear_temporary_on_argument_failure compile-fail E0625
+fn bad(maybe: ?int) -> ?int { Some(accept(Ticket::(1), ^maybe)) }
+
+-- @case macro_rejects_a_live_binding_on_argument_failure compile-fail E0625
+fn bad(maybe: ?int) -> ?int {
+    let ticket = Ticket::(1)
+    Some(macro(take(ticket, ^maybe)))
+}
+
+-- @case macro_rejects_a_fresh_linear_temporary_on_argument_failure compile-fail E0625
+fn bad(maybe: ?int) -> ?int { Some(macro(take(Ticket::(1), ^maybe))) }
+
+-- @case guarded_call_disarms_only_on_complete_arguments run-pass backend=both
+mut fn deliver(maybe: ?int, mut trace: []int) -> ?int {
+    let ticket = Ticket::(40)
+    defer? ticket { Array::push(mut trace, finish(ticket)) }
+    Some(accept(ticket, ^maybe))
+}
+fn main() -> () {
+    let mut trace: []int = []
+    assert(deliver(None, mut trace) == None)
+    assert(deliver(Some(2), mut trace) == Some(42))
+    assert(trace == [40])
+}
+
+-- @case guarded_macro_disarms_only_on_complete_inputs run-pass backend=both
+mut fn deliver(maybe: ?int, mut trace: []int) -> ?int {
+    let ticket = Ticket::(40)
+    defer? ticket { Array::push(mut trace, finish(ticket)) }
+    Some(macro(take(ticket, ^maybe)))
+}
+fn main() -> () {
+    let mut trace: []int = []
+    assert(deliver(None, mut trace) == None)
+    assert(deliver(Some(2), mut trace) == Some(42))
+    assert(trace == [40])
+}
+
+-- @case guarded_body_interpolation_is_part_of_the_same_handoff run-pass backend=both
+macro fn deliver_input(ticket: Ticket, body: Macro::Body) -> int {
+    match body {
+        macro { {let value: int} } -> macro { accept(ticket, value) }
+        _ -> Meta::compile_error("expected one value")
+    }
+}
+mut fn deliver(maybe: ?int, mut trace: []int) -> ?int {
+    let ticket = Ticket::(40)
+    defer? ticket { Array::push(mut trace, finish(ticket)) }
+    Some(macro(deliver_input(ticket) { {^maybe} }))
+}
+fn main() -> () {
+    let mut trace: []int = []
+    assert(deliver(None, mut trace) == None)
+    assert(deliver(Some(2), mut trace) == Some(42))
+    assert(trace == [40])
+}
+
+-- @case named_inputs_obey_written_order run-pass backend=both
+fn deliver(maybe: ?int) -> ?int {
+    Some(macro(take(value: ^maybe, ticket: Ticket::(40))))
+}
+fn main() -> () {
+    assert(deliver(None) == None)
+    assert(deliver(Some(2)) == Some(42))
+}
+
+-- @case call_rejects_explicit_return_in_later_input compile-fail E0625
+fn bad(fail: bool) -> ?int {
+    let ticket = Ticket::(1)
+    Some(accept(ticket, if fail { return None } else { 42 }))
+}
+
+-- @case macro_rejects_explicit_return_in_later_input compile-fail E0625
+fn bad(fail: bool) -> ?int {
+    let ticket = Ticket::(1)
+    Some(macro(take(ticket, if fail { return None } else { 42 })))
+}
+
+-- @case call_rejects_reuse_while_argument_reserved compile-fail E0549
+fn bad() -> int { let ticket = Ticket::(21); accept(ticket, finish(ticket)) }
+
+-- @case macro_rejects_reuse_while_input_reserved compile-fail E0549
+fn bad() -> int { let ticket = Ticket::(21); macro(take(ticket, finish(ticket))) }
+
+-- @case macro_never_cleans_up_an_unused_linear_input compile-fail E0625
+macro fn ignore(ticket: Ticket, number: int) -> int { macro { number } }
+fn bad() -> int { macro(ignore(Ticket::(1), 42)) }
+
+-- @case macro_does_not_freeze_mutable_authority compile-fail E0535
+type Cell = .{ var value: int }
+macro fn read(cell: Cell) -> int { macro { cell.value } }
+mut fn bad(mut cell: Cell) -> int { cell.value += 1; macro(read(cell)) }
+
+-- @case macro_does_not_freeze_a_nested_writer compile-fail E0535
+type Cell = .{ var value: int }
+type Shelf = .{ ^mut item: Cell }
+macro fn read(shelf: Shelf) -> int { macro { shelf.item.value } }
+fn bad() -> int {
+    let mut cell = Cell.{ var value: 1 }
+    cell.value += 1
+    macro(read(Shelf.{ ^mut item: ^mut cell }))
+}
+
+-- @case known_success_does_not_require_cleanup compile-pass
+fn deliver() -> ?int { Some(accept(Ticket::(40), ^(Some(2) as ?int))) }
+
+-- @case resuming_a_continuation_with_a_value_is_a_complete_handoff compile-pass
+eff Yield { fn get() @ctl -> int }
+fn work() -> int {
+    with @ctl Yield::get = \k -> Ctl::resume(k, 42)
+    Yield::get()
+}
+
+-- @case ordinary_call_must_not_discharge_an_unreached_inspection compile-fail E0720
+fn inspect(item: !<int, str>, n: int) -> int { if item == Ok(0) { n } else { 0 } }
+fn bad(maybe: ?int) -> ?int {
+    let result: !<int, str> = Ok(0)
+    Some(inspect(result, ^maybe))
+}
+
+-- @case macro_must_not_discharge_an_unreached_inspection compile-fail E0720
+macro fn inspect(item: !<int, str>, n: int) -> int { macro { if item == Ok(0) { n } else { 0 } } }
+fn bad(maybe: ?int) -> ?int {
+    let result: !<int, str> = Ok(0)
+    Some(macro(inspect(result, ^maybe)))
+}

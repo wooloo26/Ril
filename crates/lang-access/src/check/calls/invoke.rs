@@ -1167,6 +1167,9 @@ impl<'p> Analyzer<'p> {
         ];
         let mut values: Vec<CallArgument> = Vec::new();
         let mut waiting = None;
+        let reserved = ctx.reserved_inputs.len();
+        let mut handoffs = Vec::new();
+        let mut inspections = Vec::new();
         let mut value_spans = Vec::new();
         let mut arg_fresh = Vec::new();
         let mut arg_was_shared = Vec::new();
@@ -1328,6 +1331,12 @@ impl<'p> Analyzer<'p> {
                 if position + 1 < args.len() && self.program.effects.joins.contains_key(&call_span)
                 {
                     self.transfer_member(ctx, ledger, &mut value, node.span, &mut waiting);
+                } else if position + 1 < args.len() {
+                    // An early exit from a later input still owns this value.
+                    // Keep its original occurrence (and any defer? guard)
+                    // live, but forbid using it again in a later argument.
+                    ctx.reserved_inputs.extend(value.all_linear());
+                    handoffs.push(values.len());
                 } else {
                     self.consume_linear(ctx, ledger, &mut value);
                 }
@@ -1337,7 +1346,9 @@ impl<'p> Analyzer<'p> {
                 if parameter.is_some_and(|p| {
                     crate::check::results::carries_result(self.program, callee_scope, &p.ty)
                 }) {
-                    ledger.inspect(&value);
+                    // The callee cannot inspect an input if another input
+                    // exits before invocation.
+                    inspections.push(values.len());
                 } else if !value.results().is_empty()
                     && !meta.id.is_some_and(|id| {
                         matches!(
@@ -1369,6 +1380,17 @@ impl<'p> Analyzer<'p> {
             value_spans.push(node.span);
             arg_fresh.push(was_fresh);
             arg_was_shared.push(was_shared);
+        }
+        ctx.reserved_inputs.truncate(reserved);
+        for index in inspections {
+            if let Some((_, _, value)) = values.get(index) {
+                ledger.inspect(value);
+            }
+        }
+        for index in handoffs {
+            if let Some((_, _, value)) = values.get_mut(index) {
+                self.consume_linear(ctx, ledger, value);
+            }
         }
         Self::finish_members(ctx, ledger, waiting);
         EvaluatedCallArgs {

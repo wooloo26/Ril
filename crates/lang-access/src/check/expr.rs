@@ -78,6 +78,28 @@ impl Analyzer<'_> {
                     return Datum::default();
                 }
                 let site = BindingSite::Declaration;
+                if let Some(group) = self
+                    .program
+                    .hir
+                    .file(ctx.file)
+                    .strict_input_handoff(node.span)
+                {
+                    if group.is_empty() && self.program.is_must_consume(self.ty(span)) {
+                        let reserved = ctx.reserved_inputs.len();
+                        ctx.reserved_inputs.extend(value.all_linear());
+                        ctx.strict_bindings
+                            .insert(span, (*pattern, value, reserved));
+                        return Datum::default();
+                    }
+                    for &input in group {
+                        let source = ast.expr(input).span;
+                        if let Some((slot, pending, reserved)) = ctx.strict_bindings.remove(&source)
+                        {
+                            ctx.reserved_inputs.truncate(reserved);
+                            self.bind(ctx, ledger, slot, &Storage::default(), pending, site);
+                        }
+                    }
+                }
                 self.check_via_pattern(ctx, *pattern, storage.mode);
                 if let Some(fallback) = fallback {
                     for (mut failed, _) in self.pattern_paths(ctx, ledger, *pattern, &value, false)
@@ -1010,6 +1032,20 @@ impl Analyzer<'_> {
             return Datum::source(span, Access::Ref, false);
         }
         if let Some(slot) = ledger.slots.get(&decl) {
+            if ctx.reachable
+                && !ctx.reserved_inputs.is_empty()
+                && slot
+                    .value
+                    .all_linear()
+                    .iter()
+                    .any(|item| ctx.reserved_inputs.contains(item))
+            {
+                self.error(
+                    Code::E0549,
+                    span,
+                    "must-consume value is reserved by an earlier input",
+                );
+            }
             self.check_live(
                 ctx,
                 ledger,

@@ -38,6 +38,44 @@ impl File {
             .unwrap_or_default()
     }
 
+    /// A strict input is evaluated in source order. Its linear ownership
+    /// passes to the generated program only once all strict inputs succeed.
+    /// An empty slice delays handoff. The final slot names the whole group.
+    pub fn strict_input_handoff(&self, statement: Span) -> Option<&[ExprId]> {
+        self.input_handoffs.get(&statement).map(Vec::as_slice)
+    }
+
+    fn collect_input_handoffs(&mut self) {
+        if !self.origins.iter().any(|origin| origin.strict) {
+            return;
+        }
+        let mut groups = BTreeMap::<usize, Vec<(Span, ExprId)>>::new();
+        for node in self.ast.statements() {
+            if let StmtKind::Binding(binding) = &node.value.kind
+                && let Some(value) = binding.value
+            {
+                let origin = self.origin(node.span);
+                if origin.strict {
+                    groups
+                        .entry(origin.context)
+                        .or_default()
+                        .push((node.span, value));
+                }
+            }
+        }
+        let mut handoffs = BTreeMap::new();
+        for mut inputs in groups.into_values().filter(|inputs| inputs.len() > 1) {
+            inputs.sort_by_key(|(span, _)| span.start);
+            if let Some(((last, _), before)) = inputs.split_last() {
+                for &(span, _) in before {
+                    handoffs.insert(span, Vec::new());
+                }
+                handoffs.insert(*last, inputs.iter().map(|(_, id)| *id).collect());
+            }
+        }
+        self.input_handoffs = std::sync::Arc::new(handoffs);
+    }
+
     fn isolate_quotations(&mut self) {
         let probes: BTreeSet<_> = self
             .tokens()
@@ -237,6 +275,7 @@ fn expand_call(
         authored: file.origin(definition.body.span()).authored,
         invocation: Some(invocation),
         probe: false,
+        strict: false,
     };
     if position.is_some_and(|position| position != MacroPosition::Statements) {
         return templates::expand(
@@ -314,6 +353,7 @@ fn expand_call(
             Kind::Keyword(Kw::Let),
             Origin {
                 probe: quoted,
+                strict: ty.kind == InputKind::Value,
                 ..generated
             },
         );
@@ -481,6 +521,7 @@ pub(super) fn expand(file: &mut File, program: &crate::Program) -> Result<(), Di
         if calls.is_empty() {
             libraries::detach(file, extra)?;
             file.isolate_quotations();
+            file.collect_input_handoffs();
             return Ok(());
         }
         calls.sort_by_key(|(span, _)| (span.start, std::cmp::Reverse(span.end)));

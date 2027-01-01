@@ -423,6 +423,8 @@ pub enum TirStmt {
         value: TirExprId,
         fallback: Option<TirExprId>,
         is_meta: bool,
+        /// Values whose cleanup guards disarm together after this binding.
+        input_handoff: Option<Box<[TirExprId]>>,
     },
     Defer {
         expr: TirExprId,

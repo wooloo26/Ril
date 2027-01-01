@@ -14,6 +14,7 @@ pub(crate) struct Origin {
     pub context: usize,
     pub invocation: Option<Span>,
     pub probe: bool,
+    pub strict: bool,
 }
 
 impl File {
@@ -23,6 +24,7 @@ impl File {
             context: 0,
             invocation: None,
             probe: false,
+            strict: false,
         };
         if self.origins.is_empty() {
             return direct;
@@ -354,6 +356,7 @@ impl Writer {
                 context,
                 invocation: Some(invocation),
                 probe: false,
+                strict: false,
                 authored: file.origin(token.span).authored,
             };
             self.push(
