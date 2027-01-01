@@ -46,6 +46,33 @@ fn success(client: &VirtualPackage) -> Result<(), String> {
 }
 
 #[test]
+fn static_helper_arguments_keep_the_declaring_modules_type_alias() -> Result<(), String> {
+    let source = r"
+type Count = int
+meta fn identity<Element>(value: Element) -> Element { value }
+pub meta fn answer(value: int) -> quote<int> {
+    let returned = identity<Count>(value)
+    quote(returned)
+}
+";
+    let interface = publish(&library(source))?;
+    for from_interface in [false, true] {
+        let mut client = VirtualPackage::new(Unit::Bin);
+        client.insert(
+            client.entry.clone(),
+            b"use dep/lib\ntype Count = str\nmeta(Meta::assert(macro(Lib::answer(42)) == 42))\nfn main() -> () {}\n".to_vec(),
+        );
+        if from_interface {
+            install(&mut client, &interface)?;
+        } else {
+            client.insert("dep/lib.ril".into(), source.as_bytes().to_vec());
+        }
+        success(&client)?;
+    }
+    Ok(())
+}
+
+#[test]
 fn structural_aliases_round_trip_without_becoming_runtime_parameters() -> Result<(), String> {
     let provider = r"
 use std/macro as Syntax
