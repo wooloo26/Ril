@@ -39,15 +39,29 @@ impl Targets<'_> {
             return;
         };
         let transfer = self.file.origin(token.span);
-        let enclosing = self.file.origin(target);
+        let owner_tokens = self.file.tokens_in(target);
+        // The target is established by the introducer, not by the expression
+        // it happens to end with. An unbraced closure may end in a splice.
+        let Some(first) = owner_tokens.first() else {
+            return;
+        };
+        let enclosing = self.file.origin(first.span);
         if transfer.context == enclosing.context {
             return;
         }
         // A caller-authored callback may itself supply template tokens. Its
         // lexical jumps remain valid even if rendering assigned a fresh mark.
         let source = transfer.authored;
-        let owner = enclosing.authored;
-        if owner.file == source.file && owner.start <= source.start && source.end <= owner.end {
+        if enclosing.context == 0
+            && let Some(last) = owner_tokens
+                .last()
+                .map(|token| self.file.origin(token.span))
+            && last.context == enclosing.context
+            && enclosing.authored.file == source.file
+            && last.authored.file == source.file
+            && enclosing.authored.start <= source.start
+            && source.end <= last.authored.end
+        {
             return;
         }
         self.error = Some(

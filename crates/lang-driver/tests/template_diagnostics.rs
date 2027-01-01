@@ -60,3 +60,43 @@ fn out_of_bounds_slice_highlights_the_offending_endpoint() {
         "9",
     );
 }
+
+#[test]
+fn incompatible_iteration_callback_highlights_the_supplied_function() {
+    one_error(
+        r#"use std/macro
+meta fn wrong(number: int) -> Macro::Variants { quote { Item } }
+type sum Output { Empty; macro(Macro::each(["Name"], wrong)) }"#,
+        Code::E0301,
+        "wrong",
+    );
+}
+
+#[test]
+fn template_budget_diagnostics_always_have_an_authored_anchor() {
+    let items = (0..2048)
+        .map(|n| format!("\"Entry{n}\""))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let source = format!(
+        r#"use std/macro
+meta fn variants(names: []str) -> Macro::Variants {{
+    names |> Macro::each(\name -> quote {{ quote[Macro::identifier(name)] }})
+}}
+type sum Choice {{ macro(variants([{items}])) }}"#
+    );
+    let mut package = VirtualPackage::new(Unit::Lib);
+    package.insert(package.entry.clone(), source.as_bytes().to_vec());
+    let compiler = Compiler::incremental(CompileOptions::default());
+    let checked = compiler.check(&package, Stage::Access);
+    let [error] = checked.result.diagnostics.as_slice() else {
+        panic!("expected one error, got {:?}", checked.result.diagnostics);
+    };
+    assert_eq!(error.code, Some(Code::E0811));
+    assert!(
+        error.primary.is_some_and(|span| span.file
+            == lang_source::span::FileId::from_path(&package.entry)
+            && source.get(span.start..span.end).is_some()),
+        "{error:?}"
+    );
+}

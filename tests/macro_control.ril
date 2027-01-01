@@ -93,3 +93,23 @@ fn main() -> () {
     assert(read(false) == 0)
     assert(read(true) == 7)
 }
+
+-- @case unbraced_generated_closure_cannot_retarget_return compile-fail E0707
+quote fn wrap(action: quote<int>) -> int {
+    let execute = \-> quote[action]
+    execute()
+}
+fn run() -> int {
+    let _ = macro(wrap(quote { return 7 }))
+    42
+}
+
+-- @case unbraced_generated_closure_cannot_retarget_propagation compile-fail E0707
+quote fn wrap(action: quote<int>) -> ?int {
+    let execute = \-> Some(quote[action])
+    execute()
+}
+fn run(number: ?int) -> ?int {
+    let _ = macro(wrap(quote(^number)))
+    Some(42)
+}

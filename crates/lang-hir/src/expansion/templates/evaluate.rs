@@ -738,7 +738,7 @@ impl<'a> Evaluator<'a> {
         let mut local = Environment::new();
         let types = self.bind_types(tree, path, definition, &mut local)?;
         for (parameter, mut value) in definition.parameters.iter().zip(values) {
-            self.check_input(&parameter.ty, &mut value, span)?;
+            self.check_input(&parameter.ty, &mut value, path.span)?;
             local.insert(parameter.name.value.clone(), value);
         }
         let scope = self.fresh_context(span)?;

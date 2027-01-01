@@ -108,6 +108,7 @@ struct Generator {
 struct Evaluator<'a> {
     file: &'a File,
     generated: Origin,
+    site: Span,
     position: Option<MacroPosition>,
     remaining: &'a mut u64,
     next_context: &'a mut usize,
@@ -134,6 +135,7 @@ pub(super) fn expand(
 ) -> Result<()> {
     let mut evaluator = Evaluator {
         file,
+        site: call.path.span,
         generated,
         position,
         remaining,
@@ -354,6 +356,13 @@ fn error(span: Span, message: &str) -> Diagnostic {
 impl Evaluator<'_> {
     fn spend(&mut self, span: Span, amount: usize) -> Result<()> {
         *self.remaining = self.remaining.checked_sub(amount as u64).ok_or_else(|| {
+            let span = if span.file != self.file.id
+                || self.file.origin(span).authored.file != self.file.id
+            {
+                self.site
+            } else {
+                span
+            };
             Diagnostic::error(
                 Code::E0811,
                 span,

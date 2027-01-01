@@ -428,52 +428,16 @@ impl File {
                 omitted.push(keyword.span);
                 group
             };
-            // A quotation's external result is checked like a function
-            // result, but the parameter types remain structural. Insertion
-            // and control targets that need the host are checked there.
-            if self.tokens_in(body.contents_span()).iter().any(|token| {
-                matches!(
-                    token.kind,
-                    Kind::Keyword(
-                        Kw::Macro
-                            | Kw::Quote
-                            | Kw::Meta
-                            | Kw::Return
-                            | Kw::Leave
-                            | Kw::Onward
-                            | Kw::Recur
-                    ) | Kind::Caret
-                )
-            }) {
+            // A direct insertion has the type of the parameter's quoted
+            // result. Check the entire surrounding expression, including
+            // operations after an insertion, in the ordinary checker.
+            if !self.direct_insertions(definition, body, &mut omitted) {
                 continue;
             }
-            if !definition.is_template {
-                let result = self.ast.ty(definition.result).span;
-                let before =
-                    self.tokens_in(Span::new(self.id, definition.name.span.end, result.start));
-                let after = self.tokens_in(Span::new(
-                    self.id,
-                    result.end,
-                    definition.body.open.span.start,
-                ));
-                let mut head = before
-                    .iter()
-                    .rev()
-                    .filter(|token| token.kind != Kind::Newline);
-                let (Some(open), Some(name), Some(close)) = (
-                    head.next(),
-                    head.next(),
-                    after.iter().find(|t| t.kind != Kind::Newline),
-                ) else {
-                    continue;
-                };
-                if name.kind != Kind::Keyword(Kw::Quote)
-                    || open.kind != Kind::Lt
-                    || close.kind != Kind::Gt
-                {
-                    continue;
-                }
-                omitted.extend([name.span, open.span, close.span]);
+            if !definition.is_template
+                && !self.unwrap_contract_type(definition, definition.result, &mut omitted)
+            {
+                continue;
             }
             markers.extend(omitted);
             contracts.push(node.span);
@@ -488,5 +452,87 @@ impl File {
         candidate.ast = std::sync::Arc::new(ast);
         candidate.tokens = std::sync::Arc::new(tokens);
         Ok((candidate, contracts))
+    }
+
+    fn unwrap_contract_type(
+        &self,
+        definition: &MacroDefinition,
+        ty: TypeId,
+        omitted: &mut Vec<Span>,
+    ) -> bool {
+        let inner = self.ast.ty(ty).span;
+        let mut before = self
+            .tokens_in(Span::new(self.id, definition.name.span.end, inner.start))
+            .iter()
+            .rev()
+            .filter(|token| token.kind != Kind::Newline);
+        let after = self.tokens_in(Span::new(
+            self.id,
+            inner.end,
+            definition.body.open.span.start,
+        ));
+        let (Some(open), Some(name), Some(close)) = (
+            before.next(),
+            before.next(),
+            after.iter().find(|t| t.kind != Kind::Newline),
+        ) else {
+            return false;
+        };
+        if name.kind != Kind::Keyword(Kw::Quote) || open.kind != Kind::Lt || close.kind != Kind::Gt
+        {
+            return false;
+        }
+        omitted.extend([name.span, open.span, close.span]);
+        true
+    }
+
+    fn direct_insertions(
+        &self,
+        definition: &MacroDefinition,
+        body: &lang_syntax::macro_syntax::TokenGroup,
+        omitted: &mut Vec<Span>,
+    ) -> bool {
+        let mut unwrapped = std::collections::BTreeSet::new();
+        let mut tokens = self
+            .tokens_in(body.contents_span())
+            .iter()
+            .filter(|token| token.kind != Kind::Newline);
+        while let Some(token) = tokens.next() {
+            match token.kind {
+                Kind::Keyword(Kw::Quote) => {
+                    let (Some(open), Some(name), Some(close)) =
+                        (tokens.next(), tokens.next(), tokens.next())
+                    else {
+                        return false;
+                    };
+                    if open.kind != Kind::LBracket || close.kind != Kind::RBracket {
+                        return false;
+                    }
+                    let Some(input) = definition.parameters.iter().find_map(|p| {
+                        let MacroParameterType::Input(ty) = &p.ty else {
+                            return None;
+                        };
+                        (ty.kind == InputKind::Quote && p.name.value == name.text(self.source()))
+                            .then_some(ty)
+                    }) else {
+                        return false;
+                    };
+                    if unwrapped.insert(self.ast.ty(input.ty).span)
+                        && !self.unwrap_contract_type(definition, input.ty, omitted)
+                    {
+                        return false;
+                    }
+                    omitted.extend([token.span, open.span, close.span]);
+                }
+                // Nested expansions, computed structure and control targets
+                // are rechecked in the scope where they become concrete.
+                Kind::Keyword(
+                    Kw::Macro | Kw::Meta | Kw::Return | Kw::Leave | Kw::Onward | Kw::Recur,
+                )
+                | Kind::Caret => return false,
+                _ => {}
+            }
+        }
+        true
     }
 }

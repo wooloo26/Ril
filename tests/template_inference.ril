@@ -61,3 +61,9 @@ fn main() -> () { assert(macro(identity(State::Done)) == State::Done) }
 -- @case inferred_templates_reject_unsatisfied_bounds compile-fail E0301
 quote fn identity<T |> Meta::Sum>(value: T) -> T { value }
 fn bad() -> int { macro(identity(42)) }
+
+-- @case direct_splice_result_is_checked_even_without_a_call compile-fail E0301
+quote fn wrong(value: quote<int>) -> str { quote[value] }
+
+-- @case direct_splice_does_not_hide_unresolved_names compile-fail E0204
+quote fn wrong(value: quote<int>) -> int { quote[value] + missing }
