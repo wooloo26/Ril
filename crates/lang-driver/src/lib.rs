@@ -601,12 +601,7 @@ impl Compiler {
         for input in &mut parsed {
             input.set_expansion_budget(pkg.budget);
         }
-        diagnostics.extend(domain_inputs::resolve(
-            pkg,
-            entry,
-            &mut parsed,
-            (&prepared).into(),
-        ));
+        let contracts = domain_inputs::resolve(pkg, entry, &mut parsed, (&prepared).into());
         let (mut hir_prog, hir_diags) = hir::lower_partial_with_packages(
             parsed,
             entry,
@@ -615,7 +610,7 @@ impl Compiler {
             pkg.dep_mounts.clone(),
         );
         hir_prog.target_triple = pkg.triple.clone();
-        diagnostics.extend(hir_diags);
+        template_constraints::merge_expansion_errors(&mut diagnostics, contracts, hir_diags);
         if stage == Stage::Hir {
             return PartialAnalysis {
                 sources,
@@ -759,12 +754,7 @@ impl Compiler {
         for input in &mut parsed {
             input.set_expansion_budget(pkg.budget);
         }
-        diagnostics.extend(domain_inputs::resolve(
-            pkg,
-            entry,
-            &mut parsed,
-            (&prepared).into(),
-        ));
+        let contracts = domain_inputs::resolve(pkg, entry, &mut parsed, (&prepared).into());
         let (mut hir_prog, hir_diags) = hir::lower_partial_with_packages(
             parsed,
             entry,
@@ -774,7 +764,7 @@ impl Compiler {
         );
         hir_prog.target_triple = pkg.triple.clone();
         let had_hir_errors = !hir_diags.is_empty();
-        diagnostics.extend(hir_diags);
+        template_constraints::merge_expansion_errors(&mut diagnostics, contracts, hir_diags);
         hir_prog.set_resource_context(resources);
         let imported_tables = build_imported_tables(
             &hir_prog,

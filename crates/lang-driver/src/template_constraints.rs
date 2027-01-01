@@ -521,6 +521,26 @@ impl lang_hir::TemplateTypes for Signatures {
     }
 }
 
+/// The declaration checker reports a missing pattern even when the current
+/// argument matches. A miss at expansion must not repeat that same error.
+pub(super) fn merge_expansion_errors(
+    issues: &mut Vec<Diagnostic>,
+    contracts: Vec<Diagnostic>,
+    mut expansion: Vec<Diagnostic>,
+) {
+    if !contracts.is_empty() {
+        expansion.retain(|error| {
+            error.code != Some(Code::E0303)
+                || error.primary.is_none()
+                || !contracts.iter().any(|declaration| {
+                    declaration.code == error.code && declaration.primary == error.primary
+                })
+        });
+    }
+    issues.extend(contracts);
+    issues.extend(expansion);
+}
+
 /// Partial analysis goes on to check generated code even if there was a
 /// declaration error. Preserve independent caller diagnostics, and report
 /// the same invalid contract only once, at its source.

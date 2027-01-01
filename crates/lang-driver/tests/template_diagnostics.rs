@@ -110,3 +110,15 @@ fn use_it() -> int { macro(wrap(quote("bad"))) }"#,
         r#""bad""#,
     );
 }
+
+#[test]
+fn a_missing_static_case_has_one_diagnostic_even_when_the_input_misses() {
+    one_error(
+        r#"meta fn select(value: bool) -> quote<int> {
+    match value { true -> quote(1) }
+}
+fn read() -> int { macro(select(false)) }"#,
+        Code::E0303,
+        "match value { true -> quote(1) }",
+    );
+}
