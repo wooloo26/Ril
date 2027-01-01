@@ -53,46 +53,26 @@ meta let PREC_PIPE: int = 6
 
 meta let PREC_RANGE: int = 7
 
-meta let PREC_UNARY: int = 14
+meta let PREC_UNARY: int = 10
 
 fn precedence(op: str) -> ?(int, Assoc) {
     match op {
-        "*" | "/" | "%" -> Some(13, Assoc::Left)
-        "+" | "-" -> Some(12, Assoc::Left)
-        "<<" | ">>" -> Some(11, Assoc::Left)
-        "&" -> Some(10, Assoc::Left)
-        "^" -> Some(9, Assoc::Left)
-        "|" -> Some(8, Assoc::Left)
+        "*" | "/" | "%" -> Some(9, Assoc::Left)
+        "+" | "-" -> Some(8, Assoc::Left)
         ".." | "..=" -> Some(PREC_RANGE, Assoc::Non)
         "|>" | "as" -> Some(PREC_PIPE, Assoc::Left)
         "==" | "!=" | "<" | "<=" | ">" | ">=" -> Some(5, Assoc::Non)
         "&&" -> Some(4, Assoc::Left)
         "||" -> Some(3, Assoc::Left)
         "??" -> Some(2, Assoc::Right)
-        "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | "<<=" | ">>=" ->
-            Some(1, Assoc::Non)
+        "=" | "+=" | "-=" | "*=" | "/=" | "%=" -> Some(1, Assoc::Non)
         _ -> None
     }
 }
 
 fn is_static_forbidden_op(op: str) -> bool {
     match op {
-        | "|"
-        | ".."
-        | "..="
-        | "as"
-        | "??"
-        | "="
-        | "+="
-        | "-="
-        | "*="
-        | "/="
-        | "%="
-        | "&="
-        | "|="
-        | "^="
-        | "<<="
-        | ">>=" -> true
+        ".." | "..=" | "as" | "??" | "=" | "+=" | "-=" | "*=" | "/=" | "%=" -> true
         _ -> false
     }
 }
@@ -119,8 +99,7 @@ fn checked_expr(min: int, context: ExprContext, list: bool) @Parser -> !<ExprId,
     loop @diverge {
         if Parser::choice_count() <= mark { return result }
         let Some(choice) = Parser::pop_choice() else { return result }
-        if choice.depth != Parser::delimiters_len() ||
-            !(choice.shift || list && !State::at_kind(Kind::Colon)) {
+        if !list || choice.depth != Parser::delimiters_len() || State::at_kind(Kind::Colon) {
             recur()
         }
         let end = Parser::pos()
@@ -128,7 +107,7 @@ fn checked_expr(min: int, context: ExprContext, list: bool) @Parser -> !<ExprId,
         Parser::set_pos(start)
         Parser::set_last(last)
         Parser::set_angle_trial(Some(choice))
-        let complete = comparison_alternative(min, context, list, end)
+        let complete = comparison_alternative(min, context, end)
         Parser::set_angle_trial(None)
         State::rollback(cp)
         if complete {
@@ -140,22 +119,18 @@ fn checked_expr(min: int, context: ExprContext, list: bool) @Parser -> !<ExprId,
                 Some(t) -> t._.span
                 None -> last
             }
-            let message = if choice.shift {
-                "ambiguous angle brackets and shift, group as 'a < (b >> c)' or '(a<b>) > c'"
-            } else {
-                "ambiguous angle brackets and comparisons, group as '(a<b, c>)(d)' or '(a < b), c > (d)'"
-            }
+            let message = "ambiguous angle brackets and comparisons, group as '(a<b, c>)(d)' or '(a < b), c > (d)'"
             return Err(Diag::error(Code::E0120, Spans::join(opening, closing), message))
         }
         recur()
     }
 }
 
-fn comparison_alternative(min: int, context: ExprContext, list: bool, end: int) @Parser -> bool {
+fn comparison_alternative(min: int, context: ExprContext, end: int) @Parser -> bool {
     loop @diverge {
         if let Err(_) = nested_expression(min, context) { return false }
         if Parser::pos() >= end { return Parser::pos() == end }
-        if !list || !State::eat_text(",") { return false }
+        if !State::eat_text(",") { return false }
         State::skip_lines()
         recur()
     }
@@ -178,7 +153,7 @@ pkg fn parse_type_static_expr_allow_piped_in() @Parser -> !<ExprId, Diagnostic> 
 }
 
 pkg fn parse_range_bound_expr() @Parser -> !<ExprId, Diagnostic> {
-    parse_expression(9, ExprContext::(.{ static_only: true }))
+    parse_expression(PREC_RANGE + 1, ExprContext::(.{ static_only: true }))
 }
 
 pkg fn parse_static_unary() @Parser -> !<ExprId, Diagnostic> {
@@ -332,7 +307,7 @@ fn parse_prefix(context: ExprContext) @Parser -> !<ExprId, Diagnostic> {
         ))
     }
     let cur_k = State::current()._.kind
-    if cur_k == Kind::Minus || cur_k == Kind::Bang || cur_k == Kind::Tilde ||
+    if cur_k == Kind::Minus || cur_k == Kind::Bang ||
         (!context._.static_only && cur_k == Kind::Caret) {
         let tok_sp = State::bump_span()
         let op = State::owned_name_from_span(tok_sp)

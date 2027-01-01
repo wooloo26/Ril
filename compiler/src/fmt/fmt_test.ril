@@ -121,8 +121,8 @@ fn preserves_strings_tight_nominals_and_operators() -> () {
     ])
     Test::assert_eq(fmt_idempotent(nominals_src), nominals_src)
 
-    let ops_in = "fn bits(a: int, b: int) -> int {{\n    (a^b) + (a<<1) + (b>>1)\n}}\n"
-    let ops_exp = "fn bits(a: int, b: int) -> int {{\n    (a ^ b) + (a << 1) + (b >> 1)\n}}\n"
+    let ops_in = "fn bits(a: int, b: int) -> int {{\n    macro(bits {{ integer xor {{a}} {{b}} }})+1\n}}\n"
+    let ops_exp = "fn bits(a: int, b: int) -> int {{\n    macro(bits {{ integer xor {{a}} {{b}} }}) + 1\n}}\n"
     Test::assert_eq(fmt_idempotent(ops_in), ops_exp)
 }
 

@@ -235,9 +235,7 @@ impl<'a> Collector<'a> {
                             );
                         }
                     }
-                    "<<" | ">>" | "<<=" | ">>="
-                        if !self.program.proofs.proved_ops.contains(&span) =>
-                    {
+                    "<<" | ">>" if !self.program.proofs.proved_ops.contains(&span) => {
                         self.seed_in_ctx(
                             ctx,
                             BKind::Panic,

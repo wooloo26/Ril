@@ -1754,7 +1754,7 @@ fn expr_has_top_level_gt(ast: &Ast, expr_id: ExprId, ignore_outer_group: bool) -
     }
     match &ast.expr(expr_id).value {
         Expr::Binary { op, left, right } => {
-            matches!(op.value.as_str(), ">" | ">=" | ">>" | ">>=")
+            matches!(op.value.as_str(), ">" | ">=")
                 || expr_has_top_level_gt(ast, *left, false)
                 || expr_has_top_level_gt(ast, *right, false)
         }

@@ -353,19 +353,7 @@ impl Checker<'_> {
             fn visit_expr(&mut self, ast: &'ast lang_syntax::syntax::Ast, id: ExprId) {
                 match &ast.expr(id).value {
                     Expr::Binary { op, left, right } => {
-                        if matches!(
-                            op.value.as_str(),
-                            "=" | "+="
-                                | "-="
-                                | "*="
-                                | "/="
-                                | "%="
-                                | "<<="
-                                | ">>="
-                                | "&="
-                                | "|="
-                                | "^="
-                        ) {
+                        if matches!(op.value.as_str(), "=" | "+=" | "-=" | "*=" | "/=" | "%=") {
                             if op.value == "="
                                 && let Some((base, _)) =
                                     self.checker.is_map_indexed_write_in(self.file, *left)

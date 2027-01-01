@@ -2308,3 +2308,23 @@ pub fn restricted(value: 1..10) -> Failure {
     );
     Ok(())
 }
+
+#[test]
+fn compound_assignment_fixes_do_not_introduce_bit_operators() -> Result<(), String> {
+    let source = r"
+pub fn update(value: int, mask: int) -> int {
+    var flags = value
+    flags = macro(bits { integer or {flags} {mask} })
+    flags = flags + 1
+    flags
+}
+";
+    let mut report = run(source, &LintConfig::default())?;
+    report
+        .diagnostics
+        .retain(|finding| finding.rule == "prefer_compound_assign");
+    assert_eq!(report.diagnostics.len(), 1, "{report:?}");
+    let fixed = super::apply_safe_fixes(source, &report);
+    assert_eq!(fixed, source.replace("flags = flags + 1", "flags += 1"));
+    Ok(())
+}

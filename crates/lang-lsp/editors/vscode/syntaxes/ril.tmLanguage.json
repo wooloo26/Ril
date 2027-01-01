@@ -172,7 +172,7 @@
         },
         {
           "name": "keyword.operator.ril",
-          "match": "\\^=?|\\|>|\\?\\?|\\?\\.|\\?\\[|!=|!|~"
+          "match": "\\^|\\|>|\\?\\?|\\?\\.|\\?\\[|!=|!"
         },
         {
           "name": "constant.language.boolean.ril",

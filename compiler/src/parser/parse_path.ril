@@ -491,18 +491,15 @@ fn expression_generics() @Parser -> []GenericArg {
     defer? State::rollback(cp)
     let Ok(args) = parse_generic_args() else { return empty }
     State::commit(cp)
-    let shift = State::at_kind(Kind::Gt)
     let in_generic = match Parser::top_delimiter() {
         Some(d) -> d._.close == ">"
         None -> false
     }
-    if trial == None && (len(args) > 1 || shift) && !in_generic &&
-        !Array::any(args, type_only_argument) {
+    if trial == None && len(args) > 1 && !in_generic && !Array::any(args, type_only_argument) {
         Parser::push_choice(.{
             opening,
             closing: Parser::pos() - 1,
             depth: Parser::delimiters_len(),
-            shift,
         })
     }
     args

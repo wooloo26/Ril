@@ -586,10 +586,7 @@ impl Checker<'_> {
     ) -> Ty {
         let span = self.ast(env.ctx.file).expr(id).span;
         let name = op.value.as_str();
-        let assignment = matches!(
-            name,
-            "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "<<=" | ">>=" | "&=" | "|=" | "^="
-        );
+        let assignment = matches!(name, "=" | "+=" | "-=" | "*=" | "/=" | "%=");
         let ast = self.ast(env.ctx.file);
         let previous = env.flags.unrefined;
         let previous_map_store = env.flags.map_store;

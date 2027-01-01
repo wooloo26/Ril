@@ -633,7 +633,7 @@ let named = outer(f<T, U>(x: v))
 let call = outer((a<b, c>)(d))
 let comparisons = outer((a < b), c > (d))
 let a_shift = a < macro(bits { integer shift_right {b} 1 })
-let b_shift = (a<b>) > 1
+let comparison = a<b> > 1
 let tight = a<b && c> -d
 let loose = a < b && c > -d
 let cross = a<b
@@ -660,16 +660,67 @@ let v = outer(f<T, -- an argument or a separate expression
 let v = [f<T, U>(v)]
 -- ^ E0120
 
--- @case generic_angle_ambiguous_shift compile-fail E0120
-let v = a < b >> 1
+-- @case generic_close_then_comparison compile-pass
+let tight = a<b>>1
+let loose = a < b >> 1
+let spaced = a<b> > 1
+let greater_equal = a<b>>=1
+fn test() -> () { if a < b >> 1 { () } }
+
+-- @case generic_length_comparison_proves_the_index compile-pass stage=access
+fn read(values: []int, index: Nat) -> int where Len<values> > index {
+    values[index]
+}
+fn tight(values: []int, index: Nat) -> int where Len<values>>index {
+    values[index]
+}
+
+-- @case host_bit_complement_rejected compile-fail E0120
+fn invalid() -> () { ~value }
 -- ^ E0120
 
--- @case generic_angle_ambiguous_spaced_shift compile-fail E0120
-let v = a<b> > 1
+-- @case host_bit_and_rejected compile-fail E0120
+fn invalid() -> () { left & right }
 -- ^ E0120
 
--- @case generic_angle_ambiguous_in_condition compile-fail E0120
-fn f() -> () { if a < b >> 1 { () } }
+-- @case host_bit_or_rejected compile-fail E0120
+fn invalid() -> () { left | right }
+-- ^ E0120
+
+-- @case host_bit_xor_rejected compile-fail E0120
+fn invalid() -> () { left ^ right }
+-- ^ E0120
+
+-- @case host_bit_shift_left_rejected compile-fail E0123
+fn invalid() -> () { left << right }
+-- ^ E0123
+
+-- @case host_bit_shift_right_rejected compile-fail E0120
+fn invalid() -> () { left >> right }
+-- ^ E0120
+
+-- @case host_bit_and_assignment_rejected compile-fail E0120
+fn invalid() -> () { left &= right }
+-- ^ E0120
+
+-- @case host_bit_or_assignment_rejected compile-fail E0120
+fn invalid() -> () { left |= right }
+-- ^ E0120
+
+-- @case host_bit_xor_assignment_rejected compile-fail E0120
+fn invalid() -> () { left ^= right }
+-- ^ E0120
+
+-- @case host_bit_shift_left_assignment_rejected compile-fail E0120
+fn invalid() -> () { left <<= right }
+-- ^ E0120
+
+-- @case host_bit_shift_right_assignment_rejected compile-fail E0120
+fn invalid() -> () { left >>= right }
+-- ^ E0120
+
+-- @case static_bit_operation_requires_a_macro compile-fail E0120
+type Invalid = [size & 3]int
 -- ^ E0120
 
 -- @case macro_template_signature_and_body compile-pass stage=parse

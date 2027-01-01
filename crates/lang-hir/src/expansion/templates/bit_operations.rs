@@ -158,9 +158,12 @@ impl Evaluator<'_> {
                 let left = self.bit_operand(tree, left, environment, context)?;
                 let right = self.bit_operand(tree, right, environment, context)?;
                 let mut pieces = vec![open(), open(), left, close()];
-                operator.write(|kind, spelling, tight| {
-                    pieces.push(Piece::Inserted(kind, spelling.into(), tight, origin));
-                });
+                pieces.push(Piece::Inserted(
+                    Kind::BitOperation(operator),
+                    operator.spelling().into(),
+                    false,
+                    origin,
+                ));
                 pieces.extend([open(), right, close(), close()]);
                 pieces
             }

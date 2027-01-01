@@ -46,12 +46,11 @@ pub type nom Delimiter(.{
     angles: int,
 })
 
--- An accepted generic list that might also admit a comparison or shift.
+-- An accepted generic list that might also admit comma-separated comparisons.
 pub type AngleChoice = .{
     opening: int,
     closing: int,
     depth: Nat,
-    shift: bool,
 }
 
 -- Context flags governing expression parsing.
@@ -402,16 +401,6 @@ pub fn at_glue(a: Kind, b: Kind) @Parser -> bool {
     Cursor::is_glue_at(Parser::tokens(), Parser::pos(), a, b)
 }
 
-pub fn at_glue3(a: Kind, b: Kind, c: Kind) @Parser -> bool {
-    if !at_glue(a, b) {
-        return false
-    }
-    match peek_token(2) {
-        Some(t) -> t._.kind == c && t._.tight_left
-        None -> false
-    }
-}
-
 pub fn at_shared_mut() @Parser -> bool {
     at_glue(Kind::Caret, Kind::Keyword(Kw::Mut))
 }
@@ -603,27 +592,16 @@ pub fn separators() @Parser -> bool {
     }
 }
 
--- Peeks a binary operator (handling glued multi-token ops `<<=`, `>>=`, `<<`, `>>`, `<=`, `>=`, `??`).
-pub fn peek_binary_op() @Parser -> ?(str, 1..=3) {
-    -- Only inspect a second token for a possible compound operator.
+-- Ordered comparisons and coalescing can occupy two adjacent tokens.
+pub fn peek_binary_op() @Parser -> ?(str, 1..=2) {
     let op = match current()._.kind {
-        Kind::Lt if at_glue3(Kind::Lt, Kind::Lt, Kind::Eq) -> return Some("<<=", 3)
-        Kind::Lt if at_glue(Kind::Lt, Kind::Lt) -> return Some("<<", 2)
         Kind::Lt if at_glue(Kind::Lt, Kind::Eq) -> return Some("<=", 2)
         Kind::Lt -> "<"
-        Kind::Gt if let Some(trial) = Parser::angle_trial() &&
-            trial.shift &&
-            trial.closing == Parser::pos() -> return Some(">>", 2)
-        Kind::Gt if at_glue3(Kind::Gt, Kind::Gt, Kind::Eq) -> return Some(">>=", 3)
-        Kind::Gt if at_glue(Kind::Gt, Kind::Gt) -> return Some(">>", 2)
         Kind::Gt if at_glue(Kind::Gt, Kind::Eq) -> return Some(">=", 2)
         Kind::Gt -> ">"
         Kind::Question if at_glue(Kind::Question, Kind::Question) -> return Some("??", 2)
         Kind::PipePipe -> "||"
         Kind::AmpAmp -> "&&"
-        Kind::Pipe -> "|"
-        Kind::Caret if !at_shared_mut() -> "^"
-        Kind::Amp -> "&"
         Kind::EqEq -> "=="
         Kind::BangEq -> "!="
         Kind::Plus -> "+"
@@ -637,9 +615,6 @@ pub fn peek_binary_op() @Parser -> ?(str, 1..=3) {
         Kind::StarEq -> "*="
         Kind::SlashEq -> "/="
         Kind::PercentEq -> "%="
-        Kind::AmpEq -> "&="
-        Kind::PipeEq -> "|="
-        Kind::CaretEq -> "^="
         Kind::DotDot -> ".."
         Kind::DotDotEq -> "..="
         Kind::PipeGt -> "|>"
@@ -810,7 +785,6 @@ fn valid_after_expr_generic(after_idx: int) @Parser -> bool {
         | Kind::Bytes
         | Kind::RawBytes
         | Kind::Bang
-        | Kind::Tilde
         | Kind::DotDotDot -> false
         Kind::Keyword(kw) if kw != Kw::As && kw != Kw::Else && kw != Kw::Where -> false
         Kind::LeftParen | Kind::LeftBracket | Kind::DotLeftBrace if !next._.tight_left -> false

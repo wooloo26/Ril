@@ -818,10 +818,7 @@ impl Checker<'_> {
                 Some(())
             }
             Expr::Binary { op, left, right } => {
-                if matches!(
-                    op.value.as_str(),
-                    "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "<<=" | ">>=" | "&=" | "|=" | "^="
-                ) {
+                if matches!(op.value.as_str(), "=" | "+=" | "-=" | "*=" | "/=" | "%=") {
                     self.widen_step_expr(wctx, cur, *right, st)?;
                     if !cur.unsat {
                         self.step_assign_in_dbm(wctx.dctx, cur, &op.value, *left, *right);

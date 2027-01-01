@@ -875,15 +875,16 @@ fn angle_alternatives_require_two_complete_parses() -> () {
         "outer(f<T,U>(x: v))",
         "outer((a<b,c>)(d))",
         "outer((a < b), c > (d))",
-        "a < (b >> 1)",
-        "(a<b>) > 1",
+        "a<b>>1",
+        "a < b >> 1",
+        "a<b> > 1",
+        "a<b>>=1",
         "a<b && c> -d",
-        "f<{{ 16 >> 1 }}>(x)",
-        "word >>= 1",
-        "word <<= 1",
+        "f<{{ macro(bits {{ integer shift_right 16 1 }}) }}>(x)",
         "n >= 0 && n <= size",
-        "a ^ ^read()",
-        "a ^= b",
+        "!^ready()",
+        "value |> ^mut ^update",
+        "macro(bits {{ integer xor {{value}} {{^read()}} }})",
         "xs?[0] ?? 0",
     ]
     per accepted as text {
@@ -892,8 +893,6 @@ fn angle_alternatives_require_two_complete_parses() -> () {
     let rejected = [
         "outer(a<b,c>(d))",
         "outer(f < T, U >(v))",
-        "a < b >> 1",
-        "a<b> > 1",
         "a < = 1",
         "a > = 1",
         "a > > = 1",
@@ -902,4 +901,39 @@ fn angle_alternatives_require_two_complete_parses() -> () {
         let code = parse_err_code(182, "fn test() -> () {{ {text} }}", FileKind::Module)
         Test::assert_eq(code, Code::E0120)
     }
+}
+
+meta[Test::Case]
+fn bit_expressions_are_scoped_to_a_macro_body() -> () {
+    let accepted = [
+        "fn read(values: []int, size: Nat) -> int where Len<values> > size {{ values[size] }}",
+        "fn read(values: []int, size: Nat) -> int where Len<values>>size {{ values[size] }}",
+        "type Nested = Box<Box<int>>",
+        "fn call() -> () {{ forward(^mut value) }}",
+        "fn grouped() -> int {{ macro(bits {{ integer not {{value}} }}) }}",
+    ]
+    per accepted as text {
+        let _ = parse_ok(183, text, FileKind::Module)
+    }
+    let rejected = [
+        "~value",
+        "left & right",
+        "left | right",
+        "left ^ right",
+        "left >> right",
+        "left &= right",
+        "left |= right",
+        "left ^= right",
+        "left <<= right",
+        "left >>= right",
+    ]
+    per rejected as text {
+        let code = parse_err_code(184, "fn test() -> () {{ {text} }}", FileKind::Module)
+        Test::assert_eq(code, Code::E0120)
+    }
+    -- The second '<' opens a type quote that the closing brace cannot terminate.
+    Test::assert_eq(
+        parse_err_code(185, "fn invalid() -> () {{ left << right }}", FileKind::Module),
+        Code::E0123,
+    )
 }

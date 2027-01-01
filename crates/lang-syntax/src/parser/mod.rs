@@ -217,7 +217,6 @@ struct AngleChoice {
     opening: usize,
     closing: usize,
     depth: usize,
-    shift: bool,
 }
 
 #[derive(Default)]
@@ -404,13 +403,6 @@ impl<'a> Parser<'a> {
                 .is_some_and(|t| t.kind == b && t.tight_left)
     }
 
-    fn at_glue3(&self, a: Kind, b: Kind, c: Kind) -> bool {
-        self.at_glue(a, b)
-            && self
-                .peek_token(2)
-                .is_some_and(|t| t.kind == c && t.tight_left)
-    }
-
     fn at_shared_mut(&self) -> bool {
         self.at_glue(Kind::Caret, Kind::Keyword(Kw::Mut))
     }
@@ -446,25 +438,6 @@ impl<'a> Parser<'a> {
     }
 
     fn peek_binary_op(&self) -> Option<(&'static str, usize)> {
-        if self
-            .angles
-            .trial
-            .is_some_and(|choice| choice.shift && choice.closing == self.pos)
-        {
-            return Some((">>", 2));
-        }
-        if self.at_glue3(Kind::Lt, Kind::Lt, Kind::Eq) {
-            return Some(("<<=", 3));
-        }
-        if self.at_glue3(Kind::Gt, Kind::Gt, Kind::Eq) {
-            return Some((">>=", 3));
-        }
-        if self.at_glue(Kind::Lt, Kind::Lt) {
-            return Some(("<<", 2));
-        }
-        if self.at_glue(Kind::Gt, Kind::Gt) {
-            return Some((">>", 2));
-        }
         if self.at_glue(Kind::Lt, Kind::Eq) {
             return Some(("<=", 2));
         }
@@ -477,9 +450,7 @@ impl<'a> Parser<'a> {
         let op = match self.current().kind {
             Kind::PipePipe => "||",
             Kind::AmpAmp => "&&",
-            Kind::Pipe => "|",
-            Kind::Caret if !self.at_shared_mut() => "^",
-            Kind::Amp => "&",
+            Kind::BitOperation(operation) => operation.spelling(),
             Kind::EqEq => "==",
             Kind::BangEq => "!=",
             Kind::Lt => "<",
@@ -495,9 +466,6 @@ impl<'a> Parser<'a> {
             Kind::StarEq => "*=",
             Kind::SlashEq => "/=",
             Kind::PercentEq => "%=",
-            Kind::AmpEq => "&=",
-            Kind::PipeEq => "|=",
-            Kind::CaretEq => "^=",
             Kind::DotDot => "..",
             Kind::DotDotEq => "..=",
             Kind::PipeGt => "|>",
@@ -898,9 +866,8 @@ impl<'a> Parser<'a> {
             return Vec::new();
         };
         self.commit(cp);
-        let shift = self.at_kind(Kind::Gt);
         if self.angles.trial.is_none()
-            && (args.len() > 1 || shift)
+            && args.len() > 1
             && !self.delimiters.last().is_some_and(|d| d.close == ">")
             && !args.iter().any(|arg| match arg {
                 GenericArg::Type(id) => matches!(&self.ast.ty(*id).value, Type::Named(path)
@@ -913,7 +880,6 @@ impl<'a> Parser<'a> {
                 opening,
                 closing: self.pos - 1,
                 depth: self.delimiters.len(),
-                shift,
             });
         }
         args
@@ -987,7 +953,7 @@ impl<'a> Parser<'a> {
             | Kind::Bytes
             | Kind::RawBytes
             | Kind::Bang
-            | Kind::Tilde
+            | Kind::BitComplement
             | Kind::DotDotDot => false,
             Kind::Keyword(kw) if !matches!(kw, Kw::As | Kw::Else | Kw::Where) => false,
             Kind::LParen | Kind::LBracket | Kind::DotLBrace if !next.tight_left => false,

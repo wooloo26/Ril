@@ -1768,10 +1768,7 @@ impl<'a> Analyzer<'a> {
 }
 
 fn is_assignment(token: &str) -> bool {
-    matches!(
-        token,
-        "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | "<<=" | ">>="
-    )
+    matches!(token, "=" | "+=" | "-=" | "*=" | "/=" | "%=")
 }
 
 #[cfg(test)]

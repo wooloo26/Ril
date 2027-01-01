@@ -117,7 +117,7 @@ impl Checker<'_> {
                 }
                 match &ast.expr(id).value {
                     Expr::Binary { op, left, right }
-                        if matches!(op.value.as_str(), "=" | "+=" | "-=" | "*=" | "/=" | ">>=") =>
+                        if matches!(op.value.as_str(), "=" | "+=" | "-=" | "*=" | "/=") =>
                     {
                         if let Some(p) = self.checker.resolve_place_in(self.file, *left)
                             && self.seen.insert(p.clone())

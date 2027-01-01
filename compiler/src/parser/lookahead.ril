@@ -250,8 +250,8 @@ pkg fn prescan_bracket_type() @Parser -> BracketScan {
                 recur(idx + 1, p_depth + 1, a_depth)
             Kind::RightParen | Kind::RightBracket | Kind::RightBrace ->
                 recur(idx + 1, if p_depth > 0 { p_depth - 1 } else { 0 }, a_depth)
-            Kind::Lt if toks[idx]._.tight_left && !glue_at(idx, Kind::Lt, Kind::Eq) &&
-                !glue_at(idx, Kind::Lt, Kind::Lt) -> recur(idx + 1, p_depth, a_depth + 1)
+            Kind::Lt if toks[idx]._.tight_left && !glue_at(idx, Kind::Lt, Kind::Eq) ->
+                recur(idx + 1, p_depth, a_depth + 1)
             Kind::Gt if a_depth > 0 -> recur(idx + 1, p_depth, a_depth - 1)
             Kind::Colon if p_depth == 0 && a_depth == 0 -> BracketScan::(.{ has_colon: true })
             Kind::Semi if p_depth == 0 && a_depth == 0 -> BracketScan::(.{ has_semi: true })
@@ -281,7 +281,6 @@ pkg fn is_where_proof_start() @Parser -> bool {
         State::is_text("(") ||
         State::is_text("-") ||
         State::is_text("!") ||
-        State::is_text("~") ||
         State::is_text("<") {
         return true
     }
@@ -357,12 +356,10 @@ fn is_paren_expr_op_kind(k: Kind) -> bool {
         | Kind::Star
         | Kind::Slash
         | Kind::Percent
-        | Kind::Amp
         | Kind::EqEq
         | Kind::BangEq
         | Kind::AmpAmp
         | Kind::PipePipe
-        | Kind::Tilde
         | Kind::Keyword(Kw::In) -> true
         _ -> false
     }

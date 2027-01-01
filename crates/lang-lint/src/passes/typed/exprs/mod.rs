@@ -178,10 +178,7 @@ pub(in crate::passes::typed) fn walk_expr(
                     left: bin_l,
                     right: bin_r,
                 } = &ast.expr(*right).value
-                && matches!(
-                    rhs_op.value.as_str(),
-                    "+" | "-" | "*" | "/" | "%" | "&" | "|" | "^" | "<<" | ">>"
-                )
+                && matches!(rhs_op.value.as_str(), "+" | "-" | "*" | "/" | "%")
                 && is_simple_place(ast, *bin_l)
             {
                 let bin_l_span = ast.expr(*bin_l).span;

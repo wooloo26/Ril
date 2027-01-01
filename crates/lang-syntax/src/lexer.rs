@@ -291,6 +291,31 @@ pub fn is_canonical_constant(word: &str) -> bool {
         })
 }
 
+/// Integer operations created by a checked expression builder. The lexer
+/// never produces an operation, so its spelling cannot compete with a
+/// comparison, pattern separator, propagation or type argument.
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+#[repr(u8)]
+pub enum BitOperator {
+    And,
+    Or,
+    Xor,
+    ShiftLeft,
+    ShiftRight,
+}
+
+impl BitOperator {
+    pub const fn spelling(self) -> &'static str {
+        match self {
+            Self::And => "&",
+            Self::Or => "|",
+            Self::Xor => "^",
+            Self::ShiftLeft => "<<",
+            Self::ShiftRight => ">>",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u8)]
 pub enum Kind {
@@ -363,6 +388,8 @@ pub enum Kind {
     TemplateIteration,
     TemplateSelection,
     TemplateIdentifier,
+    BitOperation(BitOperator),
+    BitComplement,
     // Line break, error recovery, EOF
     Newline,
     Unknown,
@@ -866,8 +893,7 @@ impl Lexer<'_> {
         // - Keep unambiguous multi-char tokens (`.{`, `::`, `->`, `|>`, `..`, `..=`, `...`,
         //   `==`, `!=`, `&&`, `||`, `+=`..`^=`).
         // - Keep `<`, `>`, `!`, `?`, `^` atomic so generic angles, `!<`, `?.`, `??`, `^mut`,
-        //   `<<`, `>>`, `<=`, `>=`, `<<=`, `>>=` compose cleanly in the parser cursor with zero
-        //   token splitting.
+        //   `<=` and `>=` compose cleanly with no token splitting.
         const MULTI_CHAR: &[(&str, Kind)] = &[
             ("...", Kind::DotDotDot),
             ("..=", Kind::DotDotEq),

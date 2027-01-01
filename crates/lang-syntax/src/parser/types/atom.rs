@@ -274,12 +274,12 @@ impl Parser<'_> {
                     | Kind::Star
                     | Kind::Slash
                     | Kind::Percent
-                    | Kind::Amp
+                    | Kind::BitOperation(_)
                     | Kind::EqEq
                     | Kind::BangEq
                     | Kind::AmpAmp
                     | Kind::PipePipe
-                    | Kind::Tilde
+                    | Kind::BitComplement
                     | Kind::Keyword(Kw::In) => {
                         has_expr_op = true;
                     }

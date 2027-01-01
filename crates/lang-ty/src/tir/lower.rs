@@ -655,36 +655,6 @@ impl<'a> TirLowerer<'a> {
                         value: rhs,
                         proved_small_shift,
                     },
-                    "&=" => TirExpr::Assign {
-                        target: lhs,
-                        op: TirAssignOp::Compound(TirBinaryOp::BitAnd),
-                        value: rhs,
-                        proved_small_shift,
-                    },
-                    "|=" => TirExpr::Assign {
-                        target: lhs,
-                        op: TirAssignOp::Compound(TirBinaryOp::BitOr),
-                        value: rhs,
-                        proved_small_shift,
-                    },
-                    "^=" => TirExpr::Assign {
-                        target: lhs,
-                        op: TirAssignOp::Compound(TirBinaryOp::BitXor),
-                        value: rhs,
-                        proved_small_shift,
-                    },
-                    "<<=" => TirExpr::Assign {
-                        target: lhs,
-                        op: TirAssignOp::Compound(TirBinaryOp::Shl),
-                        value: rhs,
-                        proved_small_shift,
-                    },
-                    ">>=" => TirExpr::Assign {
-                        target: lhs,
-                        op: TirAssignOp::Compound(TirBinaryOp::Shr),
-                        value: rhs,
-                        proved_small_shift,
-                    },
                     token => {
                         if let Some(bop) = parse_binary_op(token) {
                             TirExpr::Binary {

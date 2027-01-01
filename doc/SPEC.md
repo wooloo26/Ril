@@ -256,7 +256,7 @@ fn read_label(raw: str) -> !<str, str> {
 ```
 
 - **Line continuation**: A newline does **not** emit `Separator` when:
-  - the previous token is an operator (`+`, `-`, `*`, `/`, `%`, `&`, `|`, `^`, `<<`, `>>`, `==`, `!=`, `<`, `<=`, `>`, `>=`, `&&`, `||`, `|>`, `as`, `??`, `=`, `+=`, `-=`, `*=`, `/=`, `%=`, `&=`, `|=`, `^=`, `<<=`, `>>=`, `->`, `:`, `,`, `.`, `?.`, `::`);
+  - the previous token is an operator (`+`, `-`, `*`, `/`, `%`, `^`, `==`, `!=`, `<`, `<=`, `>`, `>=`, `&&`, `||`, `|>`, `as`, `??`, `=`, `+=`, `-=`, `*=`, `/=`, `%=`, `->`, `:`, `,`, `.`, `?.`, `::`);
   - inside unclosed `( ... )`, `[ ... ]`, `.{ ... }`, or committed `< ... >` / `!< ... >`;
   - the next line starts with `.field` / `._` / `.[` (not `.{`), `?.field` / `?._`, `|>`, `as`, `??`, `else`, `@`, `&`, `->`, `|` (in type unions and or-patterns), or signature `where` (`use`, `with`, and `defer` never continue a preceding line; inside `{ ... }`, `where` opens `BlockWhereClause`).
 - **Tight lexical attachment** (no intervening whitespace or newline):
@@ -267,7 +267,7 @@ fn read_label(raw: str) -> !<str, str> {
   - Type, pattern and effect positions commit to `<...>`. At the start of an operand, `<T>` quotes a type. After a name, the expression parser tries a complete generic argument list. Horizontal space before `<` has no bearing on this decision. A following call or index still requires tight attachment.
   - `a<b && c> -d` and `a < b && c > -d` are the same conjunction. Closing a generic list or a result type consumes one `>` at a time, so `F<Len<Pre<xs>>>` nests normally.
   - When the whole expression admits both readings, the parser requires grouping (`E0120`). A comma separates expressions only in a context that allows another item. `let r = f<T, U>(x)`, `outer(f<int, str>(x))` and `outer(f<T, @E>(x))` are unambiguous. In `outer(a<b, c>(d))` the choices are `outer((a<b, c>)(d))` and `outer((a < b), c > (d))`. This decision precedes name resolution.
-  - When `>` can close a generic list or begin a shift, group the intended operation. Both `a < b >> 1` and `a<b> > 1` require `a < (b >> 1)` or `(a<b>) > 1`. The same rule applies to static proofs such as `(Len<xs>) > 0`.
+  - A completed generic list can be followed immediately by a comparison. `a<b>>1`, `a < b >> 1`, and `a<b> > 1` each compare the specialized value with `1`. In a static contract, `Len<values> > index` and `Len<values>>index` are equivalent. For a right shift within a comparison write `a < macro(bits { integer shift_right {b} 1 })`.
 
 ### Syntactic Diagnostic Conditions
 
@@ -550,13 +550,10 @@ ParenTypeOrStaticExpr ::= TupleType
 TypeStaticExpr        ::= StaticLogicalOr
 StaticLogicalOr       ::= StaticLogicalAnd { "||" StaticLogicalAnd }
 StaticLogicalAnd      ::= StaticComparison { "&&" StaticComparison }
-StaticComparison      ::= StaticBitXor [ RelOperator StaticBitXor ]
-StaticBitXor          ::= StaticBitAnd { "^" StaticBitAnd }
-StaticBitAnd          ::= StaticShift { "&" StaticShift }
-StaticShift           ::= StaticAdd { ( "<<" | ">>" ) StaticAdd }
+StaticComparison      ::= StaticAdd [ RelOperator StaticAdd ]
 StaticAdd             ::= StaticMul { ( "+" | "-" ) StaticMul }
 StaticMul             ::= StaticUnary { ( "*" | "/" | "%" ) StaticUnary }
-StaticUnary           ::= ( "-" | "!" | "~" ) StaticUnary | StaticPostfix
+StaticUnary           ::= ( "-" | "!" ) StaticUnary | StaticPostfix
 StaticPostfix         ::= StaticPrimary { "(" [ ArgumentList ] ")" | "[" Expression "]" | "." ( FieldLabel | TupleIndex | Wildcard ) }
 StaticPrimary         ::= Literal | QualifiedName [ GenericArgs ] | "(" TypeStaticExpr ")" | MacroInvocation
 ResultType            ::= "!<" TypeExpression "," TypeExpression [ "," ] ">"
@@ -937,7 +934,7 @@ let _: bool = demo_dependent(443, ["k": 10], "k") == 485
 
 1. **Inline Refinement Types, Refinement Lambdas & Type-Level Pipelines (`A |> P`, `A |> F`, `A |> expr`, `A |> \x -> expr`)**:
    - `|>` threads a type left-to-right just like value pipelines. When the RHS is a type-returning `type` function `F`, `A |> F` applies `F<A>` (and `A |> F<Args...>` applies `F<A, Args...>`, chaining as `T |> WrapA |> WrapB`).
-   - When the RHS is a `bool`-returning `type` function `P`, static boolean expression `expr`, or refinement lambda `\x -> expr` binding the subject value `x`, it refines `A` (also valid on static kinds `Type |> Meta::Record`). Inside `<...>` generic argument lists or `<type>` quotes, top-level `>`, `>=`, and `>>` operators in a bare `RefinementPred` require enclosing `(...)` (e.g. `Foo<int |> (x > 0)>`, `Foo<int |> (\x -> x >= 0)>`). Applying a type transformer after a value refinement requires grouping parentheses (`(int |> NonZero) |> Wrap`).
+   - When the RHS is a `bool`-returning `type` function `P`, static boolean expression `expr`, or refinement lambda `\x -> expr` binding the subject value `x`, it refines `A` (also valid on static kinds `Type |> Meta::Record`). Inside `<...>` generic argument lists or `<type>` quotes, top-level `>` and `>=` operators in a bare `RefinementPred` require enclosing `(...)` (e.g. `Foo<int |> (x > 0)>`, `Foo<int |> (\x -> x >= 0)>`). Applying a type transformer after a value refinement requires grouping parentheses (`(int |> NonZero) |> Wrap`).
 2. **Range Types (`a..b`, `a..=b`, `a..`, `..b`, `..=b`)**:
    - First-class integer and finite `f64` interval types (`0..n`, `0.0..=1.0`; `std/core` exports `Nat = 0..` and `Positive = 1..`; `f64` ranges imply `Finite`). Bare `..` fails `E0120`; `..` does not scan across a newline for an upper bound; `..=` requires an upper bound; `meta let` constants are valid bounds.
    - Symbolic empty ranges (e.g. `lo..hi` when `lo == hi`) are well-formed and stay subtypes only of their base type (`5..2 <: int`). Contradictory `None` / empty-domain guards are flagged by the `redundant_bounds_check` lint; containers over empty element types (`[](5..2)`, `?(5..2)`) remain satisfiable (implying `Len == 0` / `None`).
@@ -1192,20 +1189,16 @@ Array::push(mut views, ref fixed_doc)
 | Precedence (high → low) | Operators / forms | Associativity |
 | :---: | :--- | :---: |
 | 1 | `.` `?.` `f(...)` `Tag(...)` `f \...` `a[i]` `a?[i]` `Type.{...}` `::` | Left |
-| 2 | Unary `-` `!` `~` `^` `ref e` `^mut e` | Right |
+| 2 | Unary `-` `!` `^` `ref e` `^mut e` | Right |
 | 3 | `*` `/` `%` | Left |
 | 4 | `+` `-` | Left |
-| 5 | `<<` `>>` | Left |
-| 6 | `&` | Left |
-| 7 | `^` | Left |
-| 8 | `\|` | Left |
-| 9 | `..` `..=` | Non-associative |
-| 10 | `\|>` `\|> ref` `\|> mut` `\|> ^mut` (with optional `^` before the target), `e as SupType` | Left |
-| 11 | `==` `!=` `<` `<=` `>` `>=` | Non-associative |
-| 12 | `&&` | Left (short-circuit) |
-| 13 | `\|\|` | Left (short-circuit) |
-| 14 | `??` | Right (short-circuit) |
-| 15 | `=` `+=` `-=` `*=` `/=` `%=` `&=` `\|=` `^=` `<<=` `>>=` | Non-associative (`E0120`) |
+| 5 | `..` `..=` | Non-associative |
+| 6 | `\|>` `\|> ref` `\|> mut` `\|> ^mut` (with optional `^` before the target), `e as SupType` | Left |
+| 7 | `==` `!=` `<` `<=` `>` `>=` | Non-associative |
+| 8 | `&&` | Left (short-circuit) |
+| 9 | `\|\|` | Left (short-circuit) |
+| 10 | `??` | Right (short-circuit) |
+| 11 | `=` `+=` `-=` `*=` `/=` `%=` | Non-associative (`E0120`) |
 
 *(Note: `let ... else` is a `Statement` form, and `where` (`BlockWhereClause`) is a trailing `Block` clause rather than an expression operator.)*
 
@@ -1226,27 +1219,22 @@ AssignmentExpr           ::= AssignTarget AssignmentOperator Expression
                            | FallbackExpr
 AssignTarget             ::= ValueName | MemberExpr | IndexExpr
 AssignmentOperator       ::= "=" | "+=" | "-=" | "*=" | "/=" | "%="
-                           | "&=" | "|=" | "^=" | "<<=" | ">>="
 FallbackExpr             ::= LogicalOrExpr [ "??" ( FallbackExpr | AnonFnExpr | AccessorExpr ) ]
 LogicalOrExpr            ::= LogicalAndExpr { "||" LogicalAndExpr }
 LogicalAndExpr           ::= ComparisonExpr { "&&" ComparisonExpr }
 ComparisonExpr           ::= PipelineExpr [ RelOperator PipelineExpr ]
 RelOperator              ::= "==" | "!=" | "<" | "<=" | ">" | ">="
-PipelineExpr             ::= BitwiseOrExpr { PipelineStep }
+PipelineExpr             ::= AdditiveExpr { PipelineStep }
 PipelineStep             ::= "|>" [ ArgumentMode ] [ "^" ] ( AnonFnExpr | AccessorExpr | PipelineTarget [ TrailingClosure ] )
                            | "|>" ( InPipelineStep | DerivePipelineStep )
                            | "as" TypeReference
 InPipelineStep           ::= "in" "(" ( RangeExpr | Expression ) ")"
 DerivePipelineStep       ::= "derive" "(" ( ValueName | Wildcard ) [ "," ] ")" Block
-RangeExpr                ::= BitwiseOrExpr [ ( ".." | "..=" ) BitwiseOrExpr ]
-SliceRangeExpr           ::= [ BitwiseOrExpr ] ( ".." | "..=" ) [ BitwiseOrExpr ]
-BitwiseOrExpr            ::= BitwiseXorExpr { "|" BitwiseXorExpr }
-BitwiseXorExpr           ::= BitwiseAndExpr { "^" BitwiseAndExpr }
-BitwiseAndExpr           ::= ShiftExpr { "&" ShiftExpr }
-ShiftExpr                ::= AdditiveExpr { ( "<<" | ">>" ) AdditiveExpr }
+RangeExpr                ::= AdditiveExpr [ ( ".." | "..=" ) AdditiveExpr ]
+SliceRangeExpr           ::= [ AdditiveExpr ] ( ".." | "..=" ) [ AdditiveExpr ]
 AdditiveExpr             ::= MultiplicativeExpr { ( "+" | "-" ) MultiplicativeExpr }
 MultiplicativeExpr       ::= UnaryExpr { ( "*" | "/" | "%" ) UnaryExpr }
-UnaryExpr                ::= ( "-" | "!" | "~" | "^" ) UnaryExpr
+UnaryExpr                ::= ( "-" | "!" | "^" ) UnaryExpr
                            | ObserveExpr
                            | SharingExpr
                            | PostfixExpr
@@ -1430,7 +1418,7 @@ let _: bool = String::decode_utf8(bytes"\xC0\xAF") == None
 
 ### Pipeline and Fallible Operators
 
-Prefix `^` binds after a postfix chain and before multiplication. Thus `^read().name` means `^(read().name)`. To propagate before projection, write `(^read()).name` or `(raw |> ^parse).name`. In operand position the compound `^mut` denotes shared access. Between operands `^` remains integer XOR. The form `!^check()` propagates first, then negates the successful boolean. The same propagation rules apply to `with ^setup() as value`.
+Prefix `^` binds after a postfix chain and before multiplication. Thus `^read().name` means `^(read().name)`. To propagate before projection, write `(^read()).name` or `(raw |> ^parse).name`. In operand position the compound `^mut` denotes shared access. The form `!^check()` propagates first, then negates the successful boolean. The same propagation rules apply to `with ^setup() as value`.
 
 ```ril
 type Config = .{ host: ?str }
@@ -1799,8 +1787,8 @@ LiteralPattern       ::= [ "-" ] NumericPattern | StringLiteral | RawStringLiter
                        | ByteStringLiteral | "true" | "false"
 NumericPattern       ::= IntLiteral | FloatLiteral
 WildcardPattern      ::= "_"
-RangePattern         ::= BitwiseOrExpr ( ".." | "..=" ) [ BitwiseOrExpr ]
-                       | ( ".." | "..=" ) BitwiseOrExpr
+RangePattern         ::= AdditiveExpr ( ".." | "..=" ) [ AdditiveExpr ]
+                       | ( ".." | "..=" ) AdditiveExpr
 ```
 
 ### Flow-Sensitive Type Narrowing
@@ -3392,7 +3380,7 @@ test_proofs()
 - **Five irreducible erased primitives (`E0810`)**: `std/core` defines five irreducible erased built-in type functions — `Len<xs>`, `Pre<x>`, `pkg KeyIn<key, c>` (exposed via the keyword `in(k, c)` / `k |> in(c)`), `IsTag<x, tag>`, and `All<xs, P>` — atop which standard refinement aliases and predicates (`Nat`, `Positive`, `U8`–`U64`, `I8`–`I64`, `NonZero`, `NonEmpty`, `InBounds`, `WithinLen`, `SameLen`, `LenEquals` in `std/core.ril`; `Float::Finite`, `Float::NonNaN`, `Float::UnitInterval` in `std/float.ril`; `String::UnicodeScalar` in `std/string.ril`) are self-hosted. Calling erased `type` functions at runtime fails `E0810`.
 - **Ground vs. symbolic static evaluation (`E0313`, `E0810`, `E0811`, `E0814`)**:
   - *Ground mode* (all-constant arguments): evaluates concretely under the step budget (`E0811`/`E0830`/`E0831` hard-abort compilation, never folding to `false`/`unsat`).
-  - *Symbolic mode* (runtime symbols or `0`-quantity indices): executes in the acyclic total fragment (`E0313` recursion cycles, `E0810` `panic`/`assert`, `E0361` `/`/`%`/`<<`/`>>`, `E0814` non-constant `meta fn` args or runtime-symbol base-type branching). Static `<...>` arguments accept pure static expressions (parenthesize `>`/`>=`/`>>`).
+  - *Symbolic mode* (runtime symbols or `0`-quantity indices): executes in the acyclic total fragment (`E0313` recursion cycles, `E0810` `panic`/`assert`, `E0361` for division, remainder or an integer shift outside its proved domain, `E0814` non-constant `meta fn` args or runtime-symbol base-type branching). Static `<...>` arguments accept pure static expressions (parenthesize `>` and `>=`).
 - **Nominal & mapped sum construction in `type fn` (`-> [linear] type[(sub|pkg)] nom | sum`, `E0308`, `E0318`, `E0625`)**:
   - `type fn Name<Params...> -> [linear] type[(sub|pkg)] nom { <RepType> }` defines a generative nominal type constructor whose representation type is computed by the body (including dependent refinements such as `type fn Matrix<r: Positive, c: Positive> -> type nom { let total = r * c; <[total]f64> }`), wrapped with `Name<...>::(...)` and unwrapped with `._` under the declared `sub`/`pkg` visibility and optional `linear` discipline.
   - `type fn Name<Params...> -> [linear] type[(sub|pkg)] sum { <sum { ... }> }` defines a generative algebraic sum type constructor whose variants come from static `<sum { ... }>` literals (combining static cases, spreads, and mapped comprehensions `per expr as pat -> ("Tag")(Payload)`). `<sum { ... }>` is permitted solely as the return of a `type fn ... -> type sum` (`E0318` elsewhere), and `->` GADT result annotations are prohibited inside `<sum { ... }>` (`E0120`).

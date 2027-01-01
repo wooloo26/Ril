@@ -1246,10 +1246,8 @@ fn expr_has_runtime_action(
             op.value == "^" || expr_has_runtime_action(typed, analysis, ast, *value)
         }
         Expr::Binary { op, left, right } => {
-            matches!(
-                op.value.as_str(),
-                "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | "<<=" | ">>="
-            ) || expr_has_runtime_action(typed, analysis, ast, *left)
+            matches!(op.value.as_str(), "=" | "+=" | "-=" | "*=" | "/=" | "%=")
+                || expr_has_runtime_action(typed, analysis, ast, *left)
                 || expr_has_runtime_action(typed, analysis, ast, *right)
         }
         Expr::Call { callee, args } => {
@@ -1356,10 +1354,8 @@ fn is_observationally_pure_expr(
     match &ast.expr(expr_id).value {
         Expr::Path(_) | Expr::Literal(_) | Expr::Unit => true,
         Expr::Binary { op, left, right } => {
-            !matches!(
-                op.value.as_str(),
-                "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | "<<=" | ">>="
-            ) && !matches!(op.value.as_str(), "/" | "%" | "<<" | ">>")
+            !matches!(op.value.as_str(), "=" | "+=" | "-=" | "*=" | "/=" | "%=")
+                && !matches!(op.value.as_str(), "/" | "%" | "<<" | ">>")
                 && is_observationally_pure_expr(typed, analysis, ast, *left)
                 && is_observationally_pure_expr(typed, analysis, ast, *right)
         }

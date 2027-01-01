@@ -38,24 +38,20 @@ enum Assoc {
 
 const PIPE: u8 = 6;
 pub(super) const RANGE: u8 = 7;
-const UNARY: u8 = 14;
+const UNARY: u8 = 10;
 
 fn precedence(op: &str) -> Option<(u8, Assoc)> {
     use Assoc::{Left, Non, Right};
     Some(match op {
-        "*" | "/" | "%" => (13, Left),
-        "+" | "-" => (12, Left),
-        "<<" | ">>" => (11, Left),
-        "&" => (10, Left),
-        "^" => (9, Left),
-        "|" => (8, Left),
+        "*" | "/" | "%" => (9, Left),
+        "+" | "-" => (8, Left),
         ".." | "..=" => (RANGE, Non),
         "|>" | "as" => (PIPE, Left),
         "==" | "!=" | "<" | "<=" | ">" | ">=" => (5, Non),
         "&&" => (4, Left),
         "||" => (3, Left),
         "??" => (2, Right),
-        "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | "<<=" | ">>=" => (1, Non),
+        "=" | "+=" | "-=" | "*=" | "/=" | "%=" => (1, Non),
         _ => return None,
     })
 }
@@ -69,7 +65,7 @@ impl Parser<'_> {
         self.checked_expr(1, ExprContext::default(), true)
     }
 
-    /// Retry only the expression that owns a possible comma or shift.
+    /// Retry only the expression that owns a possible argument-list comma.
     /// Suppress further trials while replaying and accept an alternative
     /// only if it consumes the entire original expression in this context.
     fn checked_expr(&mut self, min: u8, context: ExprContext, list: bool) -> Result<ExprId> {
@@ -85,9 +81,7 @@ impl Parser<'_> {
             let Some(choice) = self.angles.choices.pop() else {
                 break;
             };
-            if choice.depth != self.delimiters.len()
-                || !(choice.shift || list && !self.at_kind(Kind::Colon))
-            {
+            if choice.depth != self.delimiters.len() || !list || self.at_kind(Kind::Colon) {
                 continue;
             }
             let end = self.pos;
@@ -95,7 +89,7 @@ impl Parser<'_> {
             self.pos = start;
             self.last = last;
             self.angles.trial = Some(choice);
-            let complete = self.comparison_alternative(min, context, list, end);
+            let complete = self.comparison_alternative(min, context, end);
             self.angles.trial = None;
             self.rollback(cp);
             if complete {
@@ -105,24 +99,14 @@ impl Parser<'_> {
                 return Err(self.error(
                     Code::E0120,
                     opening.join(closing),
-                    if choice.shift {
-                        "ambiguous angle brackets and shift, group as 'a < (b >> c)' or '(a<b>) > c'"
-                    } else {
-                        "ambiguous angle brackets and comparisons, group as '(a<b, c>)(d)' or '(a < b), c > (d)'"
-                    },
+                    "ambiguous angle brackets and comparisons, group as '(a<b, c>)(d)' or '(a < b), c > (d)'",
                 ));
             }
         }
         parsed
     }
 
-    fn comparison_alternative(
-        &mut self,
-        min: u8,
-        context: ExprContext,
-        list: bool,
-        end: usize,
-    ) -> bool {
+    fn comparison_alternative(&mut self, min: u8, context: ExprContext, end: usize) -> bool {
         loop {
             if self.nested(|p| p.expr_inner(min, context)).is_err() {
                 return false;
@@ -130,7 +114,7 @@ impl Parser<'_> {
             if self.pos >= end {
                 return self.pos == end;
             }
-            if !list || !self.eat(",") {
+            if !self.eat(",") {
                 return false;
             }
             self.skip_lines();
@@ -139,7 +123,7 @@ impl Parser<'_> {
 
     /// Restricted static expression grammar for `(TypeStaticExpr)` and `[TypeStaticExpr]T`.
     /// Forbids top-level `|`, `..`, `..=`, `|>`, `as`, `??`, assignments, blocks, and closures.
-    /// Inside `<...>` delimiters, top-level `>`, `>=`, and `>>` stop parsing so angle brackets close cleanly.
+    /// Inside `<...>` delimiters, top-level `>` and `>=` stop parsing so angle brackets close cleanly.
     pub(in crate::parser) fn type_static_expr(&mut self) -> Result<ExprId> {
         let angle = self.delimiters.last().is_some_and(|d| d.close == ">");
         self.expression(
@@ -182,7 +166,7 @@ impl Parser<'_> {
 
     pub(in crate::parser) fn range_bound_expr(&mut self) -> Result<ExprId> {
         self.expression(
-            9,
+            RANGE + 1,
             ExprContext {
                 static_only: true,
                 ..ExprContext::default()
@@ -245,26 +229,18 @@ impl Parser<'_> {
             if context.static_only
                 && (matches!(
                     op_str,
-                    "|" | ".."
-                        | "..="
-                        | "as"
-                        | "??"
-                        | "="
-                        | "+="
-                        | "-="
-                        | "*="
-                        | "/="
-                        | "%="
-                        | "&="
-                        | "|="
-                        | "^="
-                        | "<<="
-                        | ">>="
+                    ".." | "..=" | "as" | "??" | "=" | "+=" | "-=" | "*=" | "/=" | "%="
                 ) || (op_str == "|>" && !(context.allow_piped_in && self.peek_pipe_gt_is_in())))
             {
                 break;
             }
-            let Some((power, assoc)) = precedence(op_str) else {
+            // Builder operands are structurally delimited. No source
+            // precedence or associativity is assigned to their operations.
+            let (power, assoc) = if matches!(self.current().kind, Kind::BitOperation(_)) {
+                (RANGE + 1, Assoc::Non)
+            } else if let Some(binding) = precedence(op_str) {
+                binding
+            } else {
                 break;
             };
             if power < min {
@@ -413,8 +389,10 @@ impl Parser<'_> {
         }
         // ^mut is a mode. A standalone caret at the start of an operand
         // propagates the entire following unary expression.
-        if matches!(self.current().kind, Kind::Minus | Kind::Bang | Kind::Tilde)
-            || (!context.static_only && self.at_kind(Kind::Caret))
+        if matches!(
+            self.current().kind,
+            Kind::Minus | Kind::Bang | Kind::BitComplement
+        ) || (!context.static_only && self.at_kind(Kind::Caret))
         {
             let token = self.bump();
             let op = self.owned(token);

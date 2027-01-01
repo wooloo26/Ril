@@ -52,10 +52,7 @@ impl Checker<'_> {
             }
             Expr::Binary { op, left, right } => {
                 let op = op.value.as_str();
-                if matches!(
-                    op,
-                    "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | ">>=" | "<<="
-                ) {
+                if matches!(op, "=" | "+=" | "-=" | "*=" | "/=" | "%=") {
                     let place = self.eval_place(env, slots, *left, fuel)?;
                     let current = if op == "=" {
                         None

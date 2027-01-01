@@ -73,14 +73,7 @@ pub struct Argument {
     pub required_width: Option<usize>,
 }
 
-#[derive(Debug, Clone, Copy, Eq, PartialEq)]
-pub enum Operator {
-    And,
-    Or,
-    Xor,
-    ShiftLeft,
-    ShiftRight,
-}
+pub use lang_syntax::lexer::BitOperator as Operator;
 
 #[derive(Debug, Eq, PartialEq)]
 pub enum Expression {

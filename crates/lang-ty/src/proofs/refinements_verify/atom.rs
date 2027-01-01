@@ -473,66 +473,6 @@ impl Checker<'_> {
             "/=" if expected_ty.erased_base() == Ty::Int => {
                 Self::constrain_division(&mut scratch, &new_atom, old_atom, r_atom);
             }
-            ">>=" => {
-                Self::constrain_right_shift(&mut scratch, &new_atom, old_atom, r_atom);
-            }
-            "&=" | "|=" | "^=" => {
-                if let (Some(lv), Some(rv)) = (scratch.exact(&old_atom), scratch.exact(&r_atom)) {
-                    let res = match op {
-                        "&=" => Some(lv & rv),
-                        "|=" => Some(lv | rv),
-                        "^=" => Some(lv ^ rv),
-                        _ => None,
-                    };
-                    if let Some(v) = res {
-                        scratch.add_eq(new_atom.clone(), Atom::Zero, v);
-                    }
-                } else {
-                    let l_lo = scratch.lb(&old_atom);
-                    let l_hi = scratch.ub(&old_atom);
-                    let r_lo = scratch.lb(&r_atom);
-                    let r_hi = scratch.ub(&r_atom);
-                    match op {
-                        "&=" => {
-                            if l_lo.is_some_and(|v| v >= 0) || r_lo.is_some_and(|v| v >= 0) {
-                                scratch.add_le(Atom::Zero, new_atom.clone(), 0);
-                            }
-                            if let (Some(lo), Some(hi)) = (l_lo, l_hi)
-                                && lo >= 0
-                            {
-                                scratch.add_le(new_atom.clone(), Atom::Zero, hi);
-                            }
-                            if let (Some(lo), Some(hi)) = (r_lo, r_hi)
-                                && lo >= 0
-                            {
-                                scratch.add_le(new_atom.clone(), Atom::Zero, hi);
-                            }
-                        }
-                        "|=" | "^=" => {
-                            if let (Some(ll), Some(lh), Some(rl), Some(rh)) =
-                                (l_lo, l_hi, r_lo, r_hi)
-                                && ll >= 0
-                                && rl >= 0
-                            {
-                                let max_u = (lh.max(rh)) as u128;
-                                let mask = if max_u == 0 {
-                                    0i128
-                                } else {
-                                    let bits = 128 - max_u.leading_zeros();
-                                    if bits < 127 {
-                                        ((1u128 << bits) - 1) as i128
-                                    } else {
-                                        i128::MAX
-                                    }
-                                };
-                                scratch.add_le(Atom::Zero, new_atom.clone(), 0);
-                                scratch.add_le(new_atom.clone(), Atom::Zero, mask);
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-            }
             _ => {
                 // Other compound assignments (*=, %=): `new_atom` is unconstrained
                 // unless constant-folded, safely rejecting unproved updates.

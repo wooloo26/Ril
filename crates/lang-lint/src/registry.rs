@@ -134,7 +134,7 @@ pub const ERASING_OP: LintDescriptor = LintDescriptor {
     category: LintCategory::Correctness,
     default_level: LintLevel::Warn,
     stage: LintStage::Typed,
-    summary: "Pure integer operation that always evaluates to zero (`x * 0`, `x & 0`, `x ^ x`, `x - x`)",
+    summary: "Pure integer operation that always yields zero, such as `x * 0` or `x - x`",
     fix_safety: None,
     tags: NO_TAGS,
     is_pedantic: false,

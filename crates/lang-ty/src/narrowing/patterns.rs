@@ -1510,10 +1510,7 @@ impl Checker<'_> {
         let ast = self.ast(env.ctx.file);
         match &ast.expr(expr).value {
             Expr::Binary { op, left, right } => {
-                let is_assign = matches!(
-                    op.value.as_str(),
-                    "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "<<=" | ">>=" | "&=" | "|=" | "^="
-                );
+                let is_assign = matches!(op.value.as_str(), "=" | "+=" | "-=" | "*=" | "/=" | "%=");
                 if is_assign && self.place(env, *left).is_some_and(|p| p.root == target) {
                     if op.value != "+=" || self.is_indexed_subplace(env, *left) {
                         return false;
@@ -1827,17 +1824,13 @@ impl Checker<'_> {
                         dbm.on_array_store_foralls(&root, None, None);
                     }
                 }
-                "/=" | ">>=" if self.is_int_expr_in(dctx.file, left) => {
+                "/=" if self.is_int_expr_in(dctx.file, left) => {
                     let rhs = self
                         .resolve_place_in(dctx.file, right)
                         .map(Atom::Val)
                         .unwrap_or_else(|| self.expr_to_atom(dctx, dbm, right));
                     dbm.assign_via_temp(target.clone(), |d, t| {
-                        if op == "/=" {
-                            Self::constrain_division(d, t, target.clone(), rhs);
-                        } else {
-                            Self::constrain_right_shift(d, t, target.clone(), rhs);
-                        }
+                        Self::constrain_division(d, t, target.clone(), rhs);
                     });
                 }
                 "+=" | "-=" => {
