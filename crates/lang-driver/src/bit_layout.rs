@@ -514,15 +514,27 @@ pub fn plan(
     caller: Span,
     view: &View,
 ) -> Result<Computation, Vec<Diagnostic>> {
-    let declaration = program.hir.standard_layout().map_err(|error| vec![error])?;
-    if !program.hir.is_embedded_stdlib_file(declaration.caller.file) {
+    plan_with(
+        program,
+        caller,
+        standard_planner(&program.hir, caller)?,
+        view,
+    )
+}
+
+fn standard_planner(
+    program: &lang_hir::Program,
+    caller: Span,
+) -> Result<lang_hir::DefinitionId, Vec<Diagnostic>> {
+    let declaration = program.standard_layout().map_err(|error| vec![error])?;
+    if !program.is_embedded_stdlib_file(declaration.caller.file) {
         return Err(vec![Diagnostic::error(
             Code::E0202,
             caller,
             "expected the embedded bit layout declaration",
         )]);
     }
-    plan_with(program, caller, declaration.planner, view)
+    Ok(declaration.planner)
 }
 
 pub(super) fn plan_with(
@@ -558,7 +570,8 @@ pub(super) fn plan_with(
 struct Dependencies {
     target: CompileTarget,
     budget: Option<u64>,
-    program: Arc<TypedProgram>,
+    program: TypedProgram,
+    planner: lang_hir::DefinitionId,
 }
 
 // Only the fixed, embedded dependency graph is shared. Each call receives its
@@ -566,8 +579,8 @@ struct Dependencies {
 fn dependencies(
     target: CompileTarget,
     budget: Option<u64>,
-) -> Result<Arc<TypedProgram>, Vec<Diagnostic>> {
-    static CACHE: Mutex<Option<Dependencies>> = Mutex::new(None);
+) -> Result<Arc<Dependencies>, Vec<Diagnostic>> {
+    static CACHE: Mutex<Option<Arc<Dependencies>>> = Mutex::new(None);
     let mut cached = CACHE
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -575,7 +588,7 @@ fn dependencies(
         && entry.target == target
         && entry.budget == budget
     {
-        return Ok(Arc::clone(&entry.program));
+        return Ok(Arc::clone(entry));
     }
 
     // A regular import supplies the same scope and module visibility as a Ril call.
@@ -589,13 +602,16 @@ fn dependencies(
     let mut module = lang_hir::File::new(source, FileKind::Module, syntax, tokens);
     module.set_expansion_budget(budget);
     let hir = lang_hir::lower_for_target(vec![module], file, target)?;
-    let program = Arc::new(lang_ty::check(hir, budget)?);
-    *cached = Some(Dependencies {
+    let planner = standard_planner(&hir, hir.file(file).source().span(0, 0))?;
+    let program = lang_ty::check_static_dependency(hir, budget, planner)?;
+    let entry = Arc::new(Dependencies {
         target,
         budget,
-        program: Arc::clone(&program),
+        program,
+        planner,
     });
-    Ok(program)
+    *cached = Some(Arc::clone(&entry));
+    Ok(entry)
 }
 
 /// Entry for a source invocation. The returned operations still need ordinary
@@ -617,9 +633,10 @@ pub fn plan_for_call(
         first.project_spans(|_| span);
         first
     };
-    let program = dependencies(target, budget).map_err(anchor)?;
+    let prepared = dependencies(target, budget).map_err(anchor)?;
+    let program = &prepared.program;
     let caller = program.hir.file(program.hir.entry).source().span(0, 0);
-    match plan(&program, caller, &view).map_err(anchor)? {
+    match plan_with(program, caller, prepared.planner, &view).map_err(anchor)? {
         Computation::Invalid(error) => Err(error.diagnostic(source, nodes, span)),
         plan => Ok(plan),
     }

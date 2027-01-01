@@ -1013,8 +1013,22 @@ impl Program {
     /// Computes the transitive set of embedded stdlib definitions reachable
     /// from non-embedded files (user files and any on-disk `std/*` files being checked).
     pub fn reachable_stdlib_defs(&self) -> std::collections::HashSet<DefinitionId> {
+        self.reachable_stdlib_from([])
+    }
+
+    /// A compiler client may invoke a static function by its resolved ID.
+    /// Such a call has no expression in the importing module.
+    pub fn reachable_stdlib_from(
+        &self,
+        roots: impl IntoIterator<Item = DefinitionId>,
+    ) -> std::collections::HashSet<DefinitionId> {
         let mut reachable = std::collections::HashSet::new();
         let mut queue = std::collections::VecDeque::new();
+        for root in roots {
+            if reachable.insert(root) {
+                queue.push_back(root);
+            }
+        }
         for file in self.files.values() {
             if self.is_embedded_stdlib_file(file.id) {
                 continue;

@@ -34,12 +34,53 @@ use super::{
 pub(super) const DEFAULT_BUDGET: u64 = lang_source::DEFAULT_STATIC_BUDGET;
 pub(super) const MAX_TYPE_EVAL_DEPTH: u64 = 256;
 
+#[derive(Clone, Copy)]
+enum LibraryCheck {
+    Complete,
+    Reachable,
+    Static(DefinitionId),
+}
+
+/// Prepare an embedded static dependency for a compiler-owned call. Keep
+/// the ordinary declaration and proof checks on the reachable graph, but
+/// omit signatures and files outside that graph. The result is only for
+/// static evaluation, which still checks caller visibility and purity.
+pub fn check_static_dependency(
+    hir: Program,
+    budget: Option<u64>,
+    root: DefinitionId,
+) -> Result<TypedProgram, Vec<Diagnostic>> {
+    if !hir.definitions().any(|(id, def)| {
+        id == root
+            && def.kind == DefinitionKind::Function
+            && hir.is_embedded_stdlib_file(def.name.span.file)
+    }) {
+        return Err(vec![Diagnostic::error(
+            Code::E0202,
+            Span::default(),
+            "expected an embedded function",
+        )]);
+    }
+    let (program, diagnostics) = check_impl(
+        hir,
+        budget,
+        ImportedTables::default(),
+        false,
+        LibraryCheck::Static(root),
+    );
+    if diagnostics.is_empty() {
+        Ok(program)
+    } else {
+        Err(diagnostics)
+    }
+}
+
 pub(super) fn check_with_imports(
     hir: Program,
     budget: Option<u64>,
     imported: ImportedTables,
 ) -> Result<TypedProgram, Vec<Diagnostic>> {
-    let (program, diagnostics) = check_impl(hir, budget, imported, false, true);
+    let (program, diagnostics) = check_impl(hir, budget, imported, false, LibraryCheck::Reachable);
     if diagnostics.is_empty() {
         Ok(program)
     } else {
@@ -51,7 +92,13 @@ pub(crate) fn check_full_stdlib(
     hir: Program,
     budget: Option<u64>,
 ) -> Result<TypedProgram, Vec<Diagnostic>> {
-    let (program, diagnostics) = check_impl(hir, budget, ImportedTables::default(), false, false);
+    let (program, diagnostics) = check_impl(
+        hir,
+        budget,
+        ImportedTables::default(),
+        false,
+        LibraryCheck::Complete,
+    );
     if diagnostics.is_empty() {
         Ok(program)
     } else {
@@ -64,7 +111,7 @@ pub(super) fn check_partial_with_imports(
     budget: Option<u64>,
     imported: ImportedTables,
 ) -> (TypedProgram, Vec<Diagnostic>) {
-    check_impl(hir, budget, imported, true, true)
+    check_impl(hir, budget, imported, true, LibraryCheck::Reachable)
 }
 
 fn check_impl(
@@ -72,18 +119,44 @@ fn check_impl(
     budget: Option<u64>,
     imported: ImportedTables,
     partial: bool,
-    prune_unreachable_stdlib: bool,
+    selection: LibraryCheck,
 ) -> (TypedProgram, Vec<Diagnostic>) {
     let mut ck = Checker::new(&hir, budget, imported);
     loop {
         let known = ck.arithmetic_parameters.clone();
-        ck.reachable_stdlib = prune_unreachable_stdlib.then(|| hir.reachable_stdlib_defs());
+        ck.reachable_stdlib = match selection {
+            LibraryCheck::Complete => None,
+            LibraryCheck::Reachable => Some(hir.reachable_stdlib_defs()),
+            LibraryCheck::Static(root) => Some(hir.reachable_stdlib_from([root])),
+        };
+        // Explicit static calls have no syntactic use in the dependency
+        // module. Seed the ordinary transitive analysis with the resolved
+        // function, so its bodies and type-directed rewrites are reusable.
+        let static_only = matches!(selection, LibraryCheck::Static(_));
+        let mut used_files = HashSet::new();
         for (id, def) in hir.definitions() {
+            if static_only && hir.is_embedded_stdlib_file(def.name.span.file) {
+                if !ck
+                    .reachable_stdlib
+                    .as_ref()
+                    .is_some_and(|set| set.contains(&id))
+                {
+                    continue;
+                }
+                used_files.insert(def.name.span.file);
+            }
             if def.kind == DefinitionKind::Function && def.stmt.is_some() {
                 ck.declare_function(id);
             }
         }
-        let mut ordered_files: Vec<_> = hir.files().collect();
+        let mut ordered_files: Vec<_> = hir
+            .files()
+            .filter(|file| {
+                !static_only
+                    || !hir.is_embedded_stdlib_file(file.id)
+                    || used_files.contains(&file.id)
+            })
+            .collect();
         ordered_files.sort_by_key(|file| (!hir.is_stdlib_file(file.id), &file.path));
         for file in ordered_files {
             let scope = hir.module_scope(file.id);
@@ -457,6 +530,66 @@ impl<'a> RecursionGuards<'a> {
         }
         self.checked.insert(id)
     }
+}
+
+#[cfg(test)]
+#[test]
+fn imported_static_dependency_checks_its_transitive_bodies_only() -> Result<(), String> {
+    use lang_source::span::SourceFile;
+    use lang_syntax::{
+        lexer,
+        parser::{self, FileKind},
+    };
+
+    let file = FileId(1);
+    let source = SourceFile::from_bytes(file, "pkg/static.ril".into(), b"use std/bit_layout\n")
+        .map_err(|error| error.message)?;
+    let tokens = lexer::lex(&source).map_err(|error| error.message)?;
+    let ast = parser::parse(&source, &tokens, FileKind::Module).map_err(|error| error.message)?;
+    let module = lang_hir::File::new(source, FileKind::Module, ast, tokens);
+    let hir = lang_hir::lower(vec![module], file).map_err(|errors| format!("{errors:?}"))?;
+    let root = hir
+        .standard_layout()
+        .map_err(|error| error.message)?
+        .planner;
+    let relevant = hir.reachable_stdlib_from([root]);
+    let checked =
+        check_static_dependency(hir, None, root).map_err(|errors| format!("{errors:?}"))?;
+    assert!(checked.staging.checked_bodies.contains(&root));
+    let mut dependency = false;
+    for id in relevant {
+        let def = checked.hir.definition(id);
+        if def.kind == DefinitionKind::Function
+            && id != root
+            && let Some(item) = def.stmt
+            && let lang_syntax::syntax::StmtKind::Function(declaration) = &checked
+                .hir
+                .file(def.name.span.file)
+                .ast
+                .stmt(item)
+                .value
+                .kind
+            && declaration.is_meta
+            && declaration.body.is_some()
+        {
+            dependency = true;
+            assert!(
+                checked.staging.checked_bodies.contains(&id),
+                "{}",
+                def.name.value
+            );
+        }
+    }
+    assert!(dependency);
+    assert!(
+        checked
+            .hir
+            .definitions()
+            .any(|(id, def)| def.kind == DefinitionKind::Function
+                && def.stmt.is_some()
+                && !checked.callables.contains_key(&id))
+    );
+    Ok(())
 }
 
 #[cfg(test)]

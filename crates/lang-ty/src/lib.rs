@@ -32,6 +32,7 @@ mod value;
 use lang_hir::Program;
 use lang_source::diag::Diagnostic;
 
+pub use check::check_static_dependency;
 pub use display::Display;
 pub(crate) use display::mode_name;
 pub use hole::HoleTypeInfo;
