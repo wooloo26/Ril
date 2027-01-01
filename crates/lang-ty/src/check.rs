@@ -301,6 +301,7 @@ fn check_impl(
     let Checker {
         callables,
         staging,
+        guards,
         proofs,
         effects,
         adts,
@@ -335,6 +336,7 @@ fn check_impl(
     let imported = imported.into_owned();
     staging.static_generic_arguments = static_generic_arguments;
     staging.static_budget = budget;
+    staging.checked_bodies = guards.checked;
     adts.nominal_layouts = nominal_layouts;
     adts.sum_variant_payloads = sum_variant_payloads;
     adts.sum_variant_member_modes = sum_variant_member_modes;
@@ -434,7 +436,7 @@ pub(super) struct RecursionGuards<'a> {
     pub(super) must_consume_active: Vec<Arc<super::Adt>>,
     pub(super) writable_active: Vec<Arc<super::Adt>>,
     checked: HashSet<DefinitionId>,
-    checked_base: Option<&'a BTreeMap<DefinitionId, Arc<Callable>>>,
+    checked_base: Option<&'a HashSet<DefinitionId>>,
     pub(super) schemes: HashSet<DefinitionId>,
     pub(super) constants: HashSet<DefinitionId>,
     pub(super) active_metadata: HashSet<Span>,
@@ -442,19 +444,75 @@ pub(super) struct RecursionGuards<'a> {
 }
 
 impl<'a> RecursionGuards<'a> {
-    fn for_static_evaluation(callables: &'a BTreeMap<DefinitionId, Arc<Callable>>) -> Self {
+    fn for_static_evaluation(checked: &'a HashSet<DefinitionId>) -> Self {
         Self {
-            checked_base: Some(callables),
+            checked_base: Some(checked),
             ..Self::default()
         }
     }
 
     pub(super) fn mark_checked(&mut self, id: DefinitionId) -> bool {
-        if self.checked_base.is_some_and(|b| b.contains_key(&id)) {
+        if self.checked_base.is_some_and(|base| base.contains(&id)) {
             return false;
         }
         self.checked.insert(id)
     }
+}
+
+#[cfg(test)]
+#[test]
+fn external_static_calls_check_the_body_of_a_signature_only_helper() -> Result<(), String> {
+    use lang_source::{span::SourceFile, target::CompileTarget};
+    use lang_syntax::{
+        lexer,
+        parser::{self, FileKind},
+    };
+
+    let source = SourceFile::from_bytes(
+        FileId(1),
+        "pkg/main.ril".into(),
+        br#"
+meta fn operand(value: int) -> !<(int, int), str> { Ok(value, 2) }
+meta fn decode(value: int) -> !<int, str> {
+    let (left, right) = ^operand(value)
+    Ok(left + right)
+}
+pub meta fn answer(value: int) -> int {
+    let Ok(result) = decode(value) else { return 0 }
+    result
+}
+"#,
+    )
+    .map_err(|error| error.message)?;
+    let tokens = lexer::lex(&source).map_err(|error| error.message)?;
+    let ast = parser::parse(&source, &tokens, FileKind::Module).map_err(|error| error.message)?;
+    let file = lang_hir::File::new(source, FileKind::Module, ast, tokens);
+    let hir = lang_hir::lower_for_target(vec![file], FileId(1), CompileTarget::Native)
+        .map_err(|errors| format!("{errors:?}"))?;
+    let mut program = crate::check(hir, None).map_err(|errors| format!("{errors:?}"))?;
+    let lookup = |name: &str| {
+        program
+            .hir
+            .definitions()
+            .find(|(_, def)| def.name.span.file == FileId(1) && def.name.value == name)
+            .map(|(id, _)| id)
+            .ok_or_else(|| format!("missing {name}"))
+    };
+    let helper = lookup("operand")?;
+    let entry = lookup("answer")?;
+    // Recreate the staging tables left by a pruned embedded helper. Retain
+    // the declared signature but discard the facts derived from its body.
+    assert!(program.callables.contains_key(&helper));
+    assert!(program.staging.checked_bodies.remove(&helper));
+    program
+        .packed_tuple_payloads
+        .retain(|span| span.file != FileId(1));
+    let caller = Span::new(FileId(1), 0, 0);
+    let result = program
+        .evaluate_meta_function(caller, entry, vec![Value::Int(40.into())])
+        .map_err(|errors| format!("{errors:?}"))?;
+    assert_eq!(result, Value::Int(42.into()));
+    Ok(())
 }
 
 #[derive(Default)]
@@ -549,6 +607,7 @@ impl<'a> CheckerStagingTables<'a> {
             unreachable_match_arms: self.unreachable_match_arms,
             static_generic_arguments: HashMap::new(),
             static_budget: 0,
+            checked_bodies: HashSet::new(),
             meta_parameters: self.meta_parameters.into_owned(),
             embedded_resources: self.embedded_resources,
         }
@@ -1260,7 +1319,7 @@ impl<'a> Checker<'a> {
             imported: Cow::Borrowed(&program.imported),
             infer: InferState::default(),
             locals: LocalAuthoritySets::default(),
-            guards: RecursionGuards::for_static_evaluation(&program.callables),
+            guards: RecursionGuards::for_static_evaluation(&program.staging.checked_bodies),
             proof_scratch: ProofScratch::default(),
             implicit_exits: Vec::new(),
             pending_clone_checks: Vec::new(),

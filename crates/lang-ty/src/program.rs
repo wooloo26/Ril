@@ -161,6 +161,9 @@ pub struct StagingTables {
     pub unreachable_match_arms: Vec<Span>,
     pub(crate) static_generic_arguments: HashMap<Span, HashMap<DefinitionId, GenericValue>>,
     pub(crate) static_budget: u64,
+    /// Only checked bodies have expression facts such as tuple payload packing.
+    /// Embedded functions may have a declared signature but no checked body.
+    pub(crate) checked_bodies: HashSet<DefinitionId>,
     pub meta_parameters: HashSet<DefinitionId>,
     /// Embedded resource resolutions keyed by the `path` argument span of `Meta::embed_text` /
     /// `Meta::embed_bytes`, storing `(normalized_rel_or_blob_uri, payload_bytes)`.
