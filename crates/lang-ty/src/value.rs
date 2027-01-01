@@ -17,7 +17,10 @@ pub enum StaticCallable {
         captures: BTreeMap<DefinitionId, Value>,
         generics: BTreeMap<DefinitionId, GenericValue>,
     },
-    Fn(DefinitionId),
+    Fn {
+        definition: DefinitionId,
+        generics: std::collections::HashMap<DefinitionId, GenericValue>,
+    },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

@@ -3699,14 +3699,17 @@ impl Checker<'_> {
                             self.hir.definition(id).name.value
                         ),
                     );
-                } else if !callee
-                    && (self.is_meta_fn(id)
-                        || call.parameters.iter().any(|parameter| parameter.is_meta))
-                {
+                } else if !callee && self.is_meta_fn(id) && env.ctx.phase == Phase::Runtime {
                     self.error(
                         Code::E0810,
                         span,
-                        "meta fn requires direct saturated application",
+                        "a static function cannot be used as a runtime value",
+                    );
+                } else if !callee && call.parameters.iter().any(|parameter| parameter.is_meta) {
+                    self.error(
+                        Code::E0810,
+                        span,
+                        "a function with static parameters must be called directly",
                     );
                 } else if !callee && call.has_open_effect_param() {
                     call = Arc::new(self.desugar_open_effect_callable(&call));

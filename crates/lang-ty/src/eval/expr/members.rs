@@ -61,17 +61,28 @@ impl Checker<'_> {
             DefinitionKind::Variant(_) => Ok(Value::Tag(def.name.value.clone(), Vec::new())),
             DefinitionKind::Type if self.hir.unit_constructor(id) => Ok(Value::Unit),
             DefinitionKind::Function
-                if self.is_meta_fn(id) || self.hir.is_stdlib_file(def.name.span.file) =>
-            {
-                Ok(Value::Closure(Box::new(crate::value::StaticCallable::Fn(
-                    id,
-                ))))
-            }
-            DefinitionKind::Primitive(
+            | DefinitionKind::Primitive(
                 lang_hir::PrimitivePhase::Both | lang_hir::PrimitivePhase::Static,
-            ) => Ok(Value::Closure(Box::new(crate::value::StaticCallable::Fn(
-                id,
-            )))),
+            ) => {
+                if def.kind == DefinitionKind::Function
+                    && !self.is_meta_fn(id)
+                    && !self.hir.is_stdlib_file(def.name.span.file)
+                {
+                    let call = self.declare_function(id);
+                    if env.ctx.phase != crate::check::Phase::MetaValue
+                        || !self.is_dual_phase_pure_fn(id, &call)
+                    {
+                        return Err(nonstatic(span));
+                    }
+                }
+                // The point of invocation can be in a different function
+                // with its own generic arguments. Bind this reference here.
+                let generics = self.resolved_static_generics(env, span);
+                Ok(Value::Closure(Box::new(crate::value::StaticCallable::Fn {
+                    definition: id,
+                    generics,
+                })))
+            }
             DefinitionKind::Local
                 if env.ctx.phase != crate::check::Phase::Runtime
                     && env.flags.static_boundary.is_none() =>

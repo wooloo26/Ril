@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use lang_hir::{DefinitionId, DefinitionKind, PrimitivePhase};
 use lang_source::{diag::Code, span::Span};
 use lang_syntax::syntax::{self, Argument, Expr, ExprId, StmtKind};
@@ -10,6 +12,11 @@ use crate::{
     check::{Checker, Env, Phase},
     value::ieee_equal,
 };
+
+pub(super) enum StaticCallee<'a> {
+    Path(&'a syntax::Path),
+    Bound(HashMap<DefinitionId, GenericValue>),
+}
 
 fn ty_needs_reeval(ty: &Ty) -> bool {
     match ty {
@@ -758,7 +765,7 @@ impl Checker<'_> {
                         env,
                         Some(slots),
                         id,
-                        Some(path),
+                        StaticCallee::Path(path),
                         evaluated,
                         span,
                         fuel,
@@ -835,7 +842,7 @@ impl Checker<'_> {
         &mut self,
         env: &Env,
         id: DefinitionId,
-        callee_path: Option<&syntax::Path>,
+        callee: StaticCallee<'_>,
         args: Vec<(Option<String>, Value)>,
         span: Span,
         fuel: &mut Budget,
@@ -844,7 +851,31 @@ impl Checker<'_> {
             .into_iter()
             .map(|(label, value)| (label, value, None))
             .collect();
-        self.eval_function_with_writeback(env, None, id, callee_path, args, span, fuel)
+        self.eval_function_with_writeback(env, None, id, callee, args, span, fuel)
+    }
+
+    pub(super) fn resolved_static_generics(
+        &self,
+        env: &Env,
+        span: Span,
+    ) -> HashMap<DefinitionId, GenericValue> {
+        let Some(arguments) = self.generic_arguments.get(&span) else {
+            return HashMap::new();
+        };
+        arguments
+            .iter()
+            .map(|(&id, arg)| {
+                let argument = match arg {
+                    GenericValue::Type(ty) => {
+                        let substituted =
+                            crate::check::substitute(&self.normalize(ty), &env.generics.values);
+                        GenericValue::Type(self.normalize(&substituted))
+                    }
+                    value => value.clone(),
+                };
+                (id, argument)
+            })
+            .collect()
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1043,7 +1074,7 @@ impl Checker<'_> {
         env: &Env,
         mut caller_slots: Option<&mut Frame>,
         id: DefinitionId,
-        callee_path: Option<&syntax::Path>,
+        callee: StaticCallee<'_>,
         args: Vec<(Option<String>, Value, Option<Place>)>,
         span: Span,
         fuel: &mut Budget,
@@ -1083,30 +1114,18 @@ impl Checker<'_> {
         let fn_env = Env::new(def.name.span.file, def.scope);
         self.function(&fn_env, fun);
         local.flags.require_concrete_types = env.flags.require_concrete_types;
-        let mut cached_complete = false;
-        if let Some(arguments) = self.generic_arguments.get(&span) {
-            cached_complete = !arguments.is_empty() || fun.generics.is_empty();
-            let resolved: Vec<_> = arguments
-                .iter()
-                .map(|(&gid, argument)| {
-                    let argument = match argument {
-                        GenericValue::Type(ty) => {
-                            let sub =
-                                crate::check::substitute(&self.normalize(ty), &env.generics.values);
-                            let norm = self.normalize(&sub);
-                            if ty_needs_reeval(&norm) {
-                                cached_complete = false;
-                            }
-                            GenericValue::Type(norm)
-                        }
-                        value => value.clone(),
-                    };
-                    (gid, argument)
-                })
-                .collect();
+        let (callee_path, resolved) = match callee {
+            StaticCallee::Path(path) => (Some(path), self.resolved_static_generics(env, span)),
+            StaticCallee::Bound(arguments) => (None, arguments),
+        };
+        let unresolved = resolved.is_empty()
+            || resolved
+                .values()
+                .any(|v| matches!(v, GenericValue::Type(ty) if ty_needs_reeval(ty)));
+        if !resolved.is_empty() {
             local.generics_mut().values.extend(resolved);
         }
-        if !cached_complete && !fun.generics.is_empty() {
+        if unresolved && !fun.generics.is_empty() {
             self.resolve_eval_fn_generics(
                 env,
                 caller_slots.as_deref_mut(),
@@ -1280,7 +1299,7 @@ impl Checker<'_> {
                 self.eval_function(
                     env,
                     id,
-                    Some(path),
+                    StaticCallee::Path(path),
                     input.into_iter().map(|value| (None, value)).collect(),
                     span,
                     fuel,
@@ -1306,7 +1325,10 @@ impl Checker<'_> {
         fuel.step(span)?;
         fuel.check_call_depth(span)?;
         match callable {
-            crate::value::StaticCallable::Fn(id) => {
+            crate::value::StaticCallable::Fn {
+                definition: id,
+                generics,
+            } => {
                 if let Some(intrinsic) = self.hir.intrinsic(id) {
                     if let Some(result) = eval_text(intrinsic, &input, span) {
                         return result;
@@ -1316,7 +1338,7 @@ impl Checker<'_> {
                 self.eval_function(
                     env,
                     id,
-                    None,
+                    StaticCallee::Bound(generics),
                     input.into_iter().map(|value| (None, value)).collect(),
                     span,
                     fuel,

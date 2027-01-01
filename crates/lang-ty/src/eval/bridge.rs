@@ -274,7 +274,7 @@ impl TypedProgram {
         let result = checker.eval_function(
             &environment,
             function,
-            None,
+            super::call::StaticCallee::Bound(Default::default()),
             arguments
                 .into_iter()
                 .map(|argument| (None, argument))

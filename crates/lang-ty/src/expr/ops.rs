@@ -224,11 +224,11 @@ impl Checker<'_> {
             }
             if !called
                 && let Some(seg) = path.segments.last()
-                && (!seg.arguments.is_empty() || env.ctx.phase == Phase::Runtime
-                    && def.kind == DefinitionKind::Function
+                && (!seg.arguments.is_empty() || def.kind == DefinitionKind::Function
                     && def.stmt.is_some_and(|stmt| {
                         matches!(&self.ast(def.name.span.file).stmt(stmt).value.kind,
-                            StmtKind::Function(fun) if fun.generics.iter().any(crate::forms::is_value_generic_param))
+                            StmtKind::Function(fun) if !fun.generics.is_empty() &&
+                                (env.ctx.phase != Phase::Runtime || fun.generics.iter().any(crate::forms::is_value_generic_param)))
                     }))
             {
                 let norm = self.normalize(&ty);
@@ -308,8 +308,15 @@ impl Checker<'_> {
                     DefinitionKind::Function | DefinitionKind::Primitive(_)
                 ) {
                     let generic = self.call_argument_types(env, id, &seg.arguments, path.span);
-                    self.validate_generic_uses(env, id, &generic, path.span);
                     let specialized = self.substitute_ty(&ty, &generic);
+                    if env.ctx.phase != Phase::Runtime
+                        && let Some(expected) = expected
+                    {
+                        // As for a closure, the receiving function type can
+                        // determine a named static callback's type arguments.
+                        self.fits(env, &specialized, expected);
+                    }
+                    self.validate_generic_uses(env, id, &generic, path.span);
                     if !env.flags.shadow
                         && env.ctx.phase == Phase::Runtime
                         && (self.proof_scratch.generic_inputs.contains_key(&path.span)

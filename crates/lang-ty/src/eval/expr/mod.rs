@@ -1366,7 +1366,14 @@ impl Checker<'_> {
             return self.eval_value_type_fn(env, slots, id, path, fuel);
         }
         let base = self.eval_def(env, slots, id, path.span, fuel)?;
-        if self.hir.definition(id).kind == DefinitionKind::Type && self.hir.unit_constructor(id) {
+        // A specialized function path denotes the function value. Its angle
+        // arguments are captured by eval_def, not passed as ordinary operands.
+        if matches!(
+            self.hir.definition(id).kind,
+            DefinitionKind::Function | DefinitionKind::Primitive(_)
+        ) || self.hir.definition(id).kind == DefinitionKind::Type
+            && self.hir.unit_constructor(id)
+        {
             return Ok(base);
         }
         if env.ctx.phase != crate::check::Phase::Runtime

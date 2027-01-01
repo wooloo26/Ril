@@ -1,0 +1,74 @@
+-- @suite static_callbacks
+-- @default_stage access
+
+-- @prelude
+use std/test::assert
+
+meta fn increment(value: int) -> int { value + 1 }
+meta fn apply(transform: fn(int) -> int, value: int) -> int { transform(value) }
+
+-- @case named_functions_and_closures_share_the_static_callback_contract run-pass backend=both
+type Count = int
+meta fn next(value: Count) -> Count { value + 1 }
+meta fn accumulate(base: int) -> int {
+    let named = increment
+    let pair = (base, named)
+    let (start, transform) = pair
+    let callbacks = [transform, next]
+    apply(\value -> callbacks[1](value) + start, callbacks[0](20))
+}
+fn main() -> () {
+    assert(meta(apply(increment, 41)) == 42)
+    assert(meta(apply(\value -> increment(value), 41)) == 42)
+    assert(meta(accumulate(20)) == 42)
+    assert(meta(Array::map([1, 2], increment)) == [2, 3])
+}
+
+-- @case a_static_record_can_forward_a_function_from_another_scope run-pass backend=both
+sub Operations {
+    pub meta fn twice(value: int) -> int { 2 * value }
+}
+type Operation = .{ transform: fn(int) -> int }
+meta fn evaluate(operation: Operation, input: int) -> int { operation.transform(input) }
+fn main() -> () {
+    assert(meta(evaluate(Operation.{ transform: Operations::twice }, 21)) == 42)
+}
+
+-- @case static_arguments_belong_to_the_function_reference run-pass backend=both
+meta fn offset<amount: int>(value: int) -> int { amount + value }
+meta fn kind<T>(value: int) -> int {
+    if <T> == <int> { value } else { -value }
+}
+meta fn identity<T>(value: T) -> T { value }
+fn main() -> () {
+    assert(meta(apply(offset<1>, 41)) == 42)
+    assert(meta(apply(offset<2>, 40)) == 42)
+    assert(meta(apply(kind<int>, 42)) == 42)
+    assert(meta(apply(kind<str>, 42)) == -42)
+    assert(meta(apply(identity<int>, 42)) == 42)
+    assert(meta(apply(identity, 42)) == 42)
+}
+
+-- @case runtime_cannot_store_a_static_function compile-fail E0810
+fn invalid() -> fn(int) -> int { increment }
+
+-- @case runtime_cannot_receive_a_static_function_through_a_container compile-fail E0816
+fn invalid() -> int {
+    let record = meta(.{ increment })
+    record.increment(1)
+}
+
+-- @case runtime_function_with_static_parameter_needs_direct_application compile-fail E0810
+fn shift(meta value: int) -> int { value + 1 }
+fn invalid() -> int { meta(apply(shift, 1)) }
+
+-- @case callback_cannot_capture_a_runtime_local_in_static_code compile-fail E0814
+fn invalid(extra: int) -> int { meta(apply(\value -> value + extra, 1)) }
+
+-- @case callback_must_fit_its_function_type compile-fail E0534
+meta fn display(value: int) -> str { "{value}" }
+fn invalid() -> int { meta(apply(display, 1)) }
+
+-- @case static_function_does_not_become_a_symbolic_predicate compile-fail E0365
+type fn IsPositive<value: int> -> bool { apply(increment, value) > 1 }
+fn invalid(value: int) -> int |> IsPositive { value }
