@@ -74,7 +74,7 @@ pub fn run(ctx: &mut LintContext<'_>) {
             continue;
         };
         let ast = file.ast.clone();
-        let src = ctx.source_text(file_id);
+        let src = file.source_text();
         let is_executable = file.kind == lang_syntax::parser::FileKind::Executable;
 
         let file_path = file.path.to_string_lossy().replace('\\', "/");

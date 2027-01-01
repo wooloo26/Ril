@@ -351,7 +351,16 @@ fn walk_type(
             {
                 let is_prelude_std = |expected: lang_hir::StdType| {
                     ctx.hir.is_none_or(|hir| {
-                        hir.resolve(path.span)
+                        let Some(file) = hir.files().find(|file| file.id == file_id) else {
+                            return false;
+                        };
+                        let (Some(start), Some(end)) = (
+                            file.expanded_offset(path.span.start),
+                            file.expanded_offset(path.span.end),
+                        ) else {
+                            return false;
+                        };
+                        hir.resolve(Span::new(file_id, start, end))
                             .and_then(lang_hir::Resolution::definition)
                             .is_some_and(|id| hir.std_type(id) == Some(expected))
                     })

@@ -167,6 +167,46 @@ impl<'a> LintContext<'a> {
             .any(|ps| span.start >= ps.start && span.end <= ps.end)
     }
 
+    // Syntax findings and lint directives are already in the authored file.
+    // Semantic passes operate on the expanded AST. Keep only findings that
+    // originate in real source, and only fixes whose edits all map back.
+    fn project_semantic_findings(&mut self, start: usize) {
+        let Some(program) = self.hir else { return };
+        let expanded: BTreeMap<_, _> = program
+            .files()
+            .filter(|file| !std::ptr::eq(*file, file.original()))
+            .map(|file| (file.id, file))
+            .collect();
+        if expanded.is_empty() {
+            return;
+        }
+        let semantic = self.raw_findings.split_off(start);
+        self.raw_findings
+            .extend(semantic.into_iter().filter_map(|mut finding| {
+                if let Some(file) = expanded.get(&finding.primary.file) {
+                    finding.primary = file.authored_source_span(finding.primary)?;
+                }
+                for label in &mut finding.labels {
+                    if let Some(file) = expanded.get(&label.span.file) {
+                        label.span = file.authored_span(label.span);
+                    }
+                }
+                finding.fixes.retain_mut(|fix| {
+                    fix.edits.iter_mut().all(|edit| {
+                        let Some(file) = expanded.get(&edit.span.file) else {
+                            return true;
+                        };
+                        let Some(authored) = file.authored_source_span(edit.span) else {
+                            return false;
+                        };
+                        edit.span = authored;
+                        true
+                    })
+                });
+                Some(finding)
+            }));
+    }
+
     fn finalize(mut self) -> LintReport {
         // 1. Emit directive parse issues first (e.g. `cannot_suppress_error`, `unknown_lint_rule`).
         let issues: Vec<directive::DirectiveIssue> = self
@@ -504,8 +544,10 @@ pub fn run_partial(
         let Some(source) = sources.get(file_id) else {
             continue;
         };
-        let (tokens, trivia, ast) = if let Some(typed) = typed
-            && let Some(hir_file) = typed.hir.files().find(|f| f.id == file_id)
+        let original = typed
+            .and_then(|program| program.hir.files().find(|file| file.id == file_id))
+            .map(hir::File::original);
+        let (tokens, trivia, ast) = if let Some(hir_file) = original
             && let Some(cached_trivia) = hir_file.trivia_arc()
         {
             (
@@ -515,9 +557,7 @@ pub fn run_partial(
             )
         } else {
             let lexed = lexer::lex_with_recovery(source);
-            let ast = if let Some(typed) = typed
-                && let Some(hir_file) = typed.hir.files().find(|f| f.id == file_id)
-            {
+            let ast = if let Some(hir_file) = original {
                 Arc::clone(&hir_file.ast)
             } else {
                 let kind = parser::infer_file_kind(source, &lexed.tokens);

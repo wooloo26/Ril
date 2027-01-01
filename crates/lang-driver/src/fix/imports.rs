@@ -32,6 +32,7 @@ pub fn import_insert_offset(sf: &SourceFile, hir: Option<&Program>) -> usize {
     if let Some(hir) = hir
         && let Some(file) = hir.files().find(|f| f.id == sf.id())
     {
+        let file = file.original();
         let mut last_import_end: Option<usize> = None;
         for &stmt_id in &file.ast.items {
             let node = file.ast.stmt(stmt_id);

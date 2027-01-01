@@ -77,7 +77,7 @@ pub fn run(ctx: &mut LintContext<'_>) {
             continue;
         };
         let ast = file.ast.clone();
-        let src = ctx.source_text(file_id);
+        let src = file.source_text();
         let env = TypedEnv {
             typed,
             file_id,

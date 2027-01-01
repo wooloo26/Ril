@@ -25,7 +25,7 @@ pub fn run(ctx: &mut LintContext<'_>) {
             continue;
         };
         let ast = file.ast.clone();
-        let src = ctx.source_text(file_id);
+        let src = file.source_text();
 
         let mut ctl_handlers: HashMap<DefinitionId, Vec<ExprId>> = HashMap::new();
         let collect_all_ctl = ctx.may_fire(&registry::UNNECESSARY_CTL_OP)

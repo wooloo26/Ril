@@ -24,6 +24,101 @@ fn pkg_text(pkg: &VirtualPackage) -> Result<String, String> {
 }
 
 #[test]
+fn macro_lints_and_fixes_use_only_the_callers_source() -> Result<(), String> {
+    let source = r#"macro fn compare(value: bool) -> bool {
+    macro { (value == value) && (value == true) }
+}
+macro fn when(active: bool, read: Macro::Block<bool>) -> bool {
+    macro { if active { macro[read] } else { false } }
+}
+
+fn main() -> () {
+    let enabled = true
+    let checked = macro(compare(enabled))
+    let valid = macro(when(checked) { enabled == true })
+    let _ = valid == true
+}
+"#;
+    let compiler = Compiler::new(CompileOptions::default());
+    let mut package = make_pkg(Unit::Bin, source);
+    let config = LintConfig::default();
+    let report = compiler.lint_package(&package, &config);
+    assert!(
+        report.partial.diagnostics.is_empty(),
+        "{:?}",
+        report.partial.diagnostics
+    );
+    let diagnostics = &report.lint.diagnostics;
+    assert!(
+        !diagnostics
+            .iter()
+            .any(|finding| finding.rule == "self_comparison"),
+        "{diagnostics:#?}"
+    );
+    let comparisons = diagnostics
+        .iter()
+        .filter(|finding| finding.rule == "redundant_bool_branch")
+        .map(|finding| source.get(finding.primary.start..finding.primary.end))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        comparisons,
+        [Some("enabled == true"), Some("valid == true")]
+    );
+    let options = FixOptions::default();
+    let fixed = fix_virtual_package(&compiler, &mut package, &options, &config);
+    assert!(
+        fixed.converged && fixed.remaining_errors.is_empty(),
+        "{fixed:#?}"
+    );
+    let expected = source
+        .replace("enabled == true", "enabled")
+        .replace("valid == true", "valid");
+    assert_eq!(pkg_text(&package)?, expected);
+    let second = fix_virtual_package(&compiler, &mut package, &options, &config);
+    assert!(second.applied.is_empty(), "{second:#?}");
+    Ok(())
+}
+
+#[test]
+fn macro_expansion_keeps_signature_insertions_on_the_original_function() -> Result<(), String> {
+    let source = r#"use std/io
+macro fn repeated(value: int) -> (int, int) {
+    macro { (value, value) }
+}
+
+fn before() -> (int, int) { macro(repeated(42)) }
+-- Preserve this comment when the signature changes.
+fn print_value(value: int) -> () { Io::println("{value}") }
+fn main() -> () {
+    with Io::host()
+    print_value(before().0)
+}
+"#;
+    let compiler = Compiler::new(CompileOptions::default());
+    let mut package = make_pkg(Unit::Bin, source);
+    let result = fix_virtual_package(
+        &compiler,
+        &mut package,
+        &FixOptions::default(),
+        &LintConfig::default(),
+    );
+    let updated = pkg_text(&package)?;
+    assert!(
+        result.converged && result.remaining_errors.is_empty(),
+        "{result:#?}"
+    );
+    let (unchanged, _) = source
+        .split_once("fn print_value")
+        .ok_or("missing function")?;
+    assert!(updated.starts_with(unchanged), "{updated}");
+    assert!(
+        updated.contains("fn print_value(value: int) @Io::Output -> ()"),
+        "{updated}"
+    );
+    Ok(())
+}
+
+#[test]
 fn fix_converges_missing_stdlib_import_and_multihop_io_chain() -> Result<(), String> {
     let src = concat!(
         "fn leaf(msg: str) -> () {\n",

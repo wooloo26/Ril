@@ -1187,12 +1187,11 @@ pub(in crate::passes::typed) fn walk_expr(
                     })
                 }
                 && callable.parameters.iter().any(|p| p.is_meta)
-                && let Some(tokens) = ctx.syntax_files.get(&file_id).map(|s| s.tokens.clone())
             {
                 let syntax_env = crate::passes::util::SyntaxEnv {
                     file_id,
                     ast,
-                    tokens: &tokens,
+                    tokens: typed.hir.file(file_id).tokens(),
                     src,
                 };
                 for (pos, arg) in args.iter().enumerate() {

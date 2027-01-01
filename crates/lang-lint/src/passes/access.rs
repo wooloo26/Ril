@@ -212,7 +212,7 @@ pub fn run(ctx: &mut LintContext<'_>) {
             continue;
         };
         let ast = file.ast.clone();
-        let src = ctx.source_text(file_id);
+        let src = file.source_text();
         let env = AccessEnv {
             typed,
             analysis,
@@ -509,7 +509,7 @@ fn check_explicit_alloc_gc(ctx: &mut LintContext<'_>, typed: &TypedProgram, anal
             continue;
         }
         let ast = file.ast.clone();
-        let src = ctx.source_text(file_id);
+        let src = file.source_text();
         let env = AccessEnv {
             typed,
             analysis,

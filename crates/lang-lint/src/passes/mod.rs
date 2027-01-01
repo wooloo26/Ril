@@ -10,6 +10,7 @@ use crate::LintContext;
 
 pub fn run_all(ctx: &mut LintContext<'_>) {
     syntax::run(ctx);
+    let semantic_start = ctx.raw_findings.len();
     if ctx.hir.is_some() {
         hir::run(ctx);
     }
@@ -21,4 +22,5 @@ pub fn run_all(ctx: &mut LintContext<'_>) {
     if ctx.typed.is_some() && ctx.analysis.is_some() {
         access::run(ctx);
     }
+    ctx.project_semantic_findings(semantic_start);
 }

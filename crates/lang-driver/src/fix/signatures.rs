@@ -169,7 +169,7 @@ fn synthesize_function_signature_fix(
     }
 
     // Build exact edits.
-    let mut edits = effects.extra_imports;
+    let mut edits = Vec::new();
 
     if write_mode_changed
         && let Some(wm_edit) =
@@ -236,6 +236,12 @@ fn synthesize_function_signature_fix(
         });
     }
 
+    // Signature locations come from the expanded AST. An edit set is atomic:
+    // do not offer a partial rewrite if it touches a generated declaration.
+    for edit in &mut edits {
+        edit.span = file.authored_source_span(edit.span)?;
+    }
+    edits.extend(effects.extra_imports);
     if edits.is_empty() {
         return None;
     }
@@ -369,7 +375,8 @@ fn reconcile_effects(
                 if let Some(mod_path) = import
                     && !file_has_import(partial, file_id, &mod_path)
                 {
-                    let insert_at = import_insert_offset(file.source(), Some(&typed.hir));
+                    let insert_at =
+                        import_insert_offset(file.original().source(), Some(&typed.hir));
                     extra_imports.push(TextEdit {
                         span: Span::new(file_id, insert_at, insert_at),
                         replacement: format!("use {mod_path}\n"),
