@@ -228,6 +228,169 @@ pub(super) fn data_callback(
     .then_some(*signature)
 }
 
+/// A structural slot has no expression block of its own. Keep its callback
+/// checks beside the containing statement, in the same lexical scope. The
+/// ordinary quote-probe pass detaches these bindings before evaluation.
+pub(super) struct Detached<'a> {
+    call: &'a MacroCall,
+    definition: &'a MacroDefinition,
+    invocation: Span,
+    module: bool,
+}
+
+pub(super) fn detached<'a>(
+    file: &'a File,
+    calls: &[(Span, &'a MacroCall, &'a MacroDefinition)],
+) -> Result<std::collections::BTreeMap<usize, Vec<Detached<'a>>>, Diagnostic> {
+    use lang_syntax::{macro_syntax::MacroPosition, syntax::StmtKind};
+    let mut checks = std::collections::BTreeMap::<_, Vec<_>>::new();
+    for &(span, call, definition) in calls {
+        if call.arguments.is_empty()
+            || !(templates::result_position(&file.ast, definition.result)
+                .is_some_and(|position| position != MacroPosition::Statements)
+                || templates::returns_sequence(file, definition))
+            || !definition
+                .parameters
+                .iter()
+                .any(|p| matches!(p.ty, MacroParameterType::Generator { .. }))
+            || super::body::open_call(file, definition)
+        {
+            continue;
+        }
+        let bindings = super::arguments(definition, call, call.body.is_some())?;
+        if !bindings.iter().any(|(parameter, argument)| {
+            let MacroParameterType::Generator { result, inputs, .. } = &parameter.ty else {
+                return false;
+            };
+            templates::result_position(&file.ast, *result).is_none()
+                && type_parameter(file, definition, *result).is_none()
+                || matches!(file.ast.expr(argument.argument.value).value, Expr::Path(_))
+                    && inputs
+                        .iter()
+                        .any(|input| type_parameter(file, definition, input.ty).is_some())
+        }) {
+            continue;
+        }
+        let items = file.ast.items.iter();
+        let modules = file
+            .ast
+            .statements()
+            .flat_map(|node| match &node.value.kind {
+                StmtKind::Sub { items, .. } => items.as_slice(),
+                _ => &[],
+            });
+        let blocks = file.ast.expressions().flat_map(|node| match &node.value {
+            Expr::Block { statements, .. } => statements.as_slice(),
+            _ => &[],
+        });
+        let (owner, module) = items
+            .chain(modules)
+            .map(|&id| (id, true))
+            .chain(blocks.map(|&id| (id, false)))
+            .map(|(id, module)| (file.ast.stmt(id).span, module))
+            .filter(|(owner, _)| owner.start <= span.start && span.end <= owner.end)
+            .min_by_key(|(owner, _)| owner.end - owner.start)
+            .ok_or_else(|| {
+                Diagnostic::error(
+                    lang_source::diag::Code::E0810,
+                    span,
+                    "expected a statement containing the generated slot",
+                )
+            })?;
+        checks.entry(owner.start).or_default().push(Detached {
+            call,
+            definition,
+            invocation: file.authored_span(span),
+            module,
+        });
+    }
+    Ok(checks)
+}
+
+impl Detached<'_> {
+    pub(super) fn emit(
+        &self,
+        writer: &mut Writer,
+        file: &File,
+        context: usize,
+    ) -> Result<(), Diagnostic> {
+        let origin = Origin {
+            context,
+            authored: file.origin(self.definition.name.span).authored,
+            invocation: Some(self.invocation),
+            probe: false,
+            strict: false,
+            inferred: false,
+        };
+        if self.module {
+            writer.punctuation(Kind::Keyword(Kw::Meta), origin);
+            writer.punctuation(Kind::LBrace, origin);
+        }
+        let bindings = super::arguments(self.definition, self.call, self.call.body.is_some())?;
+        for &(parameter, argument) in &bindings {
+            let MacroParameterType::Generator { inputs, .. } = &parameter.ty else {
+                continue;
+            };
+            generator(
+                writer,
+                file,
+                self.definition,
+                self.call,
+                origin,
+                parameter,
+                argument,
+            )?;
+            // If an array and a callback share an element parameter, the
+            // expression carries evidence even when its evaluated array is empty.
+            let Expr::Path(path) = &file.ast.expr(argument.argument.value).value else {
+                continue;
+            };
+            let Ok(actual) = super::libraries::resolve(file, path, file.origin(path.span).authored)
+            else {
+                continue;
+            };
+            if !actual.generics.is_empty() {
+                continue;
+            }
+            for (formal, declared) in inputs.iter().zip(&actual.parameters) {
+                let Some(name) = type_parameter(file, self.definition, formal.ty) else {
+                    continue;
+                };
+                let MacroParameterType::Input(input) = &declared.ty else {
+                    continue;
+                };
+                for &(parameter, argument) in &bindings {
+                    let MacroParameterType::Input(array) = &parameter.ty else {
+                        continue;
+                    };
+                    if let Type::Array(storage, element) = &file.ast.ty(array.ty).value
+                        && storage.is_plain()
+                        && array.kind == InputKind::Static
+                        && type_parameter(file, self.definition, *element) == Some(name)
+                    {
+                        start_probe(writer, origin, true);
+                        writer.push(Kind::LBracket, "[", false, origin);
+                        writer.push(Kind::RBracket, "]", true, origin);
+                        writer.fragment(file, file.ast.ty(input.ty).span, context, self.invocation);
+                        writer.punctuation(Kind::Eq, origin);
+                        for &token in file.tokens_in(file.ast.expr(argument.argument.value).span) {
+                            writer.copy(file, token);
+                        }
+                        writer.punctuation(Kind::Semi, origin);
+                    }
+                }
+            }
+        }
+        if self.module {
+            writer.punctuation(Kind::LParen, origin);
+            writer.punctuation(Kind::RParen, origin);
+            writer.punctuation(Kind::RBrace, origin);
+            writer.punctuation(Kind::Semi, origin);
+        }
+        Ok(())
+    }
+}
+
 /// A generator returning an expression has a result contract even if the
 /// receiver ignores it. Type-check its signature or direct expression
 /// template in isolation. Never execute a generator merely to check it.

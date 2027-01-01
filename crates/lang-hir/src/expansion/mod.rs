@@ -552,16 +552,38 @@ pub(super) fn expand(file: &mut File, program: &crate::Program) -> Result<(), Di
             return Ok(());
         }
         calls.sort_by_key(|(span, _)| (span.start, std::cmp::Reverse(span.end)));
-        let mut writer = Writer::default();
-        let mut tokens = file.tokens().iter().copied().peekable();
+        // Group all checks for one statement before emitting its first token.
+        let mut sites = Vec::with_capacity(calls.len());
         let mut end = 0;
-        let mut traces = Vec::new();
         for (span, call) in calls {
             if span.start < end {
                 continue;
             }
+            let definition =
+                libraries::resolve(file, &call.path, file.origin(call.path.span).authored)?;
+            sites.push((span, call, definition));
+            end = span.end;
+        }
+        let mut detached = contracts::detached(file, &sites)?;
+        let mut writer = Writer::default();
+        let mut tokens = file.tokens().iter().copied().peekable();
+        let mut traces = Vec::new();
+        for (span, call, definition) in sites {
             let start = modifiers.get(&span).copied().unwrap_or(span.start);
-            while tokens.peek().is_some_and(|token| token.span.start < start) {
+            while let Some(token) = tokens.peek()
+                && token.span.start <= start
+            {
+                if !detached.is_empty()
+                    && let Some(checks) = detached.remove(&token.span.start)
+                {
+                    for check in checks {
+                        context += 1;
+                        check.emit(&mut writer, file, context)?;
+                    }
+                }
+                if token.span.start == start {
+                    break;
+                }
                 if let Some(token) = tokens.next() {
                     writer.copy(file, token);
                 }
@@ -572,8 +594,6 @@ pub(super) fn expand(file: &mut File, program: &crate::Program) -> Result<(), Di
             {
                 tokens.next();
             }
-            let definition =
-                libraries::resolve(file, &call.path, file.origin(call.path.span).authored)?;
             context += 1;
             let root = file.authored_span(span);
             let previous = file.origin(call.path.span).context;
@@ -658,7 +678,6 @@ pub(super) fn expand(file: &mut File, program: &crate::Program) -> Result<(), Di
             }
             trace.static_helpers = std::mem::take(&mut writer.static_helpers);
             traces.push(trace);
-            end = span.end;
         }
         tuples.validate()?;
         for token in tokens {

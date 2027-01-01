@@ -1,0 +1,121 @@
+-- @suite structural_callback_checks
+-- @default_stage access
+
+-- @prelude
+use std/test::assert
+use std/macro
+
+meta fn receive(transform: fn(int) -> str) -> Macro::Variants { quote { Ready } }
+
+-- @case ignored_callback_keeps_aliases_and_does_not_run run-pass backend=both
+type Count = int
+type Text = str
+meta fn render(value: Count) -> Text { "ready" }
+type sum State { macro(receive(render)) }
+fn main() -> () { assert(State::Ready == State::Ready) }
+
+-- @case ignored_callback_cannot_strengthen_preconditions compile-fail E0534
+meta fn render(value: int) -> str where value > 0 { "ready" }
+type sum State { macro(receive(render)) }
+
+-- @case ignored_callback_input compile-fail E0534
+meta fn render(value: str) -> str { value }
+type sum State { macro(receive(render)) }
+--                             ^ E0534
+
+-- @case ignored_callback_output compile-fail E0534
+meta fn render(value: int) -> int { value }
+type sum State { macro(receive(render)) }
+
+-- @case ignored_callback_arity compile-fail E0314
+meta fn render(left: int, right: int) -> str { "ready" }
+type sum State { macro(receive(render)) }
+
+-- @case ignored_callback_missing_name compile-fail E0204
+type sum State { macro(receive(missing)) }
+
+-- @case ignored_callback_input_alias compile-fail E0534
+type Text = str
+meta fn render(value: Text) -> str { value }
+type sum State { macro(receive(render)) }
+
+-- @case ignored_anonymous_callback_output compile-fail E0534
+type sum State { macro(receive(\value -> 42)) }
+
+-- @case ignored_callback_repeated_generic_type compile-fail E0534
+meta fn identity<Element>(value: Element) -> Element { value }
+type sum State { macro(receive(identity)) }
+
+-- @case named_inputs_are_checked_even_for_an_empty_fold compile-fail E0534
+meta fn render(value: str) -> int { 42 }
+meta fn gather(values: []int, make: fn(int) -> str) -> Macro::Variants {
+    per values as value, quote {} as previous {
+        let tag = Macro::identifier(make(value))
+        quote { quote[previous] quote[tag] }
+    }
+}
+type sum Event { Start; macro(gather(make: render, values: [])) }
+
+-- @case empty_fold_does_not_evaluate_its_callback run-pass backend=both
+meta fn render(value: int) -> str { Meta::compile_error("unexpected invocation") }
+meta fn gather(values: []int, make: fn(int) -> str) -> Macro::Variants {
+    per values as value, quote {} as previous {
+        let tag = Macro::identifier(make(value))
+        quote { quote[previous] quote[tag] }
+    }
+}
+type sum Event { Start; macro(gather([], render)) }
+fn main() -> () { assert(Event::Start == Event::Start) }
+
+-- @case arm_contract_includes_subject_and_result compile-fail E0301
+meta fn arm(value: int) -> Macro::Arms<str, int> { quote { "n" -> 1 } }
+meta fn build(make: fn(int) -> Macro::Arms<int, str>) -> Macro::Variants { quote { Ready } }
+type sum State { macro(build(arm)) }
+
+-- @case forwarded_callback_retains_its_input compile-fail E0301
+meta fn identity(value: int) -> int { value }
+meta fn nested(make: fn(str) -> str) -> quote<int> { quote(42) }
+quote fn relay(meta callback: fn(int) -> int) -> int { quote[nested(callback)] }
+fn run() -> int { macro(relay(identity)) }
+
+-- @case forwarded_callback_retains_its_output compile-fail E0301
+meta fn identity(value: int) -> int { value }
+meta fn nested(make: fn(int) -> str) -> quote<int> { quote(42) }
+quote fn relay(meta callback: fn(int) -> int) -> int { quote[nested(callback)] }
+fn run() -> int { macro(relay(identity)) }
+
+-- @case forwarded_closure_retains_its_output compile-fail E0301
+meta fn nested(make: fn(int) -> str) -> quote<int> { quote(42) }
+quote fn relay(meta callback: fn(int) -> int) -> int { quote[nested(callback)] }
+fn run() -> int { macro(relay(\value -> value)) }
+
+-- @case typed_empty_sequence_rejects_an_incompatible_element compile-fail E0301
+meta fn variant(value: int) -> Macro::Variants { quote { Ready } }
+meta fn names() -> []str { [] }
+type sum Event { Start; macro(Macro::each(names(), variant)) }
+
+-- @case typed_empty_sequence_rejects_an_incompatible_position compile-fail E0301
+meta fn field(name: str) -> Macro::RecordFields { quote { value: int } }
+meta fn names() -> []str { [] }
+type sum Event { Start; macro(Macro::each(names(), field)) }
+
+-- @case typed_empty_sequence_accepts_aliases run-pass backend=both
+type Text = str
+meta fn variant(name: Text) -> Macro::Variants { quote { Ready } }
+meta fn names() -> []str { [] }
+type sum Event { Start; macro(Macro::each(names(), variant)) }
+fn main() -> () { assert(Event::Start == Event::Start) }
+
+-- @case ignored_structural_callback_output compile-fail E0534
+meta fn wrong(value: int) -> quote<str> { quote("bad") }
+meta fn build(transform: fn(int) -> quote<int>) -> Macro::Variants { quote { Ready } }
+type sum Event { Start; macro(build(wrong)) }
+
+-- @case callback_check_respects_the_callers_module run-pass backend=both
+meta fn render(value: int) -> int { value }
+sub Owner {
+    meta fn render(value: int) -> str { "ready" }
+    meta fn entries(make: fn(int) -> str) -> Macro::Variants { quote { Ready } }
+    pub type sum State { macro(entries(render)) }
+}
+fn main() -> () { assert(Owner::State::Ready == Owner::State::Ready) }

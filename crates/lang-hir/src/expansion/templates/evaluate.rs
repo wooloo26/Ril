@@ -695,8 +695,8 @@ impl<'a> Evaluator<'a> {
             };
         }
         let path = match binding {
-            Some(Value::StaticFunction(path)) => {
-                return self.static_call(&self.file.ast, path, &values);
+            Some(Value::StaticFunction(function)) => {
+                return self.static_call(&self.file.ast, &function.path, &values);
             }
             Some(Value::NamedGenerator(generator)) => &generator.path,
             Some(_) => return Err(error(span, "this template input is not a generator")),

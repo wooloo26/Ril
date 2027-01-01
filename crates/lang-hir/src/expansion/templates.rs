@@ -92,8 +92,14 @@ enum Value {
     },
     Generator(Rc<Generator>),
     NamedGenerator(Rc<NamedGenerator>),
-    StaticFunction(Rc<Path>),
+    StaticFunction(Rc<StaticFunction>),
     Fragment(usize),
+}
+
+struct StaticFunction {
+    path: Path,
+    inputs: Vec<InputType>,
+    result: TypeId,
 }
 
 #[derive(Clone)]
@@ -211,12 +217,16 @@ pub(super) fn expand(
         let data_callback =
             super::contracts::data_callback(file, definition, &parameter.ty).is_some();
         let mut value = match &parameter.ty {
-            MacroParameterType::Generator { .. }
+            MacroParameterType::Generator { inputs, result, .. }
                 if data_callback
                     && let lang_syntax::syntax::Expr::Path(path) =
                         &file.ast.expr(input.argument.value).value =>
             {
-                Value::StaticFunction(Rc::new(path.clone()))
+                Value::StaticFunction(Rc::new(StaticFunction {
+                    path: path.clone(),
+                    inputs: inputs.clone(),
+                    result: *result,
+                }))
             }
             MacroParameterType::Input(ty) if ty.kind == InputKind::Value => {
                 if position.is_some_and(|position| position != MacroPosition::Statements) {
@@ -686,18 +696,25 @@ impl Evaluator<'_> {
             }
             (MacroParameterType::Generator { inputs, result, .. }, Value::Generator(callback)) => {
                 let valid = callback.parameters.len() == inputs.len()
-                    && callback.signature.as_ref().is_none_or(|(previous, _)| {
-                        previous
-                            .iter()
-                            .zip(inputs)
-                            .all(|(a, b)| a.kind == b.kind && self.compatible_type(a.ty, b.ty))
-                    });
+                    && callback
+                        .signature
+                        .as_ref()
+                        .is_none_or(|(previous, output)| {
+                            self.forwarded_callback(
+                                (previous, *output),
+                                parameter,
+                                types,
+                                callback.returns_data,
+                            )
+                        });
                 if valid {
                     Rc::make_mut(callback).signature = Some((inputs.clone(), *result));
                 }
                 valid
             }
-            (MacroParameterType::Generator { .. }, Value::StaticFunction(_)) => true,
+            (MacroParameterType::Generator { .. }, Value::StaticFunction(function)) => {
+                self.forwarded_callback((&function.inputs, function.result), parameter, types, true)
+            }
             (
                 MacroParameterType::Generator { inputs, result, .. },
                 Value::NamedGenerator(generator),

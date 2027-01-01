@@ -29,6 +29,45 @@ impl<'ast> AstVisitor<'ast> for References<'_> {
 }
 
 impl Evaluator<'_> {
+    // A forwarded callback was checked at the outer call. Its authority
+    // and result contract stay attached even if a fold never calls it.
+    pub(super) fn forwarded_callback(
+        &self,
+        (previous, output): (&[InputType], TypeId),
+        expected: &MacroParameterType,
+        receiver: &TypeBindings,
+        returns_data: bool,
+    ) -> bool {
+        let MacroParameterType::Generator {
+            inputs,
+            result,
+            signature,
+        } = expected
+        else {
+            return false;
+        };
+        if returns_data
+            && !matches!(&self.file.ast.ty(*signature).value,
+            Type::Callable(callable) if callable.result == Some(*result))
+        {
+            return false;
+        }
+        let outer = self.active.first().map(|frame| &frame.types);
+        let compatible = |actual, expected| {
+            actual == expected
+                || self.same_callback_type(
+                    &self.bound_input(actual, outer),
+                    &self.bound_input(expected, Some(receiver)),
+                )
+        };
+        previous.len() == inputs.len()
+            && previous
+                .iter()
+                .zip(inputs)
+                .all(|(a, b)| a.kind == b.kind && compatible(a.ty, b.ty))
+            && compatible(output, *result)
+    }
+
     // Infer a named generator at the point where its callable contract is
     // received. A fold with zero elements must check exactly the same type
     // relationships without executing the generator.
@@ -58,7 +97,8 @@ impl Evaluator<'_> {
                 && self.match_callback_type(actual.ty, expected.ty, bindings, receiver))
             });
         if !matches
-            || !declaration.generics.is_empty()
+            || (!declaration.generics.is_empty()
+                || super::result_position(tree, declaration.result).is_some())
                 && !self.match_callback_type(declaration.result, result, bindings, receiver)
         {
             return false;
