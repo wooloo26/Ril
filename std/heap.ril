@@ -60,8 +60,7 @@ pub ref fn from_array<T: Orderable>(ref values: []T) @gc -> new Heap<T> {
     Array::extend(mut items, ref values)
     let n = Core::len(ref items)
     if n > 1 {
-        loop n / 2 as rem
-        where 0 <= rem && rem <= n / 2 {
+        loop n / 2 as rem {
             if rem > 0 {
                 sift_down(mut items, rem - 1)
                 recur(rem - 1)
