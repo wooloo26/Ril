@@ -457,16 +457,30 @@ impl Evaluator<'_> {
             let id = argument
                 .as_type_id()
                 .ok_or_else(|| error(path.span, "expected a type argument"))?;
-            let span = tree.ty(id).span;
-            environment.insert(parameter.name.value.clone(), Value::Type(span));
-            types.insert(
-                parameter.name.value.clone(),
+            let node = tree.ty(id);
+            // A forwarded parameter still denotes its caller's type. Keep
+            // the original arena and scope for reflection as well as output
+            // signatures, including when both templates use the same name.
+            let binding = if let Type::Named(argument) = &node.value
+                && let [name] = argument.segments.as_slice()
+                && name.arguments.is_empty()
+                && let Some(frame) = self.active.iter().rev().find(|frame| {
+                    frame.span.file == node.span.file
+                        && frame.span.start <= node.span.start
+                        && node.span.end <= frame.span.end
+                })
+                && let Some(bound) = frame.types.get(&name.name.value)
+            {
+                bound.clone()
+            } else {
                 TypeBinding {
                     tree: Arc::clone(tree),
                     ty: id,
-                    span,
-                },
-            );
+                    span: node.span,
+                }
+            };
+            environment.insert(parameter.name.value.clone(), Value::Type(binding.span));
+            types.insert(parameter.name.value.clone(), binding);
         }
         Ok(types)
     }

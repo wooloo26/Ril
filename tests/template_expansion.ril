@@ -48,9 +48,7 @@ meta fn branches<Source |> Meta::Sum>() -> Macro::Arms<Source, str> {
 
 quote fn tag_name<Source |> Meta::Sum>(value: Source) -> str {
     match value {
-        quote[Meta::sum_tags(<Source>) |> Macro::each(\tag -> quote {
-            Source::[tag](_) -> tag
-        })]
+        quote[branches<Source>()]
     }
 }
 
