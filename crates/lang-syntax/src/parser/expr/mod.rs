@@ -65,7 +65,7 @@ impl Parser<'_> {
         self.expression(1, ExprContext::default())
     }
 
-    fn list_expression(&mut self) -> Result<ExprId> {
+    pub(super) fn list_expression(&mut self) -> Result<ExprId> {
         self.checked_expr(1, ExprContext::default(), true)
     }
 

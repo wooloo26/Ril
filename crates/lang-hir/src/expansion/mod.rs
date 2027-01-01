@@ -7,6 +7,7 @@ pub(crate) mod imports;
 pub(crate) mod libraries;
 mod observation;
 pub(super) mod origins;
+mod slots;
 mod templates;
 
 use crate::File;
@@ -462,6 +463,7 @@ pub(super) fn expand(file: &mut File, program: &crate::Program) -> Result<(), Di
                 record(statements, MacroPosition::Statements);
             }
         }
+        let mut tuples = slots::Tuples::collect(file, &mut positions);
         let mut calls = Vec::new();
         for node in file.ast.expressions() {
             if let Expr::Macro(expression) = &node.value
@@ -536,12 +538,16 @@ pub(super) fn expand(file: &mut File, program: &crate::Program) -> Result<(), Di
             };
             *budget = rest;
             let result = templates::result_position(&file.ast, definition.result);
-            let position = positions.get(&span).copied().filter(|&position| {
-                !matches!(
-                    position,
-                    MacroPosition::Statements | MacroPosition::Declarations
-                ) || result == Some(position)
-            });
+            let tuple = tuples.resolve(file, span, definition, result);
+            let position = tuple
+                .or_else(|| positions.get(&span).copied())
+                .filter(|&position| {
+                    !matches!(
+                        position,
+                        MacroPosition::Statements | MacroPosition::Declarations
+                    ) || result == Some(position)
+                        || templates::returns_sequence(file, definition)
+                });
             if result.is_some() && result != position {
                 return Err(Diagnostic::error(
                     Code::E0301,
@@ -555,9 +561,28 @@ pub(super) fn expand(file: &mut File, program: &crate::Program) -> Result<(), Di
                 call,
                 definition,
             };
-            expand_call(&mut writer, file, site, budget, &mut context)?;
+            if let Some(position) = position
+                && (position.comma_separated() || position == MacroPosition::Type)
+            {
+                let count = slots::expand(&mut writer, file, site, budget, &mut context, position)?;
+                if tuple.is_some() {
+                    tuples.account(span, count);
+                }
+                if count == 0 && position.comma_separated() {
+                    while tokens
+                        .peek()
+                        .is_some_and(|token| token.kind == Kind::Newline)
+                    {
+                        tokens.next();
+                    }
+                    tokens.next_if(|token| token.kind == Kind::Comma);
+                }
+            } else {
+                expand_call(&mut writer, file, site, budget, &mut context)?;
+            }
             end = span.end;
         }
+        tuples.validate()?;
         for token in tokens {
             writer.copy(file, token);
         }

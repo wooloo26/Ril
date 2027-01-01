@@ -257,6 +257,11 @@ impl<'source> AstHasher<'source> {
                 MacroPosition::ForeignFunctions => 3,
                 MacroPosition::Statements => 4,
                 MacroPosition::Declarations => 5,
+                MacroPosition::RecordFields => 6,
+                MacroPosition::RecordValues => 7,
+                MacroPosition::TupleTypes => 8,
+                MacroPosition::TupleValues => 9,
+                MacroPosition::Type => 10,
             });
             self.mix_span(insertion.opening);
             self.mix(insertion.index);
@@ -966,6 +971,10 @@ impl<'source> AstHasher<'source> {
             Type::Literal(l) => {
                 self.mix(27);
                 self.mix_literal(l);
+            }
+            Type::Macro(e) => {
+                self.mix(31);
+                self.hash_expr(ast, *e);
             }
             Type::StaticExpr(e) => {
                 self.mix(28);
@@ -1683,6 +1692,14 @@ fn language_entries() -> Vec<(String, FileKind, Vec<u8>)> {
              ffi(c) Output { macro(declarations()) }\n\
              fn run(n: int) -> int { match n { 0 -> 0; macro(more()); _ -> 1 } }",
         ),
+        (
+            "macro_record_tuple_and_type_slots",
+            "type Message = .{ id: macro(number()), macro(fields()), text: str }\n\
+             type Pair = (macro(types()),)\n\
+             fn build() -> Message { .{ id: 2, macro(values()), text: \"ok\" } }\n\
+             fn pair() -> Pair { (macro(items()),) }",
+        ),
+        ("invalid_record_splice", "type Invalid = .{ macro[fields] }"),
         (
             "invalid_variant_splice",
             "type sum Unknown { macro[names] }",

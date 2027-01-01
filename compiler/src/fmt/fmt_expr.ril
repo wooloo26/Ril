@@ -55,6 +55,10 @@ pkg fn print_expr(id: ExprId) @Fmt -> DocId {
     let spanned = Arena::expr(Fmt::ast(), id)
     let sp = spanned._.span
     let expr = spanned._.value
+    if let Expr::Record(..) = expr &&
+        Arena::has_macro_insertion(Fmt::ast(), sp, MacroPosition::RecordValues) {
+        return Context::macro_syntax(sp)
+    }
     if let Expr::MatchExpr(..) = expr &&
         Arena::has_macro_insertion(Fmt::ast(), sp, MacroPosition::MatchArms) {
         return Context::macro_syntax(sp)
@@ -195,6 +199,7 @@ pkg fn print_expr(id: ExprId) @Fmt -> DocId {
             Context::concat(ref parts)
         }
         Expr::TupleExpr(items) -> {
+            if len(items) == 1 { return Context::macro_syntax(sp) }
             let docs = print_expr_items(items)
             Context::delimited_list("(", ")", docs, (sp._.start, sp._.end))
         }

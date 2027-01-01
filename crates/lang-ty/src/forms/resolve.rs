@@ -461,7 +461,9 @@ impl Checker<'_> {
                     Ty::Unknown
                 }
             },
-            Type::StaticExpr(expr) => self.resolve_static_expr_type(env, *expr, node.span),
+            Type::StaticExpr(expr) | Type::Macro(expr) => {
+                self.resolve_static_expr_type(env, *expr, node.span)
+            }
             Type::Mapped {
                 storage,
                 pattern,

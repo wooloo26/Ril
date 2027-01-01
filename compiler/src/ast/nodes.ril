@@ -317,6 +317,11 @@ pub type sum MacroPosition {
     ForeignFunctions
     Statements
     Declarations
+    RecordFields
+    RecordValues
+    TupleTypes
+    TupleValues
+    Type
 }
 
 pub type MacroInsertion = .{
@@ -392,6 +397,7 @@ pub type sum TypeNode {
     SizedArray(Storage, ArrayLen, TypeId)
     LiteralTy(Literal)
     StaticExpr(ExprId)
+    Macro(ExprId)
 }
 
 -- Segment of an interpolated string literal.

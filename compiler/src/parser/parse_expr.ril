@@ -11,6 +11,7 @@ use pkg/ast/nodes::(
     Argument,
     Expr,
     InTarget,
+    MacroPosition,
     Member,
     Parameter,
     Path,
@@ -696,8 +697,13 @@ pkg fn parse_atom(context: ExprContext) @Parser -> !<ExprId, Diagnostic> {
                 ^State::close_delim(")")
                 Expr::MappedTuple(pat, iterable, val)
             } else {
+                let has_comma = State::is_text("macro") &&
+                    Lookahead::prescan_paren_type(false)._.has_comma
                 let elems = ^State::parse_list(")", list_expression)
                 let n_el = len(elems)
+                if n_el == 1 && has_comma && let Expr::Macro(_) = Parser::expr(elems[0])._.value {
+                    return Ok(Parser::add_expr(State::join_last(start), Expr::TupleExpr(elems)))
+                }
                 match {
                     n_el == 0 -> Expr::Unit
                     n_el == 1 -> return Ok(Parser::add_group(
@@ -1097,7 +1103,7 @@ pkg fn parse_per_clause(allow_mode: bool)
 }
 
 fn parse_record_or_mapped(name: ?Path) @Parser -> new !<Expr, Diagnostic> {
-    ^State::open_delim(".{{", "}}", Layout::List)
+    let opening = ^State::open_delim(".{{", "}}", Layout::List)
     State::skip_lines()
     if State::is_text("per") {
         let (.., pat, iterable) = ^parse_per_clause(false)
@@ -1123,6 +1129,15 @@ fn parse_record_or_mapped(name: ?Path) @Parser -> new !<Expr, Diagnostic> {
     var spread: ?ExprId = None
     loop @diverge {
         if !State::is_text("}}") {
+            if State::is_text("macro") {
+                ^Macros::insertion(MacroPosition::RecordValues, opening, len(ref fields))
+                State::skip_lines()
+                if State::eat_text(",") {
+                    State::skip_lines()
+                    recur()
+                }
+                leave
+            }
             if State::eat_text("..") {
                 spread = Some(^parse_expr())
                 State::skip_lines()

@@ -525,7 +525,7 @@ impl Parser<'_> {
         &mut self,
         name: Option<crate::syntax::Path>,
     ) -> Result<Expr> {
-        self.open(".{", "}", Layout::List)?;
+        let opening = self.open(".{", "}", Layout::List)?;
         self.skip_lines();
         if self.is("per") {
             let (_, _, pattern, iterable) = self.parse_per_clause(false)?;
@@ -557,6 +557,19 @@ impl Parser<'_> {
         let mut fields = Vec::new();
         let mut spread = None;
         while !self.is("}") {
+            if self.is("macro") {
+                self.macro_insertion(
+                    crate::macro_syntax::MacroPosition::RecordValues,
+                    opening,
+                    fields.len(),
+                )?;
+                self.skip_lines();
+                if !self.eat(",") {
+                    break;
+                }
+                self.skip_lines();
+                continue;
+            }
             if self.eat("..") {
                 spread = Some(self.expr()?);
                 self.skip_lines();

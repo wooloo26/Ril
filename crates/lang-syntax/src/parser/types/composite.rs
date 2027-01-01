@@ -17,11 +17,26 @@ impl Parser<'_> {
     pub(super) fn record_type(&mut self, pattern: bool) -> Result<Type> {
         let allow_field_vis = !pattern && self.allow_record_field_vis;
         self.allow_record_field_vis = false;
-        self.open(".{", "}", Layout::List)?;
+        let opening = self.open(".{", "}", Layout::List)?;
         self.skip_lines();
         let mut fields = Vec::new();
         let mut tail = None;
+        let mut inserted = false;
         while !self.is("}") {
+            if !pattern && self.is("macro") {
+                self.macro_insertion(
+                    crate::macro_syntax::MacroPosition::RecordFields,
+                    opening,
+                    fields.len(),
+                )?;
+                inserted = true;
+                self.skip_lines();
+                if !self.eat(",") {
+                    break;
+                }
+                self.skip_lines();
+                continue;
+            }
             if self.eat("..") {
                 self.eat("let");
                 tail = Some(
@@ -38,7 +53,7 @@ impl Parser<'_> {
             }
             let field_start = self.current().span;
             let attrs = self.attributes()?;
-            if !pattern && attrs.is_empty() && fields.is_empty() && self.is("per") {
+            if !pattern && !inserted && attrs.is_empty() && fields.is_empty() && self.is("per") {
                 let (_, _, pattern, iterable) = self.parse_per_clause(false)?;
                 self.skip_lines();
                 self.require("->")?;

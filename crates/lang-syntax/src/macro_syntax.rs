@@ -19,16 +19,34 @@ pub enum MacroPosition {
     ForeignFunctions,
     Statements,
     Declarations,
+    RecordFields,
+    RecordValues,
+    TupleTypes,
+    TupleValues,
+    Type,
+}
+impl MacroPosition {
+    pub fn comma_separated(self) -> bool {
+        matches!(
+            self,
+            Self::RecordFields | Self::RecordValues | Self::TupleTypes | Self::TupleValues
+        )
+    }
 }
 
 /// This order is shared by the static predicate bridge and the HIR shape solver.
-pub const TEMPLATE_SHAPES: [(&str, usize, bool); 6] = [
+pub const TEMPLATE_SHAPES: [(&str, usize, bool); 11] = [
     ("Expression", 1, false),
     ("Statements", 0, true),
     ("MatchArms", 0, true),
     ("Variants", 0, true),
     ("ForeignFunctions", 0, true),
     ("Declarations", 0, true),
+    ("RecordFields", 0, true),
+    ("RecordValues", 0, true),
+    ("TupleTypes", 0, true),
+    ("TupleValues", 0, true),
+    ("Type", 1, false),
 ];
 
 pub type TemplateConstraint = [bool; TEMPLATE_SHAPES.len()];

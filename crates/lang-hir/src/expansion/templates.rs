@@ -6,6 +6,7 @@ mod deferred;
 mod evaluate;
 mod fragments;
 mod shapes;
+pub(super) use shapes::returns_sequence;
 
 use super::{File, MacroCall, MacroDefinition, Origin, Writer};
 use lang_source::{
@@ -196,6 +197,11 @@ pub(super) fn result_position(tree: &Ast, result: TypeId) -> Option<MacroPositio
         "ForeignFunctions" => Some(MacroPosition::ForeignFunctions),
         "Statements" => Some(MacroPosition::Statements),
         "Declarations" => Some(MacroPosition::Declarations),
+        "RecordFields" => Some(MacroPosition::RecordFields),
+        "RecordValues" => Some(MacroPosition::RecordValues),
+        "TupleTypes" => Some(MacroPosition::TupleTypes),
+        "TupleValues" => Some(MacroPosition::TupleValues),
+        "Type" => Some(MacroPosition::Type),
         _ => None,
     }
 }

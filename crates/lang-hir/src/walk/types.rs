@@ -273,7 +273,7 @@ impl Walk<'_> {
                 }
                 self.ty(*elem);
             }
-            Type::StaticExpr(expr) => self.expr(*expr),
+            Type::StaticExpr(expr) | Type::Macro(expr) => self.expr(*expr),
             Type::Unit
             | Type::TupleAny
             | Type::PatternWildcard
@@ -385,7 +385,7 @@ impl Walk<'_> {
                     self.expr(*e);
                 }
             }
-            Type::StaticExpr(expr) => self.expr(*expr),
+            Type::StaticExpr(expr) | Type::Macro(expr) => self.expr(*expr),
             Type::Literal(_) => {}
             Type::Map(key, mode, value) => {
                 self.ty_pattern(*key, alias, seen);

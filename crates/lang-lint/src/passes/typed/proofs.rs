@@ -1871,7 +1871,8 @@ fn is_valid_type_alias_rep(ast: &Ast, ty_id: TypeId) -> bool {
         | Type::NominalPattern { .. }
         | Type::SumPattern { .. }
         | Type::TypeSet(_)
-        | Type::StaticExpr(_) => false,
+        | Type::StaticExpr(_)
+        | Type::Macro(_) => false,
     }
 }
 

@@ -928,6 +928,10 @@ mut fn hash_ty(via ast: Ast, mut h: Hasher, id: TypeId) -> () {
             mix(mut h, 27)
             mix_literal(mut h, l)
         }
+        TypeNode::Macro(e) -> {
+            mix(mut h, 31)
+            hash_expr(ast, mut h, e)
+        }
         TypeNode::StaticExpr(e) -> {
             mix(mut h, 28)
             hash_expr(ast, mut h, e)
@@ -1406,6 +1410,11 @@ pub fn hash_ast(via ast: Ast, source: SourceFile, tokens: []Token) -> str {
             MacroPosition::ForeignFunctions -> 3
             MacroPosition::Statements -> 4
             MacroPosition::Declarations -> 5
+            MacroPosition::RecordFields -> 6
+            MacroPosition::RecordValues -> 7
+            MacroPosition::TupleTypes -> 8
+            MacroPosition::TupleValues -> 9
+            MacroPosition::Type -> 10
         })
         mix_span(mut h, insertion.opening)
         mix(mut h, insertion.index)

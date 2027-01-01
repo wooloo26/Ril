@@ -313,6 +313,52 @@ impl Writer {
         }
     }
 
+    /// Parse the generated fragment on its own. Delimiters used to validate
+    /// a list do not belong to the output. A type takes one grouped slot.
+    pub(super) fn write_slot(
+        mut self,
+        writer: &mut Self,
+        file: &File,
+        position: lang_syntax::macro_syntax::MacroPosition,
+        generated: Origin,
+    ) -> Result<usize, Diagnostic> {
+        let source = SourceFile::from_bytes(file.id, file.path.clone(), self.text.as_bytes())?;
+        for token in &mut self.tokens {
+            token.span.file = file.id;
+        }
+        let count = lang_syntax::parser::parse_template_slot(&source, &self.tokens, position)?;
+        let list = position.comma_separated();
+        let offset = usize::from(list);
+        let mut end = self.tokens.len() - offset - 1;
+        while end > offset
+            && self
+                .tokens
+                .get(end - 1)
+                .is_some_and(|token| token.kind == Kind::Newline)
+        {
+            end -= 1;
+        }
+        if list
+            && end > offset
+            && self
+                .tokens
+                .get(end - 1)
+                .is_some_and(|token| token.kind == Kind::Comma)
+        {
+            end -= 1;
+        }
+        if !list {
+            writer.punctuation(Kind::LParen, generated);
+        }
+        for (token, origin) in self.tokens.iter().zip(&self.origins).take(end).skip(offset) {
+            writer.push(token.kind, token.text(&source), token.tight_left, *origin);
+        }
+        if !list {
+            writer.punctuation(Kind::RParen, generated);
+        }
+        Ok(count)
+    }
+
     pub(super) fn finish(mut self, file: &mut File) -> Result<(), Diagnostic> {
         let source = SourceFile::from_bytes(file.id, file.path.clone(), self.text.as_bytes())?;
         for token in &mut self.tokens {

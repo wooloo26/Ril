@@ -11,6 +11,73 @@ use crate::{
 };
 use lang_source::{diag::Code, span::Span};
 
+/// Validate a completed template independently of the calling syntax.
+/// A comma-separated fragment is enclosed by its owner's delimiters so
+/// that its first and last members must both be complete.
+pub fn parse_template_slot(
+    file: &lang_source::span::SourceFile,
+    tokens: &[crate::lexer::Token],
+    position: MacroPosition,
+) -> Result<usize> {
+    use crate::syntax::Type;
+    let mut parser = super::new_parser(file, tokens, super::FileKind::Snippet);
+    parser.skip_lines();
+    let count = match position {
+        MacroPosition::RecordFields => {
+            // Actual field visibility is checked in the enclosing owner.
+            parser.allow_record_field_vis = true;
+            let owner = parser.ty()?;
+            let Type::Record { fields, tail: None } = &parser.ast.ty(owner).value else {
+                return Err(parser.error(
+                    Code::E0301,
+                    parser.ast.ty(owner).span,
+                    "expected a list of record fields",
+                ));
+            };
+            fields.len()
+        }
+        MacroPosition::RecordValues => {
+            let owner = parser.expr()?;
+            let Expr::Record {
+                fields,
+                spread: None,
+                ..
+            } = &parser.ast.expr(owner).value
+            else {
+                return Err(parser.error(
+                    Code::E0301,
+                    parser.ast.expr(owner).span,
+                    "expected a list of field initializers",
+                ));
+            };
+            fields.len()
+        }
+        MacroPosition::TupleTypes => {
+            parser.open("(", ")", Layout::List)?;
+            parser
+                .list(")", |p| {
+                    p.storage(false)?;
+                    p.ty()
+                })?
+                .len()
+        }
+        MacroPosition::TupleValues => {
+            parser.open("(", ")", Layout::List)?;
+            parser.list(")", Parser::list_expression)?.len()
+        }
+        MacroPosition::Type => {
+            parser.ty()?;
+            1
+        }
+        _ => return Err(parser.unexpected("unexpected template position")),
+    };
+    parser.skip_lines();
+    if !parser.at_kind(Kind::Eof) {
+        return Err(parser.unexpected("expected the end of the template"));
+    }
+    Ok(count)
+}
+
 impl Parser<'_> {
     pub(super) fn template_expansion<Item>(
         &mut self,

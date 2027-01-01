@@ -14,6 +14,7 @@ use pkg/ast/nodes::(
     GenericArg,
     GenericParam,
     InTarget,
+    MacroPosition,
     Obligations,
     Path,
     RefinementPred,
@@ -47,6 +48,10 @@ pkg fn print_type(id: TypeId) @Fmt -> DocId {
     let spanned = Arena::ty(Fmt::ast(), id)
     let sp = spanned._.span
     let ty = spanned._.value
+    if let TypeNode::Record(..) = ty &&
+        Arena::has_macro_insertion(Fmt::ast(), sp, MacroPosition::RecordFields) {
+        return Context::macro_syntax(sp)
+    }
     let self_is_parens = match ty {
         TypeNode::Unit | TypeNode::Tuple(_) | TypeNode::TupleAny | TypeNode::MappedTuple(..) -> true
         _ -> false
@@ -64,7 +69,10 @@ pkg fn print_type(id: TypeId) @Fmt -> DocId {
         TypeNode::Named(path) -> print_path(path)
         TypeNode::Unit -> Context::text("()")
         TypeNode::TupleAny -> Context::text("(..)")
-        TypeNode::Tuple(elems) -> print_tuple_type(elems, sp)
+        TypeNode::Tuple(elems) -> {
+            if len(elems) == 1 { return Context::macro_syntax(sp) }
+            print_tuple_type(elems, sp)
+        }
         TypeNode::ArrayTy(storage, elem) -> {
             let l = Context::text("[")
             let st = print_storage(storage, false)
@@ -187,6 +195,7 @@ pkg fn print_type(id: TypeId) @Fmt -> DocId {
             elem,
         ) -> print_sized_array_type(storage, arr_len, elem)
         TypeNode::LiteralTy(lit) -> Context::print_literal(lit)
+        TypeNode::Macro(_) -> return Context::macro_syntax(sp)
         TypeNode::StaticExpr(expr) ->
             if pdepth > 0 {
                 FmtExpr::print_expr(expr)

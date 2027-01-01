@@ -73,3 +73,93 @@ macro fn make(meta name: str) -> Macro::Declarations {
 }
 macro(make("answer"))
 macro(make("answer"))
+
+-- @case record_macro_members_preserve_order_and_empty_segments run-pass backend=both
+use std/template
+macro fn fields(meta keys: []str) -> Macro::RecordFields {
+    keys |> Template::each(\key -> {
+        let name = Macro::identifier(key)
+        macro { macro[name]: int }
+    })
+}
+macro fn values(meta keys: []str) -> Macro::RecordValues {
+    keys |> Template::each(\key -> {
+        let name = Macro::identifier(key)
+        macro { macro[name]: 7 }
+    })
+}
+type Config = .{ macro(fields([])), title: str, macro(fields(["x", "y"])), size: int }
+fn main() -> () {
+    let item: Config = .{
+        title: "demo", macro(values(["x", "y"])), macro(values([])), size: 28,
+    }
+    assert(item.title == "demo" && item.x + item.y + item.size == 42)
+}
+
+-- @case record_macro_members_reject_duplicate_fields compile-fail E0210
+macro fn fields() -> Macro::RecordFields { macro { id: int } }
+type Bad = .{ id: str, macro(fields()) }
+
+-- @case record_macro_members_preserve_field_restrictions compile-fail E0120
+macro fn fields() -> Macro::RecordFields { macro { sub hidden: int } }
+type Bad = .{ macro(fields()) }
+
+-- @case record_macro_must_not_spread compile-fail E0301
+macro fn fields() -> Macro::RecordValues { macro { ..source } }
+fn bad() -> .{ id: int } { .{ macro(fields()) } }
+
+-- @case tuple_macro_elements_preserve_tuple_boundaries run-pass backend=both
+macro fn types() -> Macro::TupleTypes { macro { int, (int, bool) } }
+macro fn values() -> Macro::TupleValues { macro { 2, (40, true) } }
+macro fn scalar() -> int { macro { 1 } }
+type Pair = (macro(types()),)
+fn main() -> () {
+    let pair: Pair = (macro(values()),)
+    let triple: (int, macro(types())) = (macro(scalar()), macro(values()))
+    assert(pair.0 + pair.1.0 == 42 && triple.0 == 1 && triple.2.1)
+}
+
+-- @case tuple_macro_fold_preserves_empty_prefix_and_filtered_items run-pass backend=both
+use std/template
+macro fn numbers(meta inputs: []int) -> Macro::TupleValues {
+    inputs |> Template::each(\value -> {
+        if value == 0 { macro {} } else { macro { value } }
+    })
+}
+macro fn empty() -> Macro::TupleTypes { macro {} }
+type NoneLeft = (macro(empty()),)
+fn main() -> () {
+    let empty: NoneLeft = (macro(numbers([])),)
+    let values = (macro(numbers([0, 1, 0, 2, 0])), macro(numbers([])), 39)
+    assert(empty == () && values.0 + values.1 + values.2 == 42)
+}
+
+-- @case tuple_macro_does_not_flatten_arguments compile-fail E0301
+macro fn numbers() -> Macro::TupleValues { macro { 1, 2 } }
+fn take(a: int, b: int) -> int { a + b }
+fn bad() -> int { take(macro(numbers())) }
+
+-- @case single_element_tuple_type_rejected_after_macro compile-fail E0312
+macro fn none() -> Macro::TupleTypes { macro {} }
+type Bad = (macro(none()), int)
+
+-- @case single_element_tuple_value_rejected_after_macro compile-fail E0312
+macro fn one() -> Macro::TupleValues { macro { 42 } }
+fn bad() -> int { (macro(one()),) }
+
+-- @case generated_single_type_occupies_one_slot run-pass backend=both
+macro fn pair() -> Macro::Type { macro { (int, int) } }
+type Items = (macro(pair()), bool)
+fn main() -> () {
+    let pair: macro(pair()) = (2, 40)
+    let item: Items = (pair, true)
+    assert(item.0.0 + item.0.1 == 42 && item.1)
+}
+
+-- @case single_type_macro_cannot_inject_second_item compile-fail E0120
+macro fn broken() -> Macro::Type { macro { int, bool } }
+type Bad = (macro(broken()), int)
+
+-- @case single_type_macro_rejects_empty_result compile-fail E0301
+macro fn broken() -> Macro::Type { macro {} }
+type Bad = macro(broken())

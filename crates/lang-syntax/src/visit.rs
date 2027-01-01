@@ -822,7 +822,7 @@ pub fn walk_ty<'ast, V: AstVisitor<'ast> + ?Sized>(v: &mut V, ast: &'ast Ast, id
             v.visit_obligations(ast, obligations);
             v.visit_ty(ast, *result);
         }
-        Type::StaticExpr(expr) => v.visit_expr(ast, *expr),
+        Type::StaticExpr(expr) | Type::Macro(expr) => v.visit_expr(ast, *expr),
         Type::Project { base, field } => {
             v.visit_ty(ast, *base);
             v.visit_member(ast, field);

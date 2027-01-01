@@ -81,6 +81,7 @@ impl Parser<'_> {
                 self.close(">")?;
                 Type::Result(ok, err)
             }
+            "macro" if !pattern && self.next_text() == "(" => Type::Macro(self.macro_expression()?),
             "(" => self.paren_type_or_static_expr(pattern)?,
             ".{" => self.record_type(pattern)?,
             "let" if pattern => {
@@ -397,6 +398,18 @@ impl Parser<'_> {
         })?;
         match elements.len() {
             0 => Ok(Type::Unit),
+            1 if has_comma
+                && elements.first().is_some_and(|(_, storage, ty)| {
+                    storage.is_plain() && matches!(self.ast.ty(*ty).value, Type::Macro(_))
+                }) =>
+            {
+                Ok(Type::Tuple(
+                    elements
+                        .into_iter()
+                        .map(|(_, storage, ty)| (storage, ty))
+                        .collect(),
+                ))
+            }
             1 => {
                 let (storage_span, storage, only) = elements
                     .pop()

@@ -452,7 +452,7 @@ fn walk_type(ctx: &mut LintContext<'_>, env: SyntaxEnv<'_>, ty_id: TypeId) {
                 walk_type(ctx, env, m);
             }
         }
-        Type::StaticExpr(e) => walk_expr(ctx, env, *e, true),
+        Type::StaticExpr(e) | Type::Macro(e) => walk_expr(ctx, env, *e, true),
         Type::Range { start, end, .. } => {
             for &b in start.iter().chain(end) {
                 walk_expr(ctx, env, b, true);

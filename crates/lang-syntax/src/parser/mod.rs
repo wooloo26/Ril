@@ -80,8 +80,10 @@ pub struct ParseOutput {
     pub diagnostics: Vec<Diagnostic>,
 }
 
-pub fn parse(file: &SourceFile, tokens: &[Token], kind: FileKind) -> Result<Ast> {
-    let mut parser = Parser {
+pub use macros::parse_template_slot;
+
+fn new_parser<'a>(file: &'a SourceFile, tokens: &'a [Token], kind: FileKind) -> Parser<'a> {
+    Parser {
         file,
         tokens,
         pos: 0,
@@ -94,7 +96,11 @@ pub fn parse(file: &SourceFile, tokens: &[Token], kind: FileKind) -> Result<Ast>
         allow_record_field_vis: false,
         angles: AngleState::default(),
         diagnostics: Vec::new(),
-    };
+    }
+}
+
+pub fn parse(file: &SourceFile, tokens: &[Token], kind: FileKind) -> Result<Ast> {
+    let mut parser = new_parser(file, tokens, kind);
     parser.ast.items = parser.sequence(
         None,
         if kind == FileKind::Snippet {
@@ -107,20 +113,8 @@ pub fn parse(file: &SourceFile, tokens: &[Token], kind: FileKind) -> Result<Ast>
 }
 
 pub fn parse_with_recovery(file: &SourceFile, tokens: &[Token], kind: FileKind) -> ParseOutput {
-    let mut parser = Parser {
-        file,
-        tokens,
-        pos: 0,
-        ast: Ast::default(),
-        delimiters: Vec::new(),
-        last: file.span(0, 0),
-        kind,
-        depth: 0,
-        recover: true,
-        allow_record_field_vis: false,
-        angles: AngleState::default(),
-        diagnostics: Vec::new(),
-    };
+    let mut parser = new_parser(file, tokens, kind);
+    parser.recover = true;
     let context = if kind == FileKind::Snippet {
         decl::Context::Snippet
     } else {

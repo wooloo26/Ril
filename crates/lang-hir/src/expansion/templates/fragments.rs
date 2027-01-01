@@ -324,29 +324,65 @@ impl Evaluator<'_> {
     // prefix and traversal is iterative even for very long folds.
     pub(super) fn write(&mut self, writer: &mut Writer, fragment: usize) -> Result<()> {
         let mut stack = vec![(fragment, 0)];
+        let list = self
+            .position
+            .is_some_and(|position| position.comma_separated());
+        let mut comma = false;
+        let mut previous = None;
         while let Some((id, index)) = stack.last_mut() {
             self.spend(self.generated.authored, 1)?;
-            let Some(piece) = self
+            let pieces = self
                 .fragments
                 .get(*id)
-                .and_then(|pieces| pieces.get(*index))
-            else {
+                .ok_or_else(|| error(self.generated.authored, "missing nested template"))?;
+            let Some(piece) = pieces.get(*index) else {
                 stack.pop();
                 continue;
             };
             *index += 1;
-            match piece {
-                Piece::Nested(child) => stack.push((*child, 0)),
-                Piece::Source(token, context) => writer.push(
+            let (kind, text, tight, origin) = match piece {
+                Piece::Nested(child) => {
+                    // Concatenation supplies a delimiter between complete
+                    // members. Delay it until a nonempty child contributes
+                    // syntax. An empty prefix, suffix or filter emits none.
+                    if list
+                        && !matches!(previous, None | Some(Kind::Comma))
+                        && matches!(
+                            pieces
+                                .iter()
+                                .take(*index - 1)
+                                .rev()
+                                .find(|piece| match piece {
+                                    Piece::Source(token, _) => token.kind != Kind::Newline,
+                                    Piece::Inserted(kind, ..) => *kind != Kind::Newline,
+                                    Piece::Nested(_) => true,
+                                }),
+                            Some(Piece::Nested(_))
+                        )
+                    {
+                        comma = true;
+                    }
+                    stack.push((*child, 0));
+                    continue;
+                }
+                Piece::Source(token, context) => (
                     token.kind,
                     token.text(self.file.source()),
                     token.tight_left,
                     self.origin(token.span, *context),
                 ),
                 Piece::Inserted(kind, text, tight, origin) => {
-                    writer.push(*kind, text, *tight, *origin);
+                    (*kind, text.as_str(), *tight, *origin)
                 }
+            };
+            if kind != Kind::Newline {
+                if comma && kind != Kind::Comma {
+                    writer.punctuation(Kind::Comma, self.generated);
+                }
+                comma = false;
+                previous = Some(kind);
             }
+            writer.push(kind, text, tight, origin);
         }
         Ok(())
     }

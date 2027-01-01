@@ -529,6 +529,7 @@ RangeBound            ::= TypePostfix
 TypePostfix           ::= TypeAtom { "." ( FieldLabel | PascalCase | TupleIndex | "[" Expression "]" | Wildcard ) }
 TypeAtom              ::= PrimitiveType
                         | TypeReference
+                        | MacroInvocation
                         | ValueLiteralType
                         | ResultType
                         | TypeValueType
@@ -557,7 +558,7 @@ StaticAdd             ::= StaticMul { ( "+" | "-" ) StaticMul }
 StaticMul             ::= StaticUnary { ( "*" | "/" | "%" ) StaticUnary }
 StaticUnary           ::= ( "-" | "!" | "~" ) StaticUnary | StaticPostfix
 StaticPostfix         ::= StaticPrimary { "(" [ ArgumentList ] ")" | "[" Expression "]" | "." ( FieldLabel | TupleIndex | Wildcard ) }
-StaticPrimary         ::= Literal | QualifiedName [ GenericArgs ] | "(" TypeStaticExpr ")"
+StaticPrimary         ::= Literal | QualifiedName [ GenericArgs ] | "(" TypeStaticExpr ")" | MacroInvocation
 ResultType            ::= "!<" TypeExpression "," TypeExpression [ "," ] ">"
 TypeFnType            ::= "type" "fn" "(" [ TypeExpression { "," TypeExpression } [ "," ] ] ")" "->" TypeExpression
 TypeReference         ::= QualifiedName [ GenericArgs ]
@@ -1059,6 +1060,8 @@ ModeLiteral           ::= "let" | "var" | "mut" | "^mut" | "ref"
 ```
 
 The parenthesized static expression in `ParenTypeOrStaticExpr` cannot serve as a direct generic argument. Use `Flag<{ n > 0 }>` for a value computation. To produce a singleton type, quote it inside the block as in `Box<{ <(n > 0)> }>`. In particular, `{ 42 }` supplies an integer and `{ <42> }` supplies a singleton type.
+
+A macro that produces a type can occupy a type argument. A macro that computes a value uses the same static argument block as other computations, as in `Word<{ macro(bits { integer shift_left 1 5 }) }>`.
 
 A static argument block has a local return target and shares the enclosing static evaluation budget. A concrete computation may bind locals, branch, iterate or call static functions. An erased input may participate in a symbolic bound, such as `InSpan<0, { Len<xs> - 1 }>`. It cannot select a different runtime representation. A symbolic predicate must be expressible in the proof language. Failed evaluation cannot establish a proof, including under negation.
 

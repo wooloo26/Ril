@@ -22,6 +22,11 @@ const MATCH_ARMS: usize = 2;
 const VARIANTS: usize = 3;
 const FOREIGN_FUNCTIONS: usize = 4;
 const DECLARATIONS: usize = 5;
+const RECORD_FIELDS: usize = 6;
+const RECORD_VALUES: usize = 7;
+const TUPLE_TYPES: usize = 8;
+const TUPLE_VALUES: usize = 9;
+const SINGLE_TYPE: usize = 10;
 
 fn category(position: MacroPosition) -> usize {
     match position {
@@ -30,6 +35,11 @@ fn category(position: MacroPosition) -> usize {
         MacroPosition::ForeignFunctions => FOREIGN_FUNCTIONS,
         MacroPosition::Statements => STATEMENTS,
         MacroPosition::Declarations => DECLARATIONS,
+        MacroPosition::RecordFields => RECORD_FIELDS,
+        MacroPosition::RecordValues => RECORD_VALUES,
+        MacroPosition::TupleTypes => TUPLE_TYPES,
+        MacroPosition::TupleValues => TUPLE_VALUES,
+        MacroPosition::Type => SINGLE_TYPE,
     }
 }
 
@@ -72,6 +82,26 @@ impl Shape {
         }
     }
 
+    fn bounded(file: &super::File, parameter: &lang_syntax::syntax::GenericParam) -> Self {
+        let mut shape = Shape::any();
+        for &bound in &parameter.bound {
+            let guard = file.origin(file.ast.ty(bound).span).authored;
+            if let Some(facts) = file.template_constraints.get(&guard) {
+                for (accepted, permitted) in shape.allowed.iter_mut().zip(facts) {
+                    *accepted &= *permitted;
+                }
+            }
+        }
+        shape
+    }
+
+    fn is_sequence(&self) -> bool {
+        self.allowed
+            .iter()
+            .zip(Self::sequence().allowed)
+            .all(|(admitted, sequence)| !admitted || sequence)
+    }
+
     fn sequence() -> Self {
         Self {
             allowed: lang_syntax::macro_syntax::TEMPLATE_SHAPES
@@ -80,6 +110,25 @@ impl Shape {
             ..Self::any()
         }
     }
+}
+
+/// A generic result may occupy a list slot only if its own declaration
+/// proves it belongs to a sequence category, independently of use sites.
+pub(in crate::expansion) fn returns_sequence(
+    file: &super::File,
+    definition: &MacroDefinition,
+) -> bool {
+    let Type::Named(path) = &file.ast.ty(definition.result).value else {
+        return false;
+    };
+    let [segment] = path.segments.as_slice() else {
+        return false;
+    };
+    definition
+        .generics
+        .iter()
+        .find(|param| param.name.value == segment.name.value)
+        .is_some_and(|parameter| Shape::bounded(file, parameter).is_sequence())
 }
 
 #[derive(Default)]
@@ -141,7 +190,7 @@ impl Constraints {
                 span,
                 "empty and concatenated fragments require a sequence constraint",
             )
-            .with_label(declaration, "this parameter also admits single expressions"));
+            .with_label(declaration, "this parameter also admits a single fragment"));
         }
         for (allowed, other) in target.allowed.iter_mut().zip(source.allowed) {
             *allowed &= other;
@@ -195,7 +244,7 @@ impl Evaluator<'_> {
                 || Shape::single(EXPRESSION),
                 |position| {
                     let mut result = Shape::single(category(position));
-                    result.needs_sequence = true;
+                    result.needs_sequence = result.is_sequence();
                     result
                 },
             );
@@ -258,15 +307,7 @@ impl Check<'_, '_> {
         let file = self.evaluator.file;
         let mut generics = BTreeMap::new();
         for parameter in &definition.generics {
-            let mut shape = Shape::any();
-            for &bound in &parameter.bound {
-                let guard = file.origin(file.ast.ty(bound).span).authored;
-                if let Some(facts) = file.template_constraints.get(&guard) {
-                    for (accepted, permitted) in shape.allowed.iter_mut().zip(facts) {
-                        *accepted &= *permitted;
-                    }
-                }
-            }
+            let mut shape = Shape::bounded(file, parameter);
             if !shape.allowed.iter().any(|&permitted| permitted) {
                 return Err(Diagnostic::error(
                     Code::E0365,
@@ -275,11 +316,7 @@ impl Check<'_, '_> {
                 ));
             }
             if rigid {
-                let closed = shape
-                    .allowed
-                    .iter()
-                    .zip(Shape::sequence().allowed)
-                    .all(|(admitted, sequence)| !admitted || sequence);
+                let closed = shape.is_sequence();
                 shape.parameter = Some((parameter.name.span, closed));
             }
             let variable = self.constraints.variable(shape);
@@ -618,6 +655,9 @@ impl Check<'_, '_> {
         let shape = if declaration {
             let mut shape = Shape::single(FOREIGN_FUNCTIONS);
             shape.allowed[DECLARATIONS] = true;
+            shape.allowed[SINGLE_TYPE] = true;
+            shape.allowed[TUPLE_TYPES] = true;
+            shape.allowed[RECORD_FIELDS] = true;
             shape
         } else if arrow && first != Some(Kind::Backslash) {
             Shape::single(MATCH_ARMS)
@@ -628,7 +668,11 @@ impl Check<'_, '_> {
             Some(Kind::Int | Kind::Bool | Kind::RawString | Kind::Float)
         ) || first == Some(Kind::Keyword(Kw::Match))
         {
-            Shape::single(EXPRESSION)
+            let mut shape = Shape::single(EXPRESSION);
+            shape.allowed[TUPLE_VALUES] = true;
+            shape.allowed[TUPLE_TYPES] = true;
+            shape.allowed[SINGLE_TYPE] = true;
+            shape
         } else {
             Shape::any()
         };

@@ -745,6 +745,9 @@ fn parse_type_atom(pattern: bool) @Parser -> !<TypeNode, Diagnostic> {
             ^State::close_delim(">")
             Ok(TypeNode::ResultTy(ok, err))
         }
+        !pattern && tok_txt == "macro" && State::next_text() == "(" -> Ok(TypeNode::Macro(
+            ^Macros::expression()
+        ))
         tok_txt == "(" -> parse_paren_type_or_static_expr(pattern)
         tok_txt == ".{{" -> parse_record_type(pattern)
         tok_txt == "let" && pattern -> {
@@ -887,6 +890,11 @@ fn parse_paren_type_or_static_expr(pattern: bool) @Parser -> !<TypeNode, Diagnos
         0 -> Ok(TypeNode::Unit)
         1 -> {
             let (storage_span, storage, only) = elements[0]
+            if scan._.has_comma &&
+                Nodes::storage_is_plain(storage) &&
+                let TypeNode::Macro(_) = Parser::ty(only)._.value {
+                return Ok(TypeNode::Tuple([(storage, only)]))
+            }
             if !Nodes::storage_is_plain(storage) {
                 return Err(Diag::error(
                     Code::E0356,
@@ -989,12 +997,23 @@ fn parse_callable_pattern_after_fn() @Parser -> !<TypeNode, Diagnostic> {
 fn parse_record_type(pattern: bool) @Parser -> new !<TypeNode, Diagnostic> {
     let prev_allow = Parser::swap_allow_record_field_vis(false)
     let allow_field_vis = !pattern && prev_allow
-    ^State::open_delim(".{{", "}}", Layout::List)
+    let opening = ^State::open_delim(".{{", "}}", Layout::List)
     State::skip_lines()
     let mut fields: []TypeField = []
     var tail: ?FieldTail = None
+    var inserted = false
     loop @diverge {
         if !State::is_text("}}") {
+            if !pattern && State::is_text("macro") {
+                ^Macros::insertion(MacroPosition::RecordFields, opening, len(ref fields))
+                inserted = true
+                State::skip_lines()
+                if State::eat_text(",") {
+                    State::skip_lines()
+                    recur()
+                }
+                leave
+            }
             if State::eat_text("..") {
                 State::eat_text("let")
                 tail =
@@ -1008,7 +1027,8 @@ fn parse_record_type(pattern: bool) @Parser -> new !<TypeNode, Diagnostic> {
                 State::skip_lines()
             } else {
                 let attrs = ^ParseStmt::parse_attributes()
-                if !pattern && len(attrs) == 0 && len(ref fields) == 0 && State::is_text("per") {
+                if !pattern && !inserted && len(attrs) == 0 && len(ref fields) == 0 &&
+                    State::is_text("per") {
                     let (.., pat, iterable) = ^ParseExpr::parse_per_clause(false)
                     State::skip_lines()
                     ^State::require_text("->")

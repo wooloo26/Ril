@@ -152,8 +152,21 @@ impl Parser<'_> {
                         value,
                     }
                 } else {
-                    let mut elements = self.list(")", Self::list_expression)?;
+                    let mut has_comma = false;
+                    let mut elements = self.list(")", |p| {
+                        let item = p.list_expression()?;
+                        p.skip_lines();
+                        has_comma |= p.is(",");
+                        Ok(item)
+                    })?;
                     match elements.len() {
+                        1 if has_comma
+                            && elements.first().is_some_and(|&id| {
+                                matches!(self.ast.expr(id).value, Expr::Macro(_))
+                            }) =>
+                        {
+                            Expr::Tuple(elements)
+                        }
                         0 => Expr::Unit,
                         1 => {
                             let value = elements

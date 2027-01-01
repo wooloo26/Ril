@@ -758,6 +758,7 @@ pub enum Type {
     },
     Literal(Literal),
     StaticExpr(ExprId),
+    Macro(ExprId),
 }
 
 #[derive(Clone, Debug)]

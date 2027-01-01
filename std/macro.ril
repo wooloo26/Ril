@@ -8,6 +8,11 @@ pub type sum ShapeKind {
     Variants
     ForeignFunctions
     Declarations
+    RecordFields
+    RecordValues
+    TupleTypes
+    TupleValues
+    Type
 }
 
 -- Read-only structural information about an insertion position.
