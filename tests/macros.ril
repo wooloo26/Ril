@@ -229,3 +229,73 @@ fn main() -> () {
     let immutable = 1
     macro(when(true) { immutable = 3 })
 }
+
+-- @case quoted_input_is_checked_without_observable_execution run-pass backend=both
+macro fn source_of(quote value: int) -> str {
+    let text = Meta::source(value)
+    macro { text }
+}
+macro fn observe(value: int) -> (str, int) {
+    let text = Meta::source(value)
+    macro { (text, value) }
+}
+mut fn record(mut trace: []int, number: int) -> int {
+    Array::push(mut trace, number)
+    number
+}
+fn main() -> () {
+    let mut trace: []int = []
+    let first = macro(source_of(quote record(mut trace,  7)))
+    let second = macro(observe(record(mut trace, 8)))
+    assert(first == "record(mut trace,  7)")
+    assert(second == ("record(mut trace, 8)", 8))
+    assert(trace == [8])
+}
+
+-- @case quote_input_does_not_transfer_a_linear_value run-pass backend=both
+linear type nom Ticket(int)
+fn finish(ticket: Ticket) -> int {
+    let Ticket::(number) = ticket
+    number
+}
+macro fn source_of(quote value: int) -> str {
+    let text = Meta::source(value)
+    macro { text }
+}
+fn main() -> () {
+    let ticket = Ticket::(7)
+    let name = macro(source_of(quote finish(ticket)))
+    assert(name == "finish(ticket)")
+    assert(finish(ticket) == 7)
+}
+
+-- @case quote_checks_input_type compile-fail E0301
+macro fn source_of(quote value: int) -> str {
+    let text = Meta::source(value)
+    macro { text }
+}
+fn main() -> () { let _ = macro(source_of(quote false)) }
+
+-- @case quote_checks_visibility compile-fail E0204
+macro fn source_of(quote value: int) -> str {
+    let text = Meta::source(value)
+    macro { text }
+}
+fn main() -> () { let _ = macro(source_of(quote missing)) }
+
+-- @case quote_requires_caller_consent compile-fail E0405
+macro fn source_of(quote value: int) -> str {
+    let text = Meta::source(value)
+    macro { text }
+}
+fn main() -> () { let _ = macro(source_of(2)) }
+
+-- @case quote_stays_a_single_literal run-pass backend=both
+macro fn source_of(quote value: str) -> str {
+    let text = Meta::source(value)
+    macro { text }
+}
+fn main() -> () {
+    let source = macro(source_of(quote ###"raw } "## comment"###))
+    assert(source == ####"###"raw } "## comment"###"####)
+}

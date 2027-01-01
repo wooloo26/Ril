@@ -1,6 +1,7 @@
 //! Structural expansion between source parsing and name resolution. The
 //! immutable parsed file remains available to source tools and interfaces.
 mod blocks;
+mod observation;
 pub(super) mod origins;
 
 use crate::File;
@@ -14,12 +15,36 @@ use lang_syntax::{
         InputKind, MacroArgument, MacroCall, MacroDefinition, MacroExpression, MacroParameter,
         MacroParameterType, TokenGroup, TokenTree,
     },
-    syntax::{Expr, Mode, StmtKind},
+    syntax::{Expr, ExprId, Mode, StmtKind, TypeId},
 };
 use origins::{Origin, Writer};
 use std::collections::{BTreeMap, BTreeSet};
 
+pub(super) type QuoteChecks = std::collections::HashMap<ExprId, Vec<(TypeId, ExprId)>>;
+
 impl File {
+    pub fn quoted_inputs(&self, block: ExprId) -> &[(TypeId, ExprId)] {
+        self.quote_checks
+            .get(&block)
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+    }
+
+    fn isolate_quotations(&mut self) {
+        let probes: BTreeSet<_> = self
+            .tokens()
+            .iter()
+            .zip(self.origins.iter())
+            .filter_map(|(token, origin)| origin.probe.then_some(token.span.start))
+            .collect();
+        if !probes.is_empty() {
+            self.quote_checks = std::sync::Arc::new(
+                std::sync::Arc::make_mut(&mut self.ast)
+                    .take_quote_probes(|span| probes.contains(&span.start)),
+            );
+        }
+    }
+
     pub(super) fn tokens_in(&self, span: Span) -> &[Token] {
         let tokens = self.tokens();
         let first = tokens.partition_point(|token| token.span.start < span.start);
@@ -85,10 +110,8 @@ fn arguments<'a>(
     Ok(bindings)
 }
 
-fn single_template(definition: &MacroDefinition) -> Result<&TokenGroup, Diagnostic> {
-    let mut nodes = definition
-        .body
-        .content
+fn single_template(content: &[TokenTree], span: Span) -> Result<&TokenGroup, Diagnostic> {
+    let mut nodes = content
         .iter()
         .filter(|tree| !matches!(tree,TokenTree::Token(token) if token.kind==Kind::Newline));
     if let (Some(TokenTree::Token(keyword)), Some(TokenTree::Group(body)), None) =
@@ -100,7 +123,7 @@ fn single_template(definition: &MacroDefinition) -> Result<&TokenGroup, Diagnost
     }
     Err(Diagnostic::error(
         Code::E0810,
-        definition.body.span(),
+        span,
         "expected an expression template",
     ))
 }
@@ -114,11 +137,13 @@ fn expand_call(
     definition: &MacroDefinition,
 ) -> Result<(), Diagnostic> {
     let invocation = file.authored_span(span);
-    let template = single_template(definition)?;
+    let (observations, body) = observation::collect(file, &definition.body)?;
+    let template = single_template(body, definition.body.span())?;
     let generated = Origin {
         context,
         authored: file.origin(template.span()).authored,
         invocation: Some(invocation),
+        probe: false,
     };
     if !definition.generics.is_empty()
         || !call
@@ -144,7 +169,8 @@ fn expand_call(
             blocks::Block::bind(file, parameter, body)
         })
         .transpose()?;
-    for (parameter, input) in arguments(definition, call, block.is_some())? {
+    let bindings = arguments(definition, call, block.is_some())?;
+    for &(parameter, input) in &bindings {
         let MacroParameterType::Input(ty) = &parameter.ty else {
             return Err(Diagnostic::error(
                 Code::E0810,
@@ -153,18 +179,26 @@ fn expand_call(
             ));
         };
         let value = file.ast.expr(input.argument.value);
-        if input.argument.mode != Mode::Plain
-            || input.quote.is_some()
-            || ty.kind == InputKind::Quote
-        {
+        let quoted = ty.kind == InputKind::Quote;
+        if input.argument.mode != Mode::Plain || input.quote.is_some() != quoted {
             return Err(Diagnostic::error(
                 Code::E0405,
                 value.span,
-                "expected a strict macro input",
+                "macro argument mode does not match the parameter",
             ));
         }
-        writer.punctuation(Kind::Keyword(Kw::Let), generated);
-        writer.fragment(file, parameter.name.span, context, invocation);
+        writer.punctuation(
+            Kind::Keyword(Kw::Let),
+            Origin {
+                probe: quoted,
+                ..generated
+            },
+        );
+        if quoted {
+            writer.push(Kind::Ident(IdentKind::Wildcard), "_", false, generated);
+        } else {
+            writer.fragment(file, parameter.name.span, context, invocation);
+        }
         writer.punctuation(Kind::Colon, generated);
         writer.fragment(file, file.ast.ty(ty.ty).span, context, invocation);
         writer.punctuation(Kind::Eq, generated);
@@ -177,6 +211,9 @@ fn expand_call(
         }
         writer.punctuation(Kind::RParen, generated);
         writer.punctuation(Kind::Semi, generated);
+    }
+    for observation in observations {
+        observation.bind(writer, file, &bindings, generated)?;
     }
     // Isolate the result binding from formal parameters, including a
     // parameter named macro_result. The ordinary checker verifies both
@@ -264,6 +301,7 @@ pub(super) fn expand(file: &mut File) -> Result<(), Diagnostic> {
             }
         }
         if calls.is_empty() {
+            file.isolate_quotations();
             return Ok(());
         }
         calls.sort_by_key(|(span, _)| (span.start, std::cmp::Reverse(span.end)));

@@ -13,6 +13,7 @@ pub(crate) struct Origin {
     pub authored: Span,
     pub context: usize,
     pub invocation: Option<Span>,
+    pub probe: bool,
 }
 
 impl File {
@@ -21,6 +22,7 @@ impl File {
             authored: span,
             context: 0,
             invocation: None,
+            probe: false,
         };
         if self.origins.is_empty() {
             return direct;
@@ -271,6 +273,7 @@ impl Writer {
             let origin = Origin {
                 context,
                 invocation: Some(invocation),
+                probe: false,
                 authored: file.origin(token.span).authored,
             };
             self.push(

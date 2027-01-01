@@ -615,6 +615,7 @@ pub struct File {
     trivia: Option<Arc<Vec<Trivia>>>,
     original: Option<Arc<File>>,
     expansion_budget: u64,
+    quote_checks: Arc<expansion::QuoteChecks>,
     origins: Arc<[expansion::origins::Origin]>,
 }
 
@@ -630,6 +631,7 @@ impl File {
             trivia: None,
             original: None,
             expansion_budget: lang_source::DEFAULT_STATIC_BUDGET,
+            quote_checks: Arc::default(),
             origins: Arc::default(),
         }
     }

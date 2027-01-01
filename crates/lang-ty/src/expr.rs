@@ -65,6 +65,13 @@ impl Checker<'_> {
     pub(super) fn expr(&mut self, env: &mut Env, id: ExprId, expected: Option<&Ty>) -> Ty {
         let check_tail = std::mem::replace(&mut env.flags.checking_fn_tail, false);
         let node = self.ast(env.ctx.file).expr(id);
+        // A quotation is checked in a fork. It is never executed and cannot
+        // donate effects, reachability changes or proofs to its caller.
+        for &(declared, quoted) in self.hir.file(env.ctx.file).quoted_inputs(id) {
+            let mut scope = env.clone();
+            let expected_input = self.type_expr(&mut scope, declared);
+            self.expect(&mut scope, quoted, &expected_input);
+        }
         let known = expected.map(|ty| self.normalize(ty));
         let array_hint = match (&node.value, &known) {
             (Expr::Array(_) | Expr::ArrayComp { .. }, Some(Ty::Infer(var))) => {
