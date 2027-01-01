@@ -26,9 +26,9 @@ impl Walk<'_> {
         let node = self.ast.expr(id);
         let file = self.program.file(node.span.file);
         if !file.quote_checks.is_empty() {
-            for (ty, expression) in file.quoted_inputs(id).to_vec() {
-                self.ty(ty);
-                self.expr(expression);
+            for check in file.quoted_inputs(id).to_vec() {
+                self.ty(check.declared);
+                self.expr(check.expression);
             }
         }
         match &node.value {

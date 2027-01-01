@@ -2,6 +2,7 @@
 //! immutable parsed file remains available to source tools and interfaces.
 mod blocks;
 mod body;
+mod contracts;
 pub(crate) mod domain;
 pub(crate) mod imports;
 pub(crate) mod libraries;
@@ -21,15 +22,16 @@ use lang_syntax::{
         InputKind, MacroArgument, MacroCall, MacroDefinition, MacroExpression, MacroParameter,
         MacroParameterType, MacroPosition, TokenGroup, TokenTree,
     },
-    syntax::{Expr, ExprId, Mode, StmtId, StmtKind, TypeId},
+    syntax::{Expr, ExprId, Mode, StmtId, StmtKind},
 };
 use origins::{Origin, Writer};
 use std::collections::{BTreeMap, BTreeSet};
 
-pub(super) type QuoteChecks = std::collections::HashMap<ExprId, Vec<(TypeId, ExprId)>>;
+pub(super) type QuoteChecks =
+    std::collections::HashMap<ExprId, Vec<lang_syntax::syntax::InputCheck>>;
 
 impl File {
-    pub fn quoted_inputs(&self, block: ExprId) -> &[(TypeId, ExprId)] {
+    pub fn quoted_inputs(&self, block: ExprId) -> &[lang_syntax::syntax::InputCheck] {
         self.quote_checks
             .get(&block)
             .map(Vec::as_slice)
@@ -262,6 +264,7 @@ fn expand_call(
         ));
     }
     writer.punctuation(Kind::LBrace, generated);
+    contracts::witness(writer, file, definition, call, generated);
     let mut block = None;
     if let Some(input) = &call.body {
         let parameter = definition
@@ -273,11 +276,20 @@ fn expand_call(
         }
     }
     let bindings = arguments(definition, call, call.body.is_some())?;
+    contracts::shared_types(writer, file, definition, call, &bindings, generated);
     for &(parameter, input) in &bindings {
         let MacroParameterType::Input(ty) = &parameter.ty else {
+            contracts::generator(writer, file, definition, call, generated, parameter, input)?;
             continue;
         };
-        if computed && ty.kind == InputKind::Static {
+        let detached = computed && ty.kind == InputKind::Static;
+        if detached
+            && call
+                .path
+                .segments
+                .last()
+                .is_none_or(|segment| segment.arguments.is_empty())
+        {
             continue;
         }
         let value = file.ast.expr(input.argument.value);
@@ -289,6 +301,15 @@ fn expand_call(
                 "macro argument mode does not match the parameter",
             ));
         }
+        if detached {
+            writer.punctuation(
+                Kind::Keyword(Kw::Meta),
+                Origin {
+                    probe: true,
+                    ..generated
+                },
+            );
+        }
         writer.punctuation(
             Kind::Keyword(Kw::Let),
             Origin {
@@ -296,7 +317,7 @@ fn expand_call(
                 ..generated
             },
         );
-        if quoted {
+        if quoted || detached {
             writer.push(Kind::Ident(IdentKind::Wildcard), "_", false, generated);
         } else {
             writer.fragment(file, parameter.name.span, context, invocation);
@@ -312,7 +333,7 @@ fn expand_call(
             invocation,
         )?;
         writer.punctuation(Kind::Eq, generated);
-        if ty.kind == InputKind::Static {
+        if ty.kind == InputKind::Static && !detached {
             writer.punctuation(Kind::Keyword(Kw::Meta), generated);
         }
         writer.punctuation(Kind::LParen, generated);

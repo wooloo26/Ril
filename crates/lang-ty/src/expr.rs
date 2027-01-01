@@ -67,10 +67,13 @@ impl Checker<'_> {
         let node = self.ast(env.ctx.file).expr(id);
         // A quotation is checked in a fork. It is never executed and cannot
         // donate effects, reachability changes or proofs to its caller.
-        for &(declared, quoted) in self.hir.file(env.ctx.file).quoted_inputs(id) {
+        for check in self.hir.file(env.ctx.file).quoted_inputs(id) {
             let mut scope = env.clone();
-            let expected_input = self.type_expr(&mut scope, declared);
-            self.expect(&mut scope, quoted, &expected_input);
+            let expected_input = self.type_expr(&mut scope, check.declared);
+            if check.is_static {
+                scope.ctx.phase = crate::check::Phase::MetaValue;
+            }
+            self.expect(&mut scope, check.expression, &expected_input);
         }
         let known = expected.map(|ty| self.normalize(ty));
         let array_hint = match (&node.value, &known) {

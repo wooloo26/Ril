@@ -1,0 +1,296 @@
+//! Type-only checks for an explicit specialization. Copy the declaration
+//! and application into a detached lexical scope. The ordinary generic
+//! checker then handles aliases, user predicates, and dependent constraints
+//! even when no value in the chosen template mentions the parameter.
+use super::{File, MacroCall, MacroDefinition, Origin, Writer};
+use lang_source::span::Span;
+use lang_syntax::lexer::{IdentKind, Kind, Kw};
+
+pub(super) fn witness(
+    writer: &mut Writer,
+    file: &File,
+    definition: &MacroDefinition,
+    call: &MacroCall,
+    generated: Origin,
+) {
+    let Some(segment) = call.path.segments.last() else {
+        return;
+    };
+    if segment.arguments.is_empty() || definition.generics.is_empty() {
+        return;
+    }
+    let header = Span::new(
+        file.id,
+        definition.name.span.end,
+        definition
+            .parameters
+            .first()
+            .map_or(file.ast.ty(definition.result).span.start, |input| {
+                input.name.span.start
+            }),
+    );
+    let Some(close) = file
+        .tokens_in(header)
+        .iter()
+        .rfind(|token| token.kind == Kind::Gt)
+    else {
+        return;
+    };
+    let Some(site) = generated.invocation else {
+        return;
+    };
+    let formal = Span::new(file.id, header.start, close.span.end);
+    let actual = Span::new(file.id, segment.name.span.end, call.path.span.end);
+    let type_name = Kind::Ident(IdentKind::Pascal);
+    // let _: () = { () where type Parameters<T ...> = ()
+    //                       type Application = Parameters<...> }
+    writer.punctuation(
+        Kind::Keyword(Kw::Let),
+        Origin {
+            probe: true,
+            ..generated
+        },
+    );
+    writer.push(Kind::Ident(IdentKind::Wildcard), "_", false, generated);
+    writer.punctuation(Kind::Colon, generated);
+    let unit = |writer: &mut Writer| {
+        writer.punctuation(Kind::LParen, generated);
+        writer.punctuation(Kind::RParen, generated);
+    };
+    unit(writer);
+    writer.punctuation(Kind::Eq, generated);
+    writer.punctuation(Kind::LBrace, generated);
+    unit(writer);
+    writer.push(Kind::Newline, "\n", false, generated);
+    writer.push(Kind::Keyword(Kw::Where), "where", false, generated);
+    writer.push(Kind::Keyword(Kw::Type), "type", false, generated);
+    writer.push(type_name, "Parameters", false, generated);
+    writer.fragment(file, formal, generated.context, site);
+    writer.punctuation(Kind::Eq, generated);
+    unit(writer);
+    writer.punctuation(Kind::Semi, generated);
+    writer.push(Kind::Keyword(Kw::Type), "type", false, generated);
+    writer.push(type_name, "Application", false, generated);
+    writer.punctuation(Kind::Eq, generated);
+    writer.push(type_name, "Parameters", false, generated);
+    for &token in file.tokens_in(actual) {
+        writer.copy(file, token);
+    }
+    writer.punctuation(Kind::RBrace, generated);
+    writer.punctuation(Kind::Semi, generated);
+}
+
+use super::{MacroArgument, MacroParameter, templates};
+use lang_source::diag::Diagnostic;
+use lang_syntax::{
+    macro_syntax::{InputKind, MacroExpression, MacroParameterType},
+    syntax::{Expr, Type, TypeId},
+};
+
+fn start_probe(writer: &mut Writer, origin: Origin, is_static: bool) {
+    let marked = Origin {
+        probe: true,
+        ..origin
+    };
+    if is_static {
+        writer.punctuation(Kind::Keyword(Kw::Meta), marked);
+    }
+    writer.punctuation(
+        Kind::Keyword(Kw::Let),
+        if is_static { origin } else { marked },
+    );
+    writer.push(Kind::Ident(IdentKind::Wildcard), "_", false, origin);
+    writer.punctuation(Kind::Colon, origin);
+}
+
+fn type_parameter<'a>(
+    file: &'a File,
+    definition: &'a MacroDefinition,
+    ty: TypeId,
+) -> Option<&'a str> {
+    let Type::Named(path) = &file.ast.ty(ty).value else {
+        return None;
+    };
+    let [segment] = path.segments.as_slice() else {
+        return None;
+    };
+    definition
+        .generics
+        .iter()
+        .find(|parameter| parameter.name.value == segment.name.value)
+        .map(|parameter| parameter.name.value.as_str())
+}
+
+/// Ask the ordinary element inference rule to unify repeated occurrences
+/// of an unknown static parameter. The array exists only in the check.
+pub(super) fn shared_types(
+    writer: &mut Writer,
+    file: &File,
+    definition: &MacroDefinition,
+    call: &MacroCall,
+    inputs: &[(&MacroParameter, &MacroArgument)],
+    origin: Origin,
+) {
+    if definition.generics.is_empty()
+        || call
+            .path
+            .segments
+            .last()
+            .is_some_and(|name| !name.arguments.is_empty())
+    {
+        return;
+    }
+    let mut groups = std::collections::BTreeMap::<&str, Vec<Span>>::new();
+    for (parameter, input) in inputs {
+        if let MacroParameterType::Input(ty) = &parameter.ty
+            && ty.kind == InputKind::Static
+            && let Some(name) = type_parameter(file, definition, ty.ty)
+        {
+            groups
+                .entry(name)
+                .or_default()
+                .push(file.ast.expr(input.argument.value).span);
+        }
+    }
+    for spans in groups.values().filter(|values| values.len() > 1) {
+        start_probe(writer, origin, true);
+        writer.punctuation(Kind::LParen, origin);
+        writer.punctuation(Kind::RParen, origin);
+        writer.punctuation(Kind::Eq, origin);
+        writer.punctuation(Kind::LBrace, origin);
+        writer.punctuation(Kind::Keyword(Kw::Let), origin);
+        writer.push(Kind::Ident(IdentKind::Wildcard), "_", false, origin);
+        writer.punctuation(Kind::Eq, origin);
+        writer.push(Kind::LBracket, "[", false, origin);
+        for span in spans {
+            for &token in file.tokens_in(*span) {
+                writer.copy(file, token);
+            }
+            writer.punctuation(Kind::Comma, origin);
+        }
+        writer.push(Kind::RBracket, "]", true, origin);
+        writer.punctuation(Kind::Semi, origin);
+        writer.punctuation(Kind::LParen, origin);
+        writer.punctuation(Kind::RParen, origin);
+        writer.punctuation(Kind::RBrace, origin);
+        writer.punctuation(Kind::Semi, origin);
+    }
+}
+
+/// A generator returning an expression has a result contract even if the
+/// receiver ignores it. Type-check its signature or direct expression
+/// template in isolation. Never execute a generator merely to check it.
+pub(super) fn generator(
+    writer: &mut Writer,
+    file: &File,
+    definition: &MacroDefinition,
+    call: &MacroCall,
+    origin: Origin,
+    parameter: &MacroParameter,
+    input: &MacroArgument,
+) -> Result<(), Diagnostic> {
+    let MacroParameterType::Generator { inputs, result } = &parameter.ty else {
+        return Ok(());
+    };
+    if templates::result_position(&file.ast, *result).is_some() {
+        return Ok(());
+    }
+    let implicit = call
+        .path
+        .segments
+        .last()
+        .is_none_or(|segment| segment.arguments.is_empty());
+    if implicit
+        && (type_parameter(file, definition, *result).is_some()
+            || inputs
+                .iter()
+                .any(|ty| type_parameter(file, definition, ty.ty).is_some()))
+    {
+        return Ok(());
+    }
+    let Some(invocation) = origin.invocation else {
+        return Ok(());
+    };
+    let node = file.ast.expr(input.argument.value);
+    let callable = |writer: &mut Writer, types: &[TypeId]| -> Result<(), Diagnostic> {
+        start_probe(writer, origin, false);
+        writer.push(Kind::Keyword(Kw::Fn), "fn", false, origin);
+        writer.punctuation(Kind::LParen, origin);
+        for &ty in types {
+            super::write_signature_type(
+                writer,
+                file,
+                file.ast.ty(ty).span,
+                call,
+                definition,
+                origin.context,
+                invocation,
+            )?;
+            writer.punctuation(Kind::Comma, origin);
+        }
+        writer.punctuation(Kind::RParen, origin);
+        writer.push(Kind::Arrow, "->", false, origin);
+        super::write_signature_type(
+            writer,
+            file,
+            file.ast.ty(*result).span,
+            call,
+            definition,
+            origin.context,
+            invocation,
+        )?;
+        writer.punctuation(Kind::Eq, origin);
+        Ok(())
+    };
+    match &node.value {
+        Expr::Closure { params, body, .. } if params.len() == inputs.len() => {
+            let Expr::Macro(expression) = &file.ast.expr(*body).value else {
+                return Ok(());
+            };
+            let MacroExpression::Template(template) = expression.as_ref() else {
+                return Ok(());
+            };
+            // Code insertions are checked only after their dependencies have
+            // supplied a category. They cannot be run as ordinary expressions.
+            if file.tokens_in(template.span()).iter().any(|token| {
+                matches!(
+                    token.kind,
+                    Kind::Keyword(Kw::Macro | Kw::Return | Kw::Leave | Kw::Onward | Kw::Recur)
+                        | Kind::Caret
+                )
+            }) {
+                return Ok(());
+            }
+            let types = inputs.iter().map(|input| input.ty).collect::<Vec<_>>();
+            callable(writer, &types)?;
+            for &token in file.tokens_in(Span::new(
+                file.id,
+                node.span.start,
+                file.ast.expr(*body).span.start,
+            )) {
+                writer.copy(file, token);
+            }
+            for &token in file.tokens_in(template.span()) {
+                writer.copy(file, token);
+            }
+        }
+        Expr::Path(path) => {
+            let actual = super::libraries::resolve(file, path, file.origin(path.span).authored)?;
+            if !actual.generics.is_empty()
+                || templates::result_position(&file.ast, actual.result).is_some()
+            {
+                return Ok(());
+            }
+            // A typed identity witnesses that the declared output can flow
+            // into the requested output without a conversion.
+            callable(writer, &[actual.result])?;
+            writer.push(Kind::Backslash, "\\", false, origin);
+            writer.push(Kind::Ident(IdentKind::Value), "output", true, origin);
+            writer.push(Kind::Arrow, "->", false, origin);
+            writer.binding("output", origin);
+        }
+        _ => return Ok(()),
+    }
+    writer.punctuation(Kind::Semi, origin);
+    Ok(())
+}

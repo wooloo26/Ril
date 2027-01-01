@@ -1364,13 +1364,20 @@ pub enum Pattern {
     TypeBinding(Name),
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct InputCheck {
+    pub declared: TypeId,
+    pub expression: ExprId,
+    pub is_static: bool,
+}
+
 impl Ast {
     /// Detach the typed probes synthesized for quoted inputs before walking
     /// runtime statements. Their subtrees still belong to this arena.
     pub fn take_quote_probes(
         &mut self,
         is_probe: impl Fn(Span) -> bool,
-    ) -> std::collections::HashMap<ExprId, Vec<(TypeId, ExprId)>> {
+    ) -> std::collections::HashMap<ExprId, Vec<InputCheck>> {
         let mut checks = std::collections::HashMap::<_, Vec<_>>::new();
         for (index, expression) in self.exprs.iter_mut().enumerate() {
             let Expr::Block { statements, .. } = &mut expression.value else {
@@ -1384,7 +1391,11 @@ impl Ast {
                     && let StmtKind::Binding(binding) = &node.value.kind
                     && let (Some(ty), Some(value)) = (binding.ty, binding.value)
                 {
-                    checks.entry(ExprId(index)).or_default().push((ty, value));
+                    checks.entry(ExprId(index)).or_default().push(InputCheck {
+                        declared: ty,
+                        expression: value,
+                        is_static: binding.is_meta,
+                    });
                     return false;
                 }
                 true
