@@ -1,0 +1,404 @@
+//! Template construction uses the normal Ril parser with original token
+//! coordinates. Runtime inputs are references to the strict slots established
+//! by the caller. They cannot participate in static decisions.
+mod evaluate;
+mod fragments;
+
+use super::{File, MacroCall, MacroDefinition, Origin, Writer};
+use lang_source::{
+    diag::{Code, Diagnostic},
+    span::Span,
+};
+use lang_syntax::{
+    lexer::{Kind, Token},
+    macro_syntax::{InputKind, InputType, MacroParameterType, MacroPosition, TokenGroup},
+    parser::{self, FileKind},
+    syntax::{Ast, ExprId, Mode, Path, StmtKind, Type, TypeId},
+};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    rc::Rc,
+    sync::Arc,
+};
+
+type Environment = BTreeMap<String, Value>;
+type Result<T> = std::result::Result<T, Diagnostic>;
+
+#[derive(Clone)]
+enum Value {
+    String(Rc<str>),
+    Integer(i128),
+    Boolean(bool),
+    Sequence(Rc<[Value]>),
+    Variant {
+        tag: Rc<str>,
+        arity: usize,
+    },
+    Type(Span),
+    Slot {
+        name: Span,
+        context: usize,
+        ty: TypeId,
+    },
+    Identifier {
+        kind: Kind,
+        spelling: Rc<str>,
+        context: usize,
+    },
+    Generator(Rc<Generator>),
+    NamedGenerator(Rc<Path>),
+    Fragment(usize),
+}
+
+#[derive(Clone)]
+struct Generator {
+    tree: Arc<Ast>,
+    parameters: Vec<String>,
+    body: ExprId,
+    captures: Environment,
+    signature: Option<(Vec<InputType>, TypeId)>,
+}
+
+struct Evaluator<'a> {
+    file: &'a File,
+    generated: Origin,
+    remaining: &'a mut u64,
+    next_context: &'a mut usize,
+    parsed: BTreeMap<Span, (Arc<Ast>, ExprId)>,
+    active: Vec<Span>,
+    fragments: Vec<Vec<fragments::Piece>>,
+    reserved_names: Option<BTreeSet<&'a str>>,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn expand(
+    writer: &mut Writer,
+    file: &File,
+    call: &MacroCall,
+    definition: &MacroDefinition,
+    position: Option<MacroPosition>,
+    generated: Origin,
+    remaining: &mut u64,
+    context: &mut usize,
+) -> Result<()> {
+    let mut evaluator = Evaluator {
+        file,
+        generated,
+        remaining,
+        next_context: context,
+        parsed: BTreeMap::new(),
+        active: Vec::new(),
+        fragments: Vec::new(),
+        reserved_names: None,
+    };
+    if let Some(body) = &call.body {
+        return Err(error(body.span(), "this template takes no domain body"));
+    }
+    let expected = result_position(&file.ast, definition.result);
+    if expected != position {
+        return Err(Diagnostic::error(
+            Code::E0301,
+            call.path.span,
+            "macro output does not match the insertion position",
+        )
+        .with_label(definition.name.span, "declared here"));
+    }
+    let mut environment = Environment::new();
+    evaluator.bind_types(&file.ast, &call.path, definition, &mut environment)?;
+    for (parameter, input) in super::arguments(definition, call, false)? {
+        let span = file.ast.expr(input.argument.value).span;
+        if input.argument.mode != Mode::Plain || input.quote.is_some() {
+            return Err(error(span, "expected a plain template input"));
+        }
+        let mut value = match &parameter.ty {
+            MacroParameterType::Input(ty) if ty.kind == InputKind::Value => {
+                if position.is_some() {
+                    return Err(error(span, "a list generator requires static inputs"));
+                }
+                Value::Slot {
+                    name: parameter.name.span,
+                    context: generated.context,
+                    ty: ty.ty,
+                }
+            }
+            MacroParameterType::Input(ty) if ty.kind == InputKind::Quote => {
+                return Err(error(span, "quoted input cannot be executed"));
+            }
+            _ => evaluator.evaluate(
+                &file.ast,
+                input.argument.value,
+                &Environment::new(),
+                generated.context,
+            )?,
+        };
+        evaluator.check_input(&parameter.ty, &mut value, span)?;
+        environment.insert(parameter.name.value.clone(), value);
+    }
+    let value = evaluator.invoke(definition, environment, generated.context)?;
+    let Value::Fragment(fragment) = value else {
+        return Err(error(
+            definition.body.span(),
+            "expected a macro template result",
+        ));
+    };
+    if position.is_none() {
+        writer.punctuation(Kind::LBrace, generated);
+    }
+    evaluator.write(writer, fragment)?;
+    if position.is_none() {
+        writer.punctuation(Kind::RBrace, generated);
+    }
+    Ok(())
+}
+
+fn result_position(tree: &Ast, result: TypeId) -> Option<MacroPosition> {
+    let Type::Named(path) = &tree.ty(result).value else {
+        return None;
+    };
+    let [namespace, name] = path.segments.as_slice() else {
+        return None;
+    };
+    if namespace.name.value != "Macro" {
+        return None;
+    }
+    match name.name.value.as_str() {
+        "Arms" => Some(MacroPosition::MatchArms),
+        "Variants" => Some(MacroPosition::Variants),
+        "ForeignFunctions" => Some(MacroPosition::ForeignFunctions),
+        _ => None,
+    }
+}
+
+fn error(span: Span, message: &str) -> Diagnostic {
+    Diagnostic::error(Code::E0810, span, message)
+}
+
+impl Evaluator<'_> {
+    fn spend(&mut self, span: Span, amount: usize) -> Result<()> {
+        *self.remaining = self.remaining.checked_sub(amount as u64).ok_or_else(|| {
+            Diagnostic::error(
+                Code::E0811,
+                span,
+                "template evaluation exceeded the expansion budget",
+            )
+        })?;
+        Ok(())
+    }
+
+    fn fresh_context(&mut self, span: Span) -> Result<usize> {
+        self.spend(span, 1)?;
+        *self.next_context = self
+            .next_context
+            .checked_add(1)
+            .ok_or_else(|| Diagnostic::error(Code::E0811, span, "macro scope budget exhausted"))?;
+        Ok(*self.next_context)
+    }
+
+    fn parse(&mut self, span: Span) -> Result<(Arc<Ast>, ExprId)> {
+        if let Some(result) = self.parsed.get(&span) {
+            return Ok(result.clone());
+        }
+        let mut tokens = self.file.tokens_in(span).to_vec();
+        tokens.push(Token {
+            kind: Kind::Eof,
+            span: Span::new(span.file, span.end, span.end),
+            tight_left: false,
+        });
+        let tree = Arc::new(parser::parse(
+            self.file.source(),
+            &tokens,
+            FileKind::Snippet,
+        )?);
+        let [item] = tree.items.as_slice() else {
+            return Err(error(span, "expected one expression"));
+        };
+        let StmtKind::Expr(expression) = tree.stmt(*item).value.kind else {
+            return Err(error(span, "expected an expression"));
+        };
+        self.parsed.insert(span, (Arc::clone(&tree), expression));
+        Ok((tree, expression))
+    }
+
+    fn invoke(
+        &mut self,
+        definition: &MacroDefinition,
+        environment: Environment,
+        context: usize,
+    ) -> Result<Value> {
+        let span = definition.body.span();
+        if self.active.contains(&span) {
+            return Err(Diagnostic::error(
+                Code::E0811,
+                span,
+                "recursive template computation",
+            ));
+        }
+        if self.active.len() >= 96 {
+            return Err(Diagnostic::error(
+                Code::E0811,
+                span,
+                "template computation nesting limit exceeded",
+            ));
+        }
+        let (body, expression) = self.parse(span)?;
+        self.active.push(span);
+        let result = self.evaluate(&body, expression, &environment, context);
+        self.active.pop();
+        self.finish_fragment(result?, definition.result, !self.active.is_empty())
+    }
+
+    fn bind_types(
+        &self,
+        tree: &Ast,
+        path: &Path,
+        definition: &MacroDefinition,
+        environment: &mut Environment,
+    ) -> Result<()> {
+        let Some(segment) = path.segments.last() else {
+            return Err(error(path.span, "missing macro path"));
+        };
+        if segment.arguments.is_empty() {
+            return Ok(());
+        }
+        if segment.arguments.len() != definition.generics.len() {
+            return Err(Diagnostic::error(
+                Code::E0314,
+                path.span,
+                "wrong number of macro type arguments",
+            ));
+        }
+        for (parameter, argument) in definition.generics.iter().zip(&segment.arguments) {
+            let id = argument
+                .as_type_id()
+                .ok_or_else(|| error(path.span, "expected a type argument"))?;
+            let span = tree.ty(id).span;
+            environment.insert(parameter.name.value.clone(), Value::Type(span));
+        }
+        Ok(())
+    }
+
+    fn matches_input(&self, input: &InputType, value: &Value) -> bool {
+        match input.kind {
+            InputKind::Value => {
+                matches!(value, Value::Slot { ty, .. } if self.compatible_type(*ty, input.ty))
+            }
+            InputKind::Quote => false,
+            InputKind::Static => self.matches_static(input.ty, value),
+        }
+    }
+
+    fn compatible_type(&self, actual: TypeId, expected: TypeId) -> bool {
+        if actual == expected || self.generic_parameter(expected) {
+            return true;
+        }
+        let tokens = |ty| {
+            self.file
+                .tokens_in(self.file.ast.ty(ty).span)
+                .iter()
+                .filter(|token| token.kind != Kind::Newline)
+                .map(|token| token.text(self.file.source()))
+        };
+        tokens(actual).eq(tokens(expected))
+    }
+
+    fn generic_parameter(&self, ty: TypeId) -> bool {
+        let node = self.file.ast.ty(ty);
+        let Type::Named(path) = &node.value else {
+            return false;
+        };
+        let [segment] = path.segments.as_slice() else {
+            return false;
+        };
+        self.file.ast.statements().any(|statement| {
+            matches!(&statement.value.kind, StmtKind::Macro(definition)
+                if statement.span.start <= node.span.start && node.span.end <= statement.span.end
+                && definition.generics.iter().any(|parameter| parameter.name.value == segment.name.value))
+        })
+    }
+
+    fn matches_static(&self, ty: TypeId, value: &Value) -> bool {
+        let node = self.file.ast.ty(ty);
+        match (&node.value, value) {
+            (Type::Array(storage, element), Value::Sequence(items)) if storage.is_plain() => {
+                items.iter().all(|item| self.matches_static(*element, item))
+            }
+            (Type::Named(path), _) => {
+                let Some(name) = self.file.source_text().get(path.span.start..path.span.end) else {
+                    return false;
+                };
+                match name {
+                    "str" => matches!(value, Value::String(_)),
+                    "bool" => matches!(value, Value::Boolean(_)),
+                    "int" => matches!(value, Value::Integer(_)),
+                    "Meta::SumCase" => matches!(value, Value::Variant { .. }),
+                    _ => {
+                        self.generic_parameter(ty)
+                            && matches!(
+                                value,
+                                Value::String(_)
+                                    | Value::Integer(_)
+                                    | Value::Boolean(_)
+                                    | Value::Variant { .. }
+                                    | Value::Sequence(_)
+                            )
+                    }
+                }
+            }
+            _ => false,
+        }
+    }
+
+    fn check_input(
+        &self,
+        parameter: &MacroParameterType,
+        value: &mut Value,
+        span: Span,
+    ) -> Result<()> {
+        let valid = match (parameter, value) {
+            (MacroParameterType::Input(input), value) => self.matches_input(input, value),
+            (MacroParameterType::Generator { inputs, result }, Value::Generator(callback)) => {
+                let valid = callback.parameters.len() == inputs.len()
+                    && callback.signature.as_ref().is_none_or(|(previous, _)| {
+                        previous.iter().zip(inputs).all(|(a, b)| a.kind == b.kind)
+                    });
+                if valid {
+                    Rc::make_mut(callback).signature = Some((inputs.clone(), *result));
+                }
+                valid
+            }
+            (MacroParameterType::Generator { inputs, result }, Value::NamedGenerator(path)) => {
+                let definition = self.resolve(path)?;
+                definition.parameters.len() == inputs.len()
+                    && (self.generic_parameter(*result)
+                        || result_position(&self.file.ast, definition.result)
+                            == result_position(&self.file.ast, *result))
+                    && definition.parameters.iter().zip(inputs).all(|(parameter, expected)| {
+                        matches!(&parameter.ty, MacroParameterType::Input(actual) if actual.kind == expected.kind)
+                    })
+            }
+            _ => false,
+        };
+        if valid {
+            Ok(())
+        } else {
+            Err(Diagnostic::error(
+                Code::E0301,
+                span,
+                "macro argument does not match the declared input mode",
+            ))
+        }
+    }
+
+    fn template(
+        &mut self,
+        group: &TokenGroup,
+        environment: &Environment,
+        context: usize,
+    ) -> Result<Value> {
+        let mut pieces = Vec::new();
+        self.render(&group.content, environment, context, &mut pieces)?;
+        let id = self.fragments.len();
+        self.fragments.push(pieces);
+        Ok(Value::Fragment(id))
+    }
+}

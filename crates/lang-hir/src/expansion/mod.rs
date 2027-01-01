@@ -4,6 +4,7 @@ mod blocks;
 pub(crate) mod domain;
 mod observation;
 pub(super) mod origins;
+mod templates;
 
 use crate::File;
 use lang_source::{
@@ -14,7 +15,7 @@ use lang_syntax::{
     lexer::{IdentKind, Kind, Kw, Token},
     macro_syntax::{
         InputKind, MacroArgument, MacroCall, MacroDefinition, MacroExpression, MacroParameter,
-        MacroParameterType, TokenGroup, TokenTree,
+        MacroParameterType, MacroPosition, TokenGroup, TokenTree,
     },
     syntax::{Expr, ExprId, Mode, StmtKind, TypeId},
 };
@@ -129,34 +130,128 @@ fn single_template(content: &[TokenTree], span: Span) -> Result<&TokenGroup, Dia
     ))
 }
 
-fn expand_call(
+/// An annotation in a macro signature can refer to its generic parameters.
+/// Preserve the caller's binding for explicit type arguments, even for a
+/// locally shadowed type with the same spelling as a definition-site type.
+fn write_signature_type(
     writer: &mut Writer,
     file: &File,
     span: Span,
-    context: usize,
     call: &MacroCall,
     definition: &MacroDefinition,
+    context: usize,
+    invocation: Span,
 ) -> Result<(), Diagnostic> {
+    let Some(segment) = call.path.segments.last() else {
+        return Err(Diagnostic::error(
+            Code::E0204,
+            call.path.span,
+            "expected macro name",
+        ));
+    };
+    let mut previous = span.start;
+    for &token in file.tokens_in(span) {
+        if token.kind != Kind::Ident(IdentKind::Pascal) {
+            continue;
+        }
+        let Some(index) = definition
+            .generics
+            .iter()
+            .position(|parameter| parameter.name.value == token.text(file.source()))
+        else {
+            continue;
+        };
+        let Some(argument) = segment
+            .arguments
+            .get(index)
+            .and_then(lang_syntax::syntax::GenericArg::as_type_id)
+        else {
+            return Err(Diagnostic::error(
+                Code::E0306,
+                call.path.span,
+                "expected an explicit macro type argument",
+            ));
+        };
+        writer.fragment(
+            file,
+            Span::new(span.file, previous, token.span.start),
+            context,
+            invocation,
+        );
+        for &actual in file.tokens_in(file.ast.ty(argument).span) {
+            writer.copy(file, actual);
+        }
+        previous = token.span.end;
+    }
+    writer.fragment(
+        file,
+        Span::new(span.file, previous, span.end),
+        context,
+        invocation,
+    );
+    Ok(())
+}
+
+struct CallSite<'a> {
+    span: Span,
+    position: Option<MacroPosition>,
+    call: &'a MacroCall,
+    definition: &'a MacroDefinition,
+}
+
+fn expand_call(
+    writer: &mut Writer,
+    file: &File,
+    site: CallSite<'_>,
+    remaining: &mut u64,
+    next_context: &mut usize,
+) -> Result<(), Diagnostic> {
+    let CallSite {
+        span,
+        position,
+        call,
+        definition,
+    } = site;
+    let context = *next_context;
     let invocation = file.authored_span(span);
     let (observations, body) = observation::collect(file, &definition.body)?;
-    let template = single_template(body, definition.body.span())?;
+    let template = single_template(body, definition.body.span()).ok();
+    let computed = position.is_some()
+        || template.is_none()
+        || !definition.generics.is_empty()
+        || definition
+            .parameters
+            .iter()
+            .any(|parameter| matches!(parameter.ty, MacroParameterType::Generator { .. }));
     let generated = Origin {
         context,
-        authored: file.origin(template.span()).authored,
+        authored: file.origin(definition.body.span()).authored,
         invocation: Some(invocation),
         probe: false,
     };
-    if !definition.generics.is_empty()
-        || !call
+    if position.is_some() {
+        return templates::expand(
+            writer,
+            file,
+            call,
+            definition,
+            position,
+            generated,
+            remaining,
+            next_context,
+        );
+    }
+    if !computed
+        && call
             .path
             .segments
             .iter()
-            .all(|segment| segment.arguments.is_empty())
+            .any(|segment| !segment.arguments.is_empty())
     {
         return Err(Diagnostic::error(
-            Code::E0810,
-            span,
-            "expected a macro with ordinary value inputs",
+            Code::E0314,
+            call.path.span,
+            "unexpected macro type arguments",
         ));
     }
     writer.punctuation(Kind::LBrace, generated);
@@ -173,12 +268,11 @@ fn expand_call(
     let bindings = arguments(definition, call, block.is_some())?;
     for &(parameter, input) in &bindings {
         let MacroParameterType::Input(ty) = &parameter.ty else {
-            return Err(Diagnostic::error(
-                Code::E0810,
-                span,
-                "expected a value input",
-            ));
+            continue;
         };
+        if computed && ty.kind == InputKind::Static {
+            continue;
+        }
         let value = file.ast.expr(input.argument.value);
         let quoted = ty.kind == InputKind::Quote;
         if input.argument.mode != Mode::Plain || input.quote.is_some() != quoted {
@@ -201,7 +295,15 @@ fn expand_call(
             writer.fragment(file, parameter.name.span, context, invocation);
         }
         writer.punctuation(Kind::Colon, generated);
-        writer.fragment(file, file.ast.ty(ty.ty).span, context, invocation);
+        write_signature_type(
+            writer,
+            file,
+            file.ast.ty(ty.ty).span,
+            call,
+            definition,
+            context,
+            invocation,
+        )?;
         writer.punctuation(Kind::Eq, generated);
         if ty.kind == InputKind::Static {
             writer.punctuation(Kind::Keyword(Kw::Meta), generated);
@@ -228,17 +330,38 @@ fn expand_call(
         generated,
     );
     writer.punctuation(Kind::Colon, generated);
-    writer.fragment(
+    write_signature_type(
+        writer,
         file,
         file.ast.ty(definition.result).span,
+        call,
+        definition,
         context,
         invocation,
-    );
+    )?;
     writer.punctuation(Kind::Eq, generated);
-    if let Some(block) = block {
-        block.insert(writer, file, template, generated)?;
-    } else {
-        writer.fragment(file, template.span(), context, invocation);
+    match (template, block) {
+        (Some(template), Some(block)) => block.insert(writer, file, template, generated)?,
+        (Some(template), None) if !computed => {
+            writer.fragment(file, template.span(), context, invocation);
+        }
+        (_, None) => templates::expand(
+            writer,
+            file,
+            call,
+            definition,
+            position,
+            generated,
+            remaining,
+            next_context,
+        )?,
+        _ => {
+            return Err(Diagnostic::error(
+                Code::E0810,
+                span,
+                "expected a template for an inline block",
+            ));
+        }
     }
     writer.punctuation(Kind::Semi, generated);
     writer.push(
@@ -293,6 +416,12 @@ pub(super) fn expand(file: &mut File) -> Result<(), Diagnostic> {
                 ));
             }
         }
+        let positions: BTreeMap<_, _> = file
+            .ast
+            .macro_insertions()
+            .iter()
+            .map(|insertion| (file.ast.expr(insertion.expression).span, insertion.position))
+            .collect();
         let mut calls = Vec::new();
         for node in file.ast.expressions() {
             if let Expr::Macro(expression) = &node.value
@@ -365,7 +494,13 @@ pub(super) fn expand(file: &mut File) -> Result<(), Diagnostic> {
                 ));
             };
             *budget = rest;
-            expand_call(&mut writer, file, span, context, call, definition)?;
+            let site = CallSite {
+                span,
+                position: positions.get(&span).copied(),
+                call,
+                definition,
+            };
+            expand_call(&mut writer, file, site, budget, &mut context)?;
             end = span.end;
         }
         for token in tokens {

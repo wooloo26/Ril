@@ -1,0 +1,277 @@
+-- @suite template_expansion
+-- @default_stage access
+
+-- @prelude
+use std/test::assert
+
+sub Template {
+    pub macro fn each<Element, Fragment |> Macro::Sequence>(
+        meta elements: []Element,
+        generate: macro fn(meta Element) -> Fragment,
+    ) -> Fragment {
+        per elements as element, macro {} as previous {
+            let current = generate(element)
+            macro {
+                macro[previous]
+                macro[current]
+            }
+        }
+    }
+}
+
+type sum State {
+    Idle
+    Running(int)
+}
+
+-- @case template_variants_from_cases_and_static_prefix run-pass backend=both
+macro fn events<Source |> Meta::Sum>(meta prefix: str) -> Macro::Variants {
+    Meta::sum_cases(<Source>)
+        |> Template::each(\variant -> {
+            let name = Macro::identifier("{prefix}{variant.tag}")
+            if variant.arity == 0 {
+                macro { macro[name] }
+            } else {
+                macro { macro[name](Source.[variant.tag]) }
+            }
+        })
+}
+
+type sum Event {
+    Reset
+    macro(events<State>("Enter"))
+    macro(events<State>("Exit"))
+}
+
+fn main() -> () {
+    assert(Event::EnterIdle != Event::ExitIdle)
+    let Event::EnterRunning(value) = Event::EnterRunning(7) else { panic("invalid event") }
+    assert(value == 7)
+    assert(Event::Reset != Event::EnterIdle)
+    assert(Event::ExitRunning(2) != Event::EnterRunning(2))
+}
+
+-- @case template_match_arms_by_reflection run-pass backend=both
+macro fn branches<Source |> Meta::Sum>() -> Macro::Arms<Source, str> {
+    Meta::sum_tags(<Source>)
+        |> Template::each(\tag -> macro {
+            Source::[tag](_) -> tag
+        })
+}
+
+macro fn tag_name<Source |> Meta::Sum>(value: Source) -> str {
+    let branches = Meta::sum_tags(<Source>)
+        |> Template::each(\tag -> macro {
+            Source::[tag](_) -> tag
+        })
+    macro {
+        match value {
+            macro[branches]
+        }
+    }
+}
+
+fn name(value: State) -> str {
+    match value {
+        macro(branches<State>())
+    }
+}
+
+fn main() -> () {
+    assert(name(State::Idle) == "Idle")
+    assert(name(State::Running(7)) == "Running")
+    assert(macro(tag_name<State>(State::Idle)) == "Idle")
+    assert(macro(tag_name<State>(State::Running(1))) == "Running")
+}
+
+-- @case template_foreign_functions_from_identifiers compile-pass
+macro fn foreign_functions(meta names: []str) -> Macro::ForeignFunctions {
+    names |> Template::each(\name -> {
+        let symbol = Macro::identifier(name)
+        macro { fn macro[symbol](input: U32) @no(io) -> U32 }
+    })
+}
+
+ffi(c) External {
+    macro(foreign_functions(["push", "get"]))
+}
+
+fn process(value: U32) -> U32 {
+    External::get(External::push(value))
+}
+
+-- @case template_shared_fresh_binding run-pass backend=both
+macro fn once(value: int) -> int {
+    let slot = Macro::fresh()
+    let declaration = macro { let macro[slot] = value }
+    let read = macro { macro[slot] }
+    macro {
+        macro[declaration]
+        macro[read]
+    }
+}
+
+fn main() -> () {
+    let macro_binding2 = 11
+    assert(macro(once(7)) == 7)
+    assert(macro(once(8)) == 8)
+    assert(macro_binding2 == 11)
+}
+
+-- @case template_empty_generation_preserves_explicit_members run-pass backend=both
+macro fn extras(meta names: []str) -> Macro::Variants {
+    names |> Template::each(\name -> {
+        let member = Macro::identifier(name)
+        macro { macro[member] }
+    })
+}
+type sum EmptyExtras {
+    Start
+    macro(extras([]))
+    Stop
+}
+fn main() -> () {
+    assert(EmptyExtras::Start != EmptyExtras::Stop)
+}
+
+-- @case template_identifier_cannot_inject_text compile-fail E0815
+macro fn member(meta name: str) -> Macro::Variants {
+    let identifier = Macro::identifier(name)
+    macro { macro[identifier] }
+}
+type sum Wrong { macro(member("Alpha; Beta")) }
+
+-- @case template_rejects_mixed_categories compile-fail E0301
+macro fn make() -> Macro::Variants { macro { Ready } }
+ffi(c) External { macro(make()) }
+
+-- @case template_rejects_runtime_control_flow compile-fail E0810
+macro fn choose(value: bool) -> int {
+    if value { macro { 1 } } else { macro { 0 } }
+}
+fn select(value: bool) -> int { macro(choose(value)) }
+
+-- @case template_checks_generator_arity_even_for_empty_input compile-fail E0301
+macro fn extras(meta names: []str) -> Macro::Variants {
+    names |> Template::each(\one, two -> macro { Ready })
+}
+type sum Wrong { Start; macro(extras([])) }
+
+-- @case template_recursion_rejects_a_cycle compile-fail E0811
+macro fn recursive() -> Macro::Variants { recursive() }
+type sum Wrong { macro(recursive()) }
+
+-- @case template_must_still_exhaust_the_sum compile-fail E0303
+macro fn missing() -> Macro::Arms<State, int> { macro { State::Idle -> 0 } }
+fn select(state: State) -> int { match state { macro(missing()) } }
+
+-- @case template_named_generator_in_custom_fold run-pass backend=both
+macro fn variant(meta name: str) -> Macro::Variants {
+    let member = Macro::identifier(name)
+    macro { macro[member] }
+}
+
+macro fn gather(meta names: []str, generate: macro fn(meta str) -> Macro::Variants)
+    -> Macro::Variants {
+    per names as name, macro {} as previous {
+        let generated = generate(name)
+        macro { macro[previous] macro[generated] }
+    }
+}
+
+type sum Mode {
+    macro(gather(["Fast", "Slow"], variant))
+}
+fn main() -> () {
+    assert(Mode::Fast != Mode::Slow)
+}
+
+-- @case template_repeated_strict_callback_input_is_one_value run-pass backend=both
+macro fn apply(value: int, generate: macro fn(int) -> int) -> int {
+    let generated = generate(value)
+    macro { macro[generated] }
+}
+mut fn step(mut values: []int) -> int {
+    Array::push(mut values, 1)
+    len(ref values)
+}
+fn main() -> () {
+    let mut values: []int = []
+    let result = macro(apply(step(mut values), \item -> macro { item + item }))
+    assert(result == 2)
+    assert(len(ref values) == 1)
+}
+
+-- @case template_helper_rejects_wrong_static_type compile-fail E0301
+macro fn member(meta name: str) -> Macro::Variants {
+    macro { Ready }
+}
+type sum Wrong { macro(member(42)) }
+
+-- @case template_generator_cannot_observe_a_strict_slot compile-fail E0301
+macro fn convert(input: int, generate: macro fn(meta int) -> int) -> int {
+    let output = generate(input)
+    macro { macro[output] }
+}
+fn test(value: int) -> int {
+    macro(convert(value, \item -> macro { item }))
+}
+
+-- @case template_reflection_rejects_an_unresolved_spread compile-fail E0810
+type sum More { ..State; Finished }
+macro fn branches<Source |> Meta::Sum>() -> Macro::Arms<Source, str> {
+    Meta::sum_cases(<Source>) |> Template::each(\variant -> macro {
+        Source::[variant.tag](_) -> variant.tag
+    })
+}
+fn name(value: More) -> str {
+    match value { macro(branches<More>()) }
+}
+
+-- @case template_callback_preserves_expression_boundary run-pass backend=both
+macro fn triple(value: int, generate: macro fn(int) -> int) -> int {
+    let generated = generate(value)
+    macro { macro[generated] * 3 }
+}
+fn main() -> () {
+    assert(macro(triple(4, \item -> macro { item + 2 })) == 18)
+}
+
+-- @case template_callback_checks_declared_result_type compile-fail E0301
+macro fn apply(value: int, generate: macro fn(int) -> bool) -> int {
+    let generated = generate(value)
+    macro { macro[generated] }
+}
+fn test(value: int) -> int {
+    macro(apply(value, \item -> macro { item }))
+}
+
+-- @case template_named_generator_must_fit_empty_fold compile-fail E0301
+macro fn wrong(meta key: str) -> Macro::ForeignFunctions {
+    macro { fn read() @io -> int }
+}
+macro fn gather(meta names: []str, generate: macro fn(meta str) -> Macro::Variants)
+    -> Macro::Variants {
+    per names as name, macro {} as previous {
+        let generated = generate(name)
+        macro { macro[previous] macro[generated] }
+    }
+}
+type sum Empty { Start; macro(gather([], wrong)) }
+
+-- @case template_strict_generator_checks_its_input_type compile-fail E0301
+macro fn convert(value: int, generate: macro fn(str) -> int) -> int {
+    let output = generate(value)
+    macro { macro[output] }
+}
+fn test(value: int) -> int {
+    macro(convert(value, \ignored -> macro { 0 }))
+}
+
+-- @case template_fresh_reference_never_falls_back_to_a_module_function compile-fail E0204
+fn macro_binding2() -> int { 77 }
+macro fn unbound() -> int {
+    let slot = Macro::fresh()
+    macro { macro[slot]() }
+}
+fn test() -> int { macro(unbound()) }

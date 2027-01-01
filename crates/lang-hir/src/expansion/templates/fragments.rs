@@ -1,0 +1,264 @@
+use super::{Environment, Evaluator, Origin, Result, Value, Writer, error};
+use lang_source::span::Span;
+use lang_syntax::{
+    lexer::{IdentKind, Kind, Kw, Token},
+    macro_syntax::TokenTree,
+    syntax::TypeId,
+};
+
+pub(super) enum Piece {
+    Source(Token, usize),
+    Inserted(Kind, String, bool, Origin),
+    Nested(usize),
+}
+
+impl Evaluator<'_> {
+    // An expression-producing helper preserves both precedence and its
+    // declared result type, even when inserted as an operand in a template.
+    // A list-producing helper contributes members directly to its owner.
+    pub(super) fn finish_fragment(
+        &mut self,
+        value: Value,
+        result: TypeId,
+        nested: bool,
+    ) -> Result<Value> {
+        let span = self.file.ast.ty(result).span;
+        let Value::Fragment(fragment) = value else {
+            return Err(error(span, "a macro must return a template"));
+        };
+        if super::result_position(&self.file.ast, result).is_some()
+            || self.generic_parameter(result)
+        {
+            return Ok(value);
+        }
+        if self.fragments.get(fragment).is_none_or(|pieces| {
+            pieces.iter().all(
+                |piece| matches!(piece, Piece::Source(token, _) if token.kind == Kind::Newline),
+            )
+        }) {
+            return Err(error(span, "an expression template requires a result"));
+        }
+        if !nested {
+            return Ok(value);
+        }
+        let context = self.fresh_context(span)?;
+        let origin = self.origin(span, context);
+        let generated = |kind, text: &str| Piece::Inserted(kind, text.to_owned(), false, origin);
+        let binding = Kind::Ident(IdentKind::Value);
+        let mut pieces = vec![
+            generated(Kind::LBrace, "{"),
+            generated(Kind::Keyword(Kw::Let), "let"),
+            generated(binding, "macro_result"),
+            generated(Kind::Colon, ":"),
+        ];
+        pieces.extend(
+            self.file
+                .tokens_in(span)
+                .iter()
+                .map(|&token| Piece::Source(token, context)),
+        );
+        pieces.extend([
+            generated(Kind::Eq, "="),
+            generated(Kind::LBrace, "{"),
+            Piece::Nested(fragment),
+            generated(Kind::RBrace, "}"),
+            generated(Kind::Semi, ";"),
+            generated(binding, "macro_result"),
+            generated(Kind::RBrace, "}"),
+        ]);
+        let index = self.fragments.len();
+        self.fragments.push(pieces);
+        Ok(Value::Fragment(index))
+    }
+
+    pub(super) fn render(
+        &mut self,
+        mut input: &[TokenTree],
+        environment: &Environment,
+        context: usize,
+        output: &mut Vec<Piece>,
+    ) -> Result<()> {
+        let mut previous = None;
+        while let Some((node, rest)) = input.split_first() {
+            self.spend(node.span(), 1)?;
+            if let TokenTree::Token(marker) = node
+                && marker.kind == Kind::Keyword(Kw::Macro)
+                && let [TokenTree::Group(group), tail @ ..] = rest
+                && group.open.kind == Kind::LBracket
+            {
+                let (tree, expression) = self.parse(group.contents_span())?;
+                let value = self.evaluate(&tree, expression, environment, context)?;
+                match value {
+                    Value::Fragment(fragment) => {
+                        if matches!(output.last(), Some(Piece::Nested(_))) {
+                            output.push(Piece::Inserted(
+                                Kind::Newline,
+                                "\n".to_owned(),
+                                false,
+                                self.generated,
+                            ));
+                        }
+                        output.push(Piece::Nested(fragment));
+                    }
+                    Value::Identifier {
+                        kind,
+                        spelling,
+                        context,
+                    } => {
+                        let origin = self.origin(marker.span, context);
+                        output.push(Piece::Inserted(
+                            kind,
+                            spelling.to_string(),
+                            marker.tight_left,
+                            origin,
+                        ));
+                    }
+                    _ => {
+                        return Err(error(
+                            marker.span,
+                            "expected a fragment or identifier to insert",
+                        ));
+                    }
+                }
+                input = tail;
+                previous = None;
+                continue;
+            }
+            match node {
+                TokenTree::Group(group) => {
+                    output.push(Piece::Source(group.open, context));
+                    self.render(&group.content, environment, context, output)?;
+                    output.push(Piece::Source(group.close, context));
+                    previous = Some(group.close.kind);
+                }
+                TokenTree::Token(token) => {
+                    let name = token.text(self.file.source());
+                    if matches!(token.kind, Kind::Ident(_))
+                        && !matches!(previous, Some(Kind::Dot | Kind::ColonColon))
+                        && !matches!(rest.first(), Some(TokenTree::Token(next)) if next.kind == Kind::Colon)
+                        && let Some(value) = environment.get(name)
+                    {
+                        if let Value::Variant { .. } = value
+                            && let [TokenTree::Token(dot), TokenTree::Token(field), tail @ ..] =
+                                rest
+                            && dot.kind == Kind::Dot
+                        {
+                            let member =
+                                value.member(field.text(self.file.source()), field.span)?;
+                            self.literal(&member, *token, context, output)?;
+                            input = tail;
+                            previous = Some(field.kind);
+                            continue;
+                        }
+                        self.literal(value, *token, context, output)?;
+                    } else {
+                        output.push(Piece::Source(*token, context));
+                    }
+                    previous = Some(token.kind);
+                }
+            }
+            input = rest;
+        }
+        Ok(())
+    }
+
+    fn origin(&self, span: Span, context: usize) -> Origin {
+        Origin {
+            authored: self.file.origin(span).authored,
+            context,
+            ..self.generated
+        }
+    }
+
+    fn literal(
+        &self,
+        value: &Value,
+        token: Token,
+        context: usize,
+        output: &mut Vec<Piece>,
+    ) -> Result<()> {
+        let (kind, spelling) = match value {
+            Value::String(value) => {
+                let hashes = value
+                    .split('"')
+                    .skip(1)
+                    .map(|suffix| suffix.bytes().take_while(|&byte| byte == b'#').count())
+                    .max()
+                    .unwrap_or(0)
+                    + 1;
+                let fence = "#".repeat(hashes);
+                (Kind::RawString, format!("{fence}\"{value}\"{fence}"))
+            }
+            Value::Integer(number) => (Kind::Int, number.to_string()),
+            Value::Boolean(value) => (Kind::Bool, value.to_string()),
+            Value::Slot { name, context, .. } => {
+                let spelling = self
+                    .file
+                    .source_text()
+                    .get(name.start..name.end)
+                    .ok_or_else(|| error(token.span, "invalid strict macro input"))?;
+                output.push(Piece::Inserted(
+                    token.kind,
+                    spelling.to_owned(),
+                    token.tight_left,
+                    self.origin(token.span, *context),
+                ));
+                return Ok(());
+            }
+            Value::Type(span) => {
+                for (index, source) in self.file.tokens_in(*span).iter().enumerate() {
+                    let mut actual = *source;
+                    if index == 0 {
+                        actual.tight_left = token.tight_left;
+                    }
+                    output.push(Piece::Source(actual, context));
+                }
+                return Ok(());
+            }
+            _ => {
+                return Err(error(
+                    token.span,
+                    "this macro binding requires explicit insertion",
+                ));
+            }
+        };
+        output.push(Piece::Inserted(
+            kind,
+            spelling,
+            token.tight_left,
+            self.origin(token.span, context),
+        ));
+        Ok(())
+    }
+
+    // Links point to preceding fragments. The accumulator never copies its
+    // prefix and traversal is iterative even for very long folds.
+    pub(super) fn write(&mut self, writer: &mut Writer, fragment: usize) -> Result<()> {
+        let mut stack = vec![(fragment, 0)];
+        while let Some((id, index)) = stack.last_mut() {
+            self.spend(self.generated.authored, 1)?;
+            let Some(piece) = self
+                .fragments
+                .get(*id)
+                .and_then(|pieces| pieces.get(*index))
+            else {
+                stack.pop();
+                continue;
+            };
+            *index += 1;
+            match piece {
+                Piece::Nested(child) => stack.push((*child, 0)),
+                Piece::Source(token, context) => writer.push(
+                    token.kind,
+                    token.text(self.file.source()),
+                    token.tight_left,
+                    self.origin(token.span, *context),
+                ),
+                Piece::Inserted(kind, text, tight, origin) => {
+                    writer.push(*kind, text, *tight, *origin);
+                }
+            }
+        }
+        Ok(())
+    }
+}

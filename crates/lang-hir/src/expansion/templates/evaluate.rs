@@ -1,0 +1,609 @@
+use super::{Environment, Evaluator, Generator, Result, Value, error};
+use lang_source::{
+    diag::{Code, Diagnostic},
+    span::Span,
+};
+use lang_syntax::{
+    lexer::{IdentKind, Kind, Word, is_canonical_word, word_kind},
+    macro_syntax::{MacroDefinition, MacroExpression},
+    syntax::{
+        Argument, Ast, Expr, ExprId, LiteralKind, Member, Mode, Path, Pattern, PatternId,
+        QuoteTarget, StmtKind, StringPart, TypeDefinition, Variant, Visibility,
+    },
+};
+use std::{collections::BTreeMap, rc::Rc, sync::Arc};
+
+impl Value {
+    pub(super) fn member(&self, field: &str, span: Span) -> Result<Self> {
+        match (self, field) {
+            (Self::Variant { tag, .. }, "tag") => Ok(Self::String(tag.clone())),
+            (Self::Variant { arity, .. }, "arity") => Ok(Self::Integer(*arity as i128)),
+            _ => Err(error(span, "unknown static field")),
+        }
+    }
+}
+
+fn bind(tree: &Ast, pattern: PatternId, value: Value, environment: &mut Environment) -> Result<()> {
+    let node = tree.pattern(pattern);
+    match &node.value {
+        Pattern::Binding(storage, name) if storage.is_plain() => {
+            environment.insert(name.value.clone(), value);
+            Ok(())
+        }
+        Pattern::Wildcard => Ok(()),
+        _ => Err(error(node.span, "expected a plain template binding")),
+    }
+}
+
+fn decode(text: &str, span: Span) -> Result<String> {
+    let mut chars = text.chars();
+    let mut result = String::new();
+    while let Some(ch) = chars.next() {
+        result.push(match ch {
+            '\\' => match chars.next() {
+                Some('\\') => '\\',
+                Some('"') => '"',
+                Some('n') => '\n',
+                Some('t') => '\t',
+                Some('r') => '\r',
+                Some('0') => '\0',
+                _ => return Err(error(span, "unsupported template string escape")),
+            },
+            '{' | '}' if chars.next() == Some(ch) => ch,
+            '{' | '}' => return Err(error(span, "invalid template string delimiter")),
+            c => c,
+        });
+    }
+    Ok(result)
+}
+
+impl<'a> Evaluator<'a> {
+    pub(super) fn evaluate(
+        &mut self,
+        tree: &Arc<Ast>,
+        id: ExprId,
+        environment: &Environment,
+        context: usize,
+    ) -> Result<Value> {
+        let node = tree.expr(id);
+        let span = node.span;
+        self.spend(span, 1)?;
+        let unsupported = || error(span, "unsupported expression in a template computation");
+        match &node.value {
+            Expr::Block {
+                statements,
+                helpers,
+            } if helpers.is_empty() => {
+                let Some((&last, before)) = statements.split_last() else {
+                    return Err(unsupported());
+                };
+                let mut local = environment.clone();
+                for &statement in before {
+                    let statement = tree.stmt(statement);
+                    let StmtKind::Binding(binding) = &statement.value.kind else {
+                        return Err(error(statement.span, "expected a template binding"));
+                    };
+                    if !binding.storage.is_plain() || binding.fallback.is_some() {
+                        return Err(error(
+                            statement.span,
+                            "expected an immutable template binding",
+                        ));
+                    }
+                    let value = self.evaluate(
+                        tree,
+                        binding.value.ok_or_else(unsupported)?,
+                        &local,
+                        context,
+                    )?;
+                    if let Some(annotation) = binding.ty {
+                        let ty = tree.ty(annotation);
+                        let valid = match (
+                            &value,
+                            self.file.source_text().get(ty.span.start..ty.span.end),
+                        ) {
+                            (Value::String(_), Some("str"))
+                            | (Value::Boolean(_), Some("bool"))
+                            | (Value::Integer(_), Some("int")) => true,
+                            (Value::Fragment(_), _) => {
+                                super::result_position(tree, annotation).is_some()
+                            }
+                            _ => false,
+                        };
+                        if !valid {
+                            return Err(Diagnostic::error(
+                                Code::E0301,
+                                ty.span,
+                                "template binding does not match its declared type",
+                            ));
+                        }
+                    }
+                    bind(tree, binding.pattern, value, &mut local)?;
+                }
+                let StmtKind::Expr(tail) = tree.stmt(last).value.kind else {
+                    return Err(unsupported());
+                };
+                self.evaluate(tree, tail, &local, context)
+            }
+            Expr::Macro(expression) => match expression.as_ref() {
+                MacroExpression::Template(body) => self.template(body, environment, context),
+                _ => Err(unsupported()),
+            },
+            Expr::Path(path) => {
+                if let [segment] = path.segments.as_slice()
+                    && let Some(value) = environment.get(&segment.name.value)
+                {
+                    return Ok(value.clone());
+                }
+                self.resolve(path)?;
+                Ok(Value::NamedGenerator(Rc::new(path.clone())))
+            }
+            Expr::Literal(literal) => match literal.kind {
+                LiteralKind::String => Ok(Value::String(decode(&literal.text, span)?.into())),
+                LiteralKind::Bool => Ok(Value::Boolean(literal.text == "true")),
+                LiteralKind::Int => literal
+                    .text
+                    .replace('_', "")
+                    .parse()
+                    .map(Value::Integer)
+                    .map_err(|_| error(span, "expected a decimal integer in template computation")),
+                LiteralKind::RawString => {
+                    let (fence, text) = literal.text.split_once('"').ok_or_else(unsupported)?;
+                    let body = text
+                        .strip_suffix(fence)
+                        .and_then(|s| s.strip_suffix('"'))
+                        .ok_or_else(unsupported)?;
+                    Ok(Value::String(body.into()))
+                }
+                _ => Err(unsupported()),
+            },
+            Expr::Interpolated(parts) => {
+                let mut text = String::new();
+                for part in parts {
+                    let part = match part {
+                        StringPart::Text(chunk) => decode(chunk, span)?,
+                        StringPart::Interpolation(inner) => {
+                            match self.evaluate(tree, *inner, environment, context)? {
+                                Value::String(s) => s.to_string(),
+                                Value::Integer(number) => number.to_string(),
+                                Value::Boolean(b) => b.to_string(),
+                                _ => {
+                                    return Err(error(
+                                        tree.expr(*inner).span,
+                                        "interpolation requires static data",
+                                    ));
+                                }
+                            }
+                        }
+                    };
+                    self.spend(span, part.len())?;
+                    text.push_str(&part);
+                }
+                Ok(Value::String(text.into()))
+            }
+            Expr::Array(elements) => {
+                let values = elements
+                    .iter()
+                    .map(|&element| self.evaluate(tree, element, environment, context))
+                    .collect::<Result<Vec<_>>>()?;
+                Ok(Value::Sequence(values.into()))
+            }
+            Expr::Quote(QuoteTarget::Type(ty)) => {
+                let span = tree.ty(*ty).span;
+                let name = self
+                    .file
+                    .source_text()
+                    .get(span.start..span.end)
+                    .ok_or_else(unsupported)?;
+                Ok(environment.get(name).cloned().unwrap_or(Value::Type(span)))
+            }
+            Expr::Member {
+                base,
+                member: Member::Name(name),
+                safe: false,
+            } => self
+                .evaluate(tree, *base, environment, context)?
+                .member(&name.value, span),
+            Expr::Binary { left, op, right } => {
+                let left = self.evaluate(tree, *left, environment, context)?;
+                let right = self.evaluate(tree, *right, environment, context)?;
+                let ordering = match (left, right) {
+                    (Value::Integer(a), Value::Integer(b)) => a.cmp(&b),
+                    (Value::String(a), Value::String(b)) => a.cmp(&b),
+                    (Value::Boolean(a), Value::Boolean(b)) => a.cmp(&b),
+                    _ => {
+                        return Err(error(
+                            span,
+                            "comparison requires two static values of the same type",
+                        ));
+                    }
+                };
+                Ok(Value::Boolean(match op.value.as_str() {
+                    "==" => ordering.is_eq(),
+                    "!=" => ordering.is_ne(),
+                    "<" => ordering.is_lt(),
+                    ">" => ordering.is_gt(),
+                    "<=" => ordering.is_le(),
+                    ">=" => ordering.is_ge(),
+                    _ => return Err(unsupported()),
+                }))
+            }
+            Expr::If {
+                condition, yes, no, ..
+            } => {
+                let test = condition.as_single_expr().ok_or_else(unsupported)?;
+                let Value::Boolean(take) = self.evaluate(tree, test, environment, context)? else {
+                    return Err(error(
+                        condition.span,
+                        "macro control flow requires a static boolean",
+                    ));
+                };
+                let selected = if take {
+                    *yes
+                } else {
+                    no.ok_or_else(unsupported)?
+                };
+                self.evaluate(tree, selected, environment, context)
+            }
+            Expr::Per {
+                source,
+                pattern,
+                mode: Mode::Plain,
+                state: Some(state),
+                spec,
+                body,
+                exit: None,
+                ..
+            } if state.mode == Mode::Plain
+                && spec.helpers.is_empty()
+                && spec.invariants.is_empty() =>
+            {
+                let Value::Sequence(elements) =
+                    self.evaluate(tree, *source, environment, context)?
+                else {
+                    return Err(error(
+                        tree.expr(*source).span,
+                        "template fold requires a static sequence",
+                    ));
+                };
+                let mut accumulator = self.evaluate(tree, state.value, environment, context)?;
+                for element in elements.iter() {
+                    let mut local = environment.clone();
+                    bind(tree, *pattern, element.clone(), &mut local)?;
+                    bind(tree, state.pattern, accumulator, &mut local)?;
+                    let iteration = self.fresh_context(span)?;
+                    accumulator = self.evaluate(tree, *body, &local, iteration)?;
+                }
+                Ok(accumulator)
+            }
+            Expr::Closure {
+                params,
+                body,
+                obligations,
+            } => {
+                if !obligations.effects.is_empty()
+                    || !obligations.state.is_empty()
+                    || obligations.open_effects
+                    || obligations.open_state
+                    || !obligations.with_effects.is_empty()
+                    || !obligations.forbids.is_empty()
+                {
+                    return Err(error(
+                        span,
+                        "a macro callback cannot declare runtime effects",
+                    ));
+                }
+                let mut parameters = Vec::new();
+                for parameter in params {
+                    if parameter.mode != Mode::Plain
+                        || parameter.default.is_some()
+                        || parameter.ty.is_some()
+                        || parameter.is_meta
+                    {
+                        return Err(error(
+                            span,
+                            "expected plain, inferred macro callback parameters",
+                        ));
+                    }
+                    if parameter.pattern.is_some_and(|pattern| {
+                        matches!(tree.pattern(pattern).value, Pattern::Wildcard)
+                    }) {
+                        parameters.push("_".into());
+                        continue;
+                    }
+                    let name = parameter.name.as_ref().ok_or_else(unsupported)?;
+                    if parameters.contains(&name.value) {
+                        return Err(Diagnostic::error(
+                            Code::E0203,
+                            name.span,
+                            "duplicate macro callback parameter",
+                        ));
+                    }
+                    parameters.push(name.value.clone());
+                }
+                Ok(Value::Generator(Rc::new(Generator {
+                    tree: Arc::clone(tree),
+                    parameters,
+                    body: *body,
+                    captures: environment.clone(),
+                    signature: None,
+                })))
+            }
+            Expr::Call { callee, args } => {
+                self.call(tree, *callee, args, None, environment, context)
+            }
+            Expr::Pipeline {
+                value,
+                target,
+                mode: Mode::Plain,
+                propagate: None,
+                ..
+            } => {
+                let first = self.evaluate(tree, *value, environment, context)?;
+                let (callee, arguments) = match &tree.expr(*target).value {
+                    Expr::Call { callee, args } => (*callee, args.as_slice()),
+                    _ => (*target, &[][..]),
+                };
+                self.call(tree, callee, arguments, Some(first), environment, context)
+            }
+            _ => Err(unsupported()),
+        }
+    }
+
+    fn call(
+        &mut self,
+        tree: &Arc<Ast>,
+        callee: ExprId,
+        arguments: &[Argument],
+        first: Option<Value>,
+        environment: &Environment,
+        context: usize,
+    ) -> Result<Value> {
+        let node = tree.expr(callee);
+        let Expr::Path(path) = &node.value else {
+            return Err(error(node.span, "expected a macro or a generator name"));
+        };
+        let mut values: Vec<_> = first.into_iter().collect();
+        for argument in arguments {
+            if argument.mode != Mode::Plain || argument.name.is_some() {
+                return Err(error(
+                    tree.expr(argument.value).span,
+                    "expected positional macro inputs",
+                ));
+            }
+            values.push(self.evaluate(tree, argument.value, environment, context)?);
+        }
+        let span = path.span;
+        let arity_error =
+            || Diagnostic::error(Code::E0314, span, "wrong number of macro arguments");
+        let binding = match path.segments.as_slice() {
+            [segment] => environment.get(&segment.name.value),
+            _ => None,
+        };
+        if let Some(Value::Generator(callback)) = binding {
+            if callback.parameters.len() != values.len() {
+                return Err(arity_error());
+            }
+            if let Some((inputs, _)) = &callback.signature
+                && !inputs
+                    .iter()
+                    .zip(&values)
+                    .all(|(input, value)| self.matches_input(input, value))
+            {
+                return Err(Diagnostic::error(
+                    Code::E0301,
+                    span,
+                    "generator input has the wrong stage or type",
+                ));
+            }
+            let mut local = callback.captures.clone();
+            local.extend(
+                callback
+                    .parameters
+                    .iter()
+                    .cloned()
+                    .zip(values)
+                    .filter(|(name, _)| name != "_"),
+            );
+            let scope = self.fresh_context(span)?;
+            let result = self.evaluate(&callback.tree, callback.body, &local, scope)?;
+            if let Some((_, ty)) = &callback.signature {
+                return self.finish_fragment(result, *ty, true);
+            }
+            return match result {
+                Value::Fragment(_) => Ok(result),
+                _ => Err(error(span, "a generator must return a template")),
+            };
+        }
+        let path = match binding {
+            Some(Value::NamedGenerator(path)) => path.as_ref(),
+            Some(_) => return Err(error(span, "this template input is not a generator")),
+            None => path,
+        };
+        if let [module, member] = path.segments.as_slice() {
+            match (
+                module.name.value.as_str(),
+                member.name.value.as_str(),
+                values.as_slice(),
+            ) {
+                ("Macro", "identifier", [Value::String(spelling)]) => {
+                    let kind = match word_kind(spelling) {
+                        Some(word @ Word::Pascal) if is_canonical_word(spelling, word) => {
+                            Kind::Ident(IdentKind::Pascal)
+                        }
+                        Some(word @ Word::Value) if is_canonical_word(spelling, word) => {
+                            Kind::Ident(IdentKind::Value)
+                        }
+                        _ => {
+                            return Err(Diagnostic::error(
+                                Code::E0815,
+                                span,
+                                "expected one canonical Ril identifier",
+                            ));
+                        }
+                    };
+                    return Ok(Value::Identifier {
+                        kind,
+                        spelling: spelling.clone(),
+                        context,
+                    });
+                }
+                ("Macro", "fresh", []) => {
+                    // The context carries binding identity. Choose a spelling
+                    // that cannot fall back to a user module symbol if a
+                    // fragment is inserted outside its declaring block.
+                    let (context, spelling) = loop {
+                        let context = self.fresh_context(span)?;
+                        let name = format!("macro_binding{context}");
+                        let names = self.reserved_names.get_or_insert_with(|| {
+                            self.file
+                                .tokens()
+                                .iter()
+                                .filter(|token| matches!(token.kind, Kind::Ident(_)))
+                                .map(|token| token.text(self.file.source()))
+                                .collect()
+                        });
+                        if !names.contains(name.as_str()) {
+                            break (context, name);
+                        }
+                    };
+                    return Ok(Value::Identifier {
+                        kind: Kind::Ident(IdentKind::Value),
+                        spelling: spelling.into(),
+                        context,
+                    });
+                }
+                ("Meta", query @ ("sum_tags" | "sum_cases"), [Value::Type(ty)]) => {
+                    return self.sum_entries(*ty, query == "sum_tags");
+                }
+                _ => {}
+            }
+        }
+        let definition = self.resolve(path)?;
+        if definition.parameters.len() != values.len() {
+            return Err(arity_error());
+        }
+        let mut local = Environment::new();
+        self.bind_types(tree, path, definition, &mut local)?;
+        for (parameter, mut value) in definition.parameters.iter().zip(values) {
+            self.check_input(&parameter.ty, &mut value, span)?;
+            local.insert(parameter.name.value.clone(), value);
+        }
+        let scope = self.fresh_context(span)?;
+        self.invoke(definition, local, scope)
+    }
+
+    pub(super) fn resolve(&self, path: &Path) -> Result<&'a MacroDefinition> {
+        let Some((name, qualifiers)) = path.segments.split_last() else {
+            return Err(error(path.span, "expected a macro name"));
+        };
+        let mut scope = self.file.ast.items.as_slice();
+        for qualifier in qualifiers {
+            let Some(items) =
+                scope
+                    .iter()
+                    .find_map(|&id| match &self.file.ast.stmt(id).value.kind {
+                        StmtKind::Sub { name, items } if name.value == qualifier.name.value => {
+                            Some(items)
+                        }
+                        _ => None,
+                    })
+            else {
+                return Err(error(qualifier.name.span, "unknown macro namespace"));
+            };
+            scope = items;
+        }
+        for &statement in scope {
+            let node = self.file.ast.stmt(statement);
+            if let StmtKind::Macro(definition) = &node.value.kind
+                && definition.name.value == name.name.value
+            {
+                if !qualifiers.is_empty() && node.value.visibility == Visibility::Private {
+                    return Err(Diagnostic::error(
+                        Code::E0201,
+                        name.name.span,
+                        "macro is private",
+                    ));
+                }
+                return Ok(definition.as_ref());
+            }
+        }
+        Err(Diagnostic::error(
+            Code::E0204,
+            path.span,
+            "unresolved macro helper",
+        ))
+    }
+
+    fn sum_entries(&mut self, span: Span, tags_only: bool) -> Result<Value> {
+        let name = self
+            .file
+            .source_text()
+            .get(span.start..span.end)
+            .ok_or_else(|| error(span, "expected a sum type"))?;
+        let mut entries = BTreeMap::new();
+        for &id in &self.file.ast.items {
+            let StmtKind::Type(declaration) = &self.file.ast.stmt(id).value.kind else {
+                continue;
+            };
+            if declaration.name.value != name {
+                continue;
+            }
+            if declaration.rep_vis.is_sealed() {
+                return Err(Diagnostic::error(
+                    Code::E0308,
+                    span,
+                    "sum representation is sealed",
+                ));
+            }
+            let TypeDefinition::Sum(variants) = &declaration.definition else {
+                break;
+            };
+            if !declaration.generics.is_empty()
+                || declaration.body_span.is_some_and(|body| {
+                    self.file.ast.macro_insertions().iter().any(|insertion| {
+                        insertion.opening.start >= body.start && insertion.opening.end <= body.end
+                    })
+                })
+            {
+                return Err(error(
+                    span,
+                    "sum reflection requires a concrete member list",
+                ));
+            }
+            for variant in variants {
+                let Variant::Constructor {
+                    name,
+                    payload,
+                    result: None,
+                    ..
+                } = variant
+                else {
+                    return Err(error(span, "sum reflection requires resolved variants"));
+                };
+                self.spend(name.span, 1)?;
+                let tag: Rc<str> = name.value.as_str().into();
+                let entry = if tags_only {
+                    Value::String(tag.clone())
+                } else {
+                    Value::Variant {
+                        tag: tag.clone(),
+                        arity: payload.as_ref().map_or(0, Vec::len),
+                    }
+                };
+                if entries.insert(tag, entry).is_some() {
+                    return Err(Diagnostic::error(
+                        Code::E0210,
+                        name.span,
+                        "duplicate variant",
+                    ));
+                }
+            }
+            return Ok(Value::Sequence(entries.into_values().collect()));
+        }
+        Err(Diagnostic::error(
+            Code::E0301,
+            span,
+            "expected a concrete sum type",
+        ))
+    }
+}
