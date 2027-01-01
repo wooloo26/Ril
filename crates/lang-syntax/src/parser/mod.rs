@@ -1186,7 +1186,7 @@ mod tests {
             ast.expressions().count(),
             recovered.ast.expressions().count()
         );
-        let bad = "fn f() -> () { outer(f<T, U>(x)) }\nfn g() -> bool { a < (b >> 1) }";
+        let bad = "fn f() -> () { outer(f<T, U>(x)) }\nfn g() -> bool { a < macro(bits { integer shift_right {b} 1 }) }";
         let file = SourceFile::from_bytes(FileId(10), "pkg/reg.ril".into(), bad.as_bytes())
             .expect("source");
         let lexed = lexer::lex_with_recovery(&file);

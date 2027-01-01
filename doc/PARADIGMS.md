@@ -74,6 +74,21 @@ fn increment(n: int) -> !<int, str> {
 
 An unconditional `defer close(h)` consumes `h` on scope exit. Use `defer? close(h)` or `defer? h |> close` if another path can return or consume the resource. For a cleanup block, name the existing binding explicitly, as in `defer? handle { close(handle) }`. The compiler infers the resource for a direct or piped call and disarms the entire action on transfer. Both forms participate in the same LIFO cleanup order.
 
+### Bit layouts and integer operations
+
+Read a layout from high to low. The first example takes three bytes and produces four six-bit values, as used by Base64. In the second, `integer` selects arbitrary precision and an arithmetic right shift.
+
+```ril
+macro(bits) fn sextets(first: U8, second: U8, third: U8) -> (0..64, 0..64, 0..64, 0..64) {
+    first | second | third -> 6 | 6 | 6 | 6
+}
+fn halve_by_power(value: int, count: Nat) -> int {
+    macro(bits { integer shift_right {value} {count} })
+}
+```
+
+Use `{expression}` for a strict Ril input, `:width` to prove a field fits, and `[low..high]` to keep a slice. Bit zero is the least significant bit. See [fixed-width bit layouts](SPEC.md#fixed-width-bit-layouts).
+
 ### Structured loops (`per`, `loop`, `recur`, `leave`, `onward`), phases, and proofs
 
 - `per [ref | via] source [as pat] [, init as acc] [where ...] { ... } [else { ... }]` always terminates over ranges, arrays, `bytes`, maps, and sets (`[per ... -> elem]` / `[per ... -> k: v]` for comprehensions; `meta per` for compile-time unrolling). 0-state `per` steps via `onward` / fallthrough and exits via `leave [val]` + optional `else`; 1-state `per` folds via `onward next` / tail expression and returns the final state.
@@ -280,6 +295,7 @@ The embedded modules follow the [library design rules](LIBRARIES.md). Run `ril d
 | Modules re-exported by the prelude | `array`, `bytes`, `ctl`, `float`, `int`, `map`, `math`, `meta`, `option`, `result`, `set`, `string` |
 | Additional collections | `deque`, `heap` |
 | Fixed-width and buffer operations | `bits`, `endian`, `format` |
+| Static bit layout planning | `bit_layout` |
 | Systems, FFI and concurrency | `ffi`, `sys`, `fd`, `parallel`, `sync`, `task`, `async_io` |
 | Host capabilities, paths and testing | `io`, `time`, `env`, `path`, `fs`, `net`, `process`, `random`, `os`, `test` |
 

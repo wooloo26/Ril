@@ -200,7 +200,7 @@ When an unconditional operation suspends under a handler that only packages or u
 
 | Condition | Outcome |
 | :--- | :--- |
-| Integer `/` or `%` without static `b != 0` proof, `<<` without static `0 <= k <= 65536` proof, or `>>` without static `k >= 0` proof | Compile-time error `E0361` (prove via `NonZero` / `0..=65536` / `Nat` / `Positive` types, `if`/`recur`/`match` narrowing, or runtime guards) |
+| Integer `/` or `%` without static `b != 0` proof, integer `shift_left` without static `0 <= k <= 65536` proof, or integer `shift_right` without static `k >= 0` proof | Compile-time error `E0361` (prove via `NonZero` / `0..=65536` / `Nat` / `Positive` types, `if`/`recur`/`match` narrowing, or runtime guards) |
 | Array/bytes/slice/map `xs[i]`, `b[i]`, `xs[i] = v`, `s[a..b]`, or `m[k]` (read or `m[k] += v`) without static bounds/membership proof | Compile-time error `E0362` (prove via `0..n`/`[n]T`/`InBounds`/`lo..=hi`/`LenEquals`/`NonEmpty`/`in(k, m)`, `if`/`recur`/`match` narrowing, or use boundary `xs?[i]`/`b?[i]`/`s?[a..b]`/`m?[k]`/`Array::{first,last}`; stdlib functions with `InBounds`/`WithinLen` parameter refinements report `E0323`) |
 | `if` without `else`, or `match` / guard `match` not statically exhaustive | Compile-time error `E0301`/`E0303`; solver-proved `unsat` implicit `else`, residual `match` fallthrough, block tail, and irrefutable `let` patterns introduce no `@panic`/`@abort`/`@diverge` |
 | `panic(msg)`, false `Test::assert(cond)`, or false `Meta::assert(cond)` | LIFO panic unwinding at runtime (`E0830` for `Meta::assert`, `E0831` for `panic` in static evaluation) |
@@ -1263,8 +1263,12 @@ Ril operators are strictly typed with no implicit numeric or string coercions:
 
 ```ril
 let _: bool = 7 / 3 == 2 && -7 / 3 == -2 && -7 % 3 == -1
-let _: bool = (~0 == -1) && ((-8 >> 2) == -2) && ((1 << 100) > 0)
-fn safe_div_shift(a: int, d |> NonZero, k: Nat) -> int { (a / d) >> k }
+let _: bool = macro(bits { integer not 0 }) == -1
+let _: bool = macro(bits { integer shift_right {-8} 2 }) == -2
+let _: bool = macro(bits { integer shift_left 1 100 }) > 0
+fn safe_div_shift(value: int, divisor |> NonZero, count: Nat) -> int {
+    macro(bits { integer shift_right {value / divisor} {count} })
+}
 let _: bool = safe_div_shift(40, 5, 1) == 4
 ```
 
@@ -1273,8 +1277,8 @@ let _: bool = safe_div_shift(40, 5, 1) == 4
 -- let bad_str_add = "a" + "b"          -- Error [E0327]: '+' is numeric only; write '"{a}{b}"'
 -- let bad_div = 10 / 0                 -- Error [E0361]: zero or unproved divisor
 -- fn bad_dyn_div(a: int, b: int) -> int { a / b } -- Error [E0361]: divisor not proved non-zero
--- let bad_shl = 1 << -3                -- Error [E0361]: negative, >65536, or unproved left-shift count
--- let bad_bit = true & false           -- Error [E0327]: bitwise '&' requires 'int'
+-- let invalid_shift = macro(bits { integer shift_left 1 {-3} }) -- Error [E0361]
+-- let invalid_bit = macro(bits { integer and {true} {false} }) -- Error [E0327]
 ```
 
 - **Arithmetic (`+`, `-`, `*`, `/`, `%`, unary `-`)**:
@@ -1283,9 +1287,8 @@ let _: bool = safe_div_shift(40, 5, 1) == 4
   - Arithmetic and bitwise results have the base scalar type. Operand refinements may prove new bounds on a result. For a generic scalar result, inference chooses the base type and verifies result refinements separately. An explicit type argument that would require an operator to preserve a refinement fails `E0306`. A generic function that simply forwards the input keeps its type.
   - Integer `/` and `%` require a static proof that the divisor is non-zero (`E0361: DivisionOrShiftDomainError` otherwise), satisfied by non-zero literals/`meta let` constants, refinement/range types (`d |> NonZero`, `d |> Positive`), or `if`/`recur`/`match` narrowing (`d != 0`, `d > 0`, `d < 0`).
   - Numeric conversions (`int` ↔ `f32` ↔ `f64` via `Int::to_float<F: Float>` / `Float::to_int_truncating<F: Float>` / `Float::to_int_exact<F: Float>` / `Float::to_f64` / `Float::to_f32`, IEEE-754 bitcasts `Float::to_bits_u32`/`from_bits_u32`/`to_bits_u64`/`from_bits_u64`), text parsing (`Int::parse`, `Float::parse<F: Float>`), and refined integer/IEEE-754 math helpers are explicit library functions in prelude `Int` (`std/int.ril`), `Float` (`std/float.ril`), and `Math` (`std/math.ril`).
-- **Bitwise & Shifts (`~`, `&`, `|`, `^`, `<<`, `>>`)**:
-  - Defined exclusively on `int` (`E0327` elsewhere) with infinite-width two's-complement semantics (`~x == -x - 1`, `x >> k` arithmetic floor shift).
-  - Right shifts `>>` require a static proof that the shift count is non-negative (`k >= 0`, `E0361` otherwise); left shifts `<<` require a static proof that `0 <= k <= 65536` (`E0361` otherwise), preventing unbounded BigInt allocation aborts while preserving arbitrary-precision shifts such as `1 << 100`. Both are satisfied by in-range literals/`meta let` constants, `k |> 0..=65536` / `k |> Nat`, `len(...)`, `Int::abs(...)`, or narrowing guards.
+- **Integer bit operations.** The leading word `integer` in `macro(bits { integer … })` selects the full `int` domain with infinite two's-complement semantics. `not {value}` computes `-value - 1`. The prefix operations `and`, `or`, and `xor` each require at least two operands. Group a nested operation with parentheses. Supply a Ril expression in braces, including negative values and dynamic shift counts.
+  - `shift_right` rounds toward negative infinity. Its count must be provably nonnegative. `shift_left` requires a count in `0..=65536`. Literals, suitable parameter refinements and narrowing guards can establish these obligations. An unproved count fails with `E0361`. The left-shift limit applies to a single operation and imposes no word size on the result.
 - **Equality & Ordering (`==`, `!=`, `<`, `<=`, `>`, `>=`)**:
   - `==` / `!=` require same-type operands (`E0301` on distinct nominals) recursively excluding callables and `Ctl<...>` continuations (`E0327`). Structural equality over cyclic shared-object graphs is coinductive and terminates.
   - `f32` and `f64` follow IEEE-754 (`NaN != NaN`, `-0.0 == 0.0`); `?T == None` / `!= None` tests the option tag even when `T` lacks equality.
@@ -1293,6 +1296,28 @@ let _: bool = safe_div_shift(40, 5, 1) == 4
   - Static type-value exception: `type<A>` and `type<B>` may represent different types; `<A> == <B>` holds iff `A` and `B` are type-equivalent (`!=` is its complement), regardless of value equality.
   - `<`, `<=`, `>`, `>=` apply to same-type `int`, `f32`, `f64`, `str` (lexicographic UTF-8 scalar order), and `bytes` (`E0327` elsewhere).
 - **Logical (`!`, `&&`, `||`)**: Require `bool` operands (`E0301`); `&&` and `||` short-circuit left-to-right.
+
+### Fixed-width bit layouts
+
+Without the `integer` prefix, `bits` operates on unsigned fields. A declaration such as `macro(bits) fn` produces an ordinary function whose parameters provide named inputs. An expression can bind inputs explicitly or supply Ril expressions in braces.
+
+```ril
+macro(bits) fn frame_fields(byte: U8) -> (0..2, 0..8, 0..16) {
+    byte -> 1 | 3 | 4
+}
+fn version_word(milliseconds: U64, random: U64) -> U32 {
+    macro(bits(milliseconds, random) { milliseconds[0..16] | 7:4 | random[0..12] })
+}
+fn middle_byte(first: U8, second: U8, mask: U8) -> U8 {
+    macro(bits { xor ({first} | {second})[4..12] {mask} })
+}
+```
+
+- Each explicit argument is evaluated once in source order, followed by each brace input in source order. Reading a named input again reuses its value. A discarded field retains the observable evaluation of its input. An earlier control transfer skips subsequent inputs.
+- `|` places fields from most significant to least significant. A single top-level `->` divides that sequence into positive output widths with the same total length. One output is a scalar, several form a tuple. A field of width `w` holds values from zero up to but excluding $2^w$. Wire order is independent of machine byte order.
+- The declared unsigned domain determines the default width. Flow narrowing can prove a smaller explicit width without changing that default. `:w` requires a value that fits and zero-extends narrower values. A standalone literal needs a width. A literal in a prefix operation can inherit the common width of its other operands.
+- `[low..high]` selects bits starting at the least significant bit numbered zero. It requires `0 <= low < high <= width`. Slice a group to select across field boundaries. Widths, slice bounds and fixed-width shift counts are integer literals.
+- `and`, `or` and `xor` take two or more equal-width operands. `not` complements exactly one field. `shift_left` and `shift_right` preserve width, discard displaced bits and fill with zeros. A count at least as large as the width yields zero. Parentheses group nested operations. `xor first second | third` concatenates the XOR result with the third field.
 
 ### Indexing, Slicing, and Static Field Projection
 
@@ -3323,7 +3348,7 @@ test_proofs()
   | Proof domain | Statically verified properties |
   | :--- | :--- |
   | Equality, containers & cardinality | Congruence over immutable paths and fields; array read-over-write (`Select`/`Store`/`Swap`); distinct-key `Map`/`Set` cardinality bounds (`Len<c> >= k`) |
-  | Integer arithmetic & bitwise | Difference bounds and linear integer arithmetic over values, fields, and `Len<...>`; disequalities (`a != b`) and disjunctive clauses (`\|\|`); exact truncating `/` and `%`; arithmetic shifts `<<`/`>>` and bitwise known-bits (`&`, `\|`, `^`, `~`, power-of-two checks) |
+  | Integer arithmetic & bitwise | Difference bounds and linear integer arithmetic over values, fields, and `Len<...>`. Disequalities (`a != b`), disjunctive clauses (`\|\|`), exact truncating `/` and `%`, arithmetic shifts and known-bit analysis for `and`, `or`, `xor`, `not` and power-of-two checks. |
   | Product strides & container elements | Multi-dimensional stride bounds ($2 \le k \le 4$ factors); universally quantified container invariants (`All<xs, P>`, refined array elements preserved across indexing, `push`, `xs[i] = v`, and permutations `swap`/`reverse`/`sort`/`sort_by`); sum variant tags (`IsTag` / `!IsTag`) |
   | IEEE-754 `f32` / `f64` | Width-aware strict classification, interval, and transitive ordering over `Float = f32 \| f64` (`Float::NonNaN`, `Float::Finite`, `Float::IffFinite`, `Float::IffNaN`, `Float::NonZero`, `Float::Positive`, `Float::NonNegative`, `Float::UnitInterval`, `f32`/`f64` ranges, outward-rounded integer conversions, and `+0.0 == -0.0` soundness) |
 

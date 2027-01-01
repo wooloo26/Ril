@@ -13,6 +13,7 @@ Choose a module by what callers need to import independently.
 | Values and operations already in scope | Check `ril doc std/prelude --expand` |
 | Numeric text in caller-owned storage | `std/number_text` |
 | Byte order and fixed-width arithmetic | `std/endian`, `std/bits` |
+| Compile-time planning of unsigned field layouts | `std/bit_layout` |
 | Console streams, lexical paths or filesystem access | `std/io`, `std/path`, `std/fs` |
 | File descriptors, polling or asynchronous transfers | `std/fd`, `std/async_io` |
 | Manual memory, layout, mapping or hardware access | `std/sys` |

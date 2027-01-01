@@ -448,12 +448,12 @@ fn main() @io -> () {
     let r = Bits::rotate_right_u64(b, 13)
     let bs = Bits::swap_bytes_u64(a)
     let c = Bits::count_ones_u64(s1) + Bits::leading_zeros_u64(bs) + Bits::trailing_zeros_u64(r)
-    let out = Bits::wrapping_add_u64(s1 ^ bs, c)
+    let out = Bits::wrapping_add_u64(macro(bits { integer xor {s1} {bs} }), c)
     let mut raw: [8]U8 = [per 0..8 as _ -> 0]
     Endian::write_u64_be(mut raw, 0, out)
     let roundtrip = Endian::read_u64_be(ref raw, 0)
     let min_i64 |> I64 = -9223372036854775808
-    let shifted = min_i64 >> 3
+    let shifted = macro(bits { integer shift_right {min_i64} 3 })
     with Io::output_host()
     Io::println("{roundtrip}:{shifted}")
 }

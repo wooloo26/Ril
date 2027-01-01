@@ -400,7 +400,7 @@ use std/test::assert
             assert(floats == [1.0, 2.0, 3.0])
 
             -- BigInt to_float overflow returns +-infinity rather than panicking
-            let huge = 1 << 2000
+            let huge = macro(bits { integer shift_left 1 2000 })
             let inf = Int::to_float<f64>(huge)
             assert(inf > 1.0e300 && Float::to_int_truncating(inf) == None)
 
