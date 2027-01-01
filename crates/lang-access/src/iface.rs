@@ -1428,6 +1428,7 @@ fn declaration_source(
         &mut replacements,
         blobs,
     );
+    macros::preserve_static_calls(file, &mut replacements);
     let mut source = file.source_text().to_owned();
     replacements.sort_unstable_by_key(|(span, _)| *span);
     for (span, repl) in replacements.into_iter().rev() {

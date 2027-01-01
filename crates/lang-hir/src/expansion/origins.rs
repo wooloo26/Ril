@@ -127,6 +127,34 @@ impl File {
         (self.source_text().get(span.start..span.end)? == expected).then_some(original)
     }
 
+    /// Outermost invocations and their extents in the checked program.
+    /// A generated block may interleave its own tokens with caller inputs.
+    /// Use the whole extent, never concatenate individual projected slices.
+    pub fn expansion_ranges(&self) -> Vec<(Span, Span)> {
+        let mut ranges = std::collections::BTreeMap::<Span, Span>::new();
+        for (token, origin) in self.tokens().iter().zip(self.origins.iter()) {
+            if let Some(invocation) = origin.invocation
+                && invocation.file == self.id
+            {
+                ranges
+                    .entry(invocation)
+                    .and_modify(|extent| *extent = extent.join(token.span))
+                    .or_insert(token.span);
+            }
+        }
+        let mut ranges = ranges.into_iter().collect::<Vec<_>>();
+        ranges.sort_by_key(|(site, _)| (site.start, std::cmp::Reverse(site.end)));
+        let mut end = 0;
+        ranges.retain(|(site, _)| {
+            if site.start < end {
+                return false;
+            }
+            end = site.end;
+            true
+        });
+        ranges
+    }
+
     pub fn expanded_offset(&self, offset: usize) -> Option<usize> {
         if self.origins.is_empty() {
             return Some(offset);

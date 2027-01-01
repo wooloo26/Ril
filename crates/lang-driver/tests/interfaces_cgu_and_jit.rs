@@ -2370,3 +2370,58 @@ fn expanding_one_function_preserves_the_authored_macro_in_its_interface() -> Res
     assert!(!interface.functions.contains_key("pkg/lib.ril::identity"));
     Ok(())
 }
+
+#[test]
+fn interface_keeps_static_calls_and_materializes_member_lists() -> Result<(), String> {
+    let provider = lib_package(
+        r"
+use std/template
+
+macro fn members() -> Macro::Variants { macro { Running } }
+pub type sum State { Idle; macro(members()) }
+pub type fn Tags<Source |> Meta::Sum> -> type sum {
+    <sum {
+        macro(Template::each(Meta::sum_tags(<Source>), \tag -> macro {
+            macro[Macro::identifier(tag)]
+        }))
+    }>
+}
+pub meta fn high(value: int) -> int {
+    macro(bits { integer shift_right {value} 4 })
+}
+pub fn hidden_body() -> int { macro(bits { integer and 431 31 }) }
+",
+    );
+    let interface = Driver
+        .interface(&provider)
+        .map_err(|errors| format!("{errors:?}"))?;
+    let module = interface
+        .modules
+        .get("pkg/lib.ril")
+        .ok_or("missing module")?;
+    assert!(module.contains("macro(Template::each"), "{module}");
+    assert!(
+        module.contains("macro(bits { integer shift_right {value} 4 })"),
+        "{module}"
+    );
+    assert!(!module.contains("macro(members())"), "{module}");
+    assert!(!module.contains("431"), "{module}");
+    let mut consumer = lib_package(
+        r"
+use library/lib as States
+pub type StateTags = States::Tags<States::State>
+meta(Meta::assert(States::high(171) == 10))
+pub fn state() -> StateTags { StateTags::Running }
+",
+    );
+    consumer.insert(
+        "library/lib.rili".into(),
+        interface.encode().map_err(|error| error.to_string())?,
+    );
+    let diagnostics = Driver
+        .check(&consumer, lang_test::Stage::Access)
+        .result
+        .diagnostics;
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    Ok(())
+}

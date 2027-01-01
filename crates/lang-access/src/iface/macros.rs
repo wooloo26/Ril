@@ -48,6 +48,54 @@ pub(super) fn function_prefix(file: &File, statement: Span, body: ExprId) -> Opt
     ))
 }
 
+// Retained compile-time bodies are evaluated again by the consuming
+// package. Replaying the authored invocation preserves binding identities
+// and avoids exposing internal instructions in an interface. Declaration
+// lists, in contrast, must publish their actual members.
+pub(super) fn preserve_static_calls(file: &File, replacements: &mut Vec<(Span, String)>) {
+    let ranges = file.expansion_ranges();
+    if ranges.is_empty() {
+        return;
+    }
+    let ast = &file.original().ast;
+    let positions = ast
+        .macro_insertions()
+        .iter()
+        .map(|site| (ast.expr(site.expression).span, site.position))
+        .collect::<BTreeMap<_, _>>();
+    let calls = ast.expressions().filter_map(|node| {
+        matches!(&node.value, Expr::Macro(value) if matches!(value.as_ref(), MacroExpression::Call(_)))
+            .then_some(node.span)
+    }).collect::<std::collections::BTreeSet<_>>();
+    for (site, expanded) in ranges {
+        if !calls.contains(&site) {
+            continue;
+        }
+        if let Some(position) = positions.get(&site)
+            && !matches!(
+                position,
+                lang_syntax::macro_syntax::MacroPosition::MatchArms
+            )
+            && !ast.statements().any(|statement| {
+                statement.span.start <= site.start
+                    && site.end <= statement.span.end
+                    && matches!(&statement.value.kind, StmtKind::Type(decl)
+                        if matches!(decl.definition, TypeDefinition::Function(..)))
+            })
+        {
+            continue;
+        }
+        // Redactions, stripped runtime bodies and resource rewrites win.
+        if replacements
+            .iter()
+            .any(|(span, _)| span.start < expanded.end && expanded.start < span.end)
+        {
+            continue;
+        }
+        replacements.push((expanded, authored_text(file, site).to_owned()));
+    }
+}
+
 pub(super) fn collect(
     program: &TypedProgram,
     declarations: &mut BTreeMap<String, Declaration>,
