@@ -636,7 +636,7 @@ impl Compiler {
         );
         let (typed, type_diags) =
             ty::check_partial_with_imports(hir_prog, pkg.budget, imported_tables);
-        diagnostics.extend(type_diags);
+        template_constraints::merge_type_errors(&typed.hir, &mut diagnostics, type_diags);
         PartialAnalysis {
             sources,
             typed: Some(Arc::new(typed)),
@@ -786,7 +786,7 @@ impl Compiler {
         let (typed, type_diags) =
             ty::check_partial_with_imports(hir_prog, pkg.budget, imported_tables);
         let had_type_errors = !type_diags.is_empty();
-        diagnostics.extend(type_diags);
+        template_constraints::merge_type_errors(&typed.hir, &mut diagnostics, type_diags);
         let mut imported_access = access::ImportedAccess::default();
         if !imports.is_empty() {
             let mut imports = imports;

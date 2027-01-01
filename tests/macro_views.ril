@@ -76,7 +76,7 @@ fn main() -> () {
     assert(macro(inspect { render(missing, [1, 2]) }) == ("render", "parentheses", "missing", 3))
 }
 
--- @case quote_is_not_a_template compile-fail E0810
+-- @case quotation_needs_explicit_insertion compile-fail E0301
 quote fn execute(value: quote<int>) -> int { value }
 fn main() -> () { let _ = macro(execute(quote(7))) }
 

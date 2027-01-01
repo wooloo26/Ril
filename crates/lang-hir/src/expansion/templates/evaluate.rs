@@ -20,7 +20,7 @@ impl Value {
                 .get(field)
                 .cloned()
                 .ok_or_else(|| error(span, "unknown field in a static view")),
-            (Self::Variant { tag, .. }, "tag") => Ok(Self::String(tag.clone())),
+            (Self::Variant { tag, .. }, "tag") => Ok(Self::String(tag.clone(), None)),
             (Self::Variant { arity, .. }, "arity") => Ok(Self::Integer((*arity).into())),
             _ => Err(error(span, "unknown static field")),
         }
@@ -40,7 +40,7 @@ pub(super) fn bind(
             Ok(())
         }
         Pattern::Tuple(patterns) => {
-            let Value::Sequence(elements) = value else {
+            let Value::Tuple(elements) = value else {
                 return Err(error(node.span, "expected a tuple"));
             };
             if elements.len() != patterns.len() {
@@ -147,7 +147,7 @@ impl<'a> Evaluator<'a> {
                             &value,
                             self.file.source_text().get(ty.span.start..ty.span.end),
                         ) {
-                            (Value::String(_), Some("str"))
+                            (Value::String(..), Some("str"))
                             | (Value::Boolean(_), Some("bool"))
                             | (Value::Integer(_), Some("int")) => true,
                             (Value::Fragment(_), _) => {
@@ -184,7 +184,10 @@ impl<'a> Evaluator<'a> {
                 Ok(Value::NamedGenerator(Rc::new(path.clone())))
             }
             Expr::Literal(literal) => match literal.kind {
-                LiteralKind::String => Ok(Value::String(decode(&literal.text, span)?.into())),
+                LiteralKind::String => Ok(Value::String(
+                    decode(&literal.text, span)?.into(),
+                    Some(span),
+                )),
                 LiteralKind::Bool => Ok(Value::Boolean(literal.text == "true")),
                 LiteralKind::Int => {
                     self.spend(span, literal.text.len())?;
@@ -205,7 +208,7 @@ impl<'a> Evaluator<'a> {
                         .strip_suffix(fence)
                         .and_then(|s| s.strip_suffix('"'))
                         .ok_or_else(unsupported)?;
-                    Ok(Value::String(body.into()))
+                    Ok(Value::String(body.into(), Some(span)))
                 }
                 _ => Err(unsupported()),
             },
@@ -216,7 +219,7 @@ impl<'a> Evaluator<'a> {
                         StringPart::Text(chunk) => decode(chunk, span)?,
                         StringPart::Interpolation(inner) => {
                             match self.evaluate(tree, *inner, environment, context)? {
-                                Value::String(s) => s.to_string(),
+                                Value::String(s, _) => s.to_string(),
                                 Value::Integer(number) => number.to_string(),
                                 Value::Deferred(_) => {
                                     return self
@@ -236,7 +239,7 @@ impl<'a> Evaluator<'a> {
                     self.spend(span, part.len())?;
                     text.push_str(&part);
                 }
-                Ok(Value::String(text.into()))
+                Ok(Value::String(text.into(), Some(span)))
             }
             Expr::Record {
                 fields,
@@ -261,7 +264,11 @@ impl<'a> Evaluator<'a> {
                     .iter()
                     .map(|&element| self.evaluate(tree, element, environment, context))
                     .collect::<Result<Vec<_>>>()?;
-                Ok(Value::Sequence(values.into()))
+                if matches!(node.value, Expr::Tuple(_)) {
+                    Ok(Value::Tuple(values.into()))
+                } else {
+                    Ok(Value::Sequence(values.into()))
+                }
             }
             Expr::Quote(QuoteTarget::Type(ty)) => {
                 let span = tree.ty(*ty).span;
@@ -323,8 +330,7 @@ impl<'a> Evaluator<'a> {
                 member: Member::Index(index),
                 safe: false,
             } => {
-                let Value::Sequence(fields) = self.evaluate(tree, *base, environment, context)?
-                else {
+                let Value::Tuple(fields) = self.evaluate(tree, *base, environment, context)? else {
                     return Err(unsupported());
                 };
                 index
@@ -385,11 +391,11 @@ impl<'a> Evaluator<'a> {
                     {
                         return Ok(Value::Boolean(value));
                     }
-                    (Value::String(left), Value::String(right)) if op.value == "+" => {
+                    (Value::String(left, _), Value::String(right, _)) if op.value == "+" => {
                         self.spend(span, left.len() + right.len())?;
-                        return Ok(Value::String(format!("{left}{right}").into()));
+                        return Ok(Value::String(format!("{left}{right}").into(), Some(span)));
                     }
-                    (Value::String(a), Value::String(b)) => a.cmp(&b),
+                    (Value::String(a, _), Value::String(b, _)) => a.cmp(&b),
                     (Value::Boolean(a), Value::Boolean(b)) => a.cmp(&b),
                     _ => {
                         return Err(error(
@@ -651,7 +657,7 @@ impl<'a> Evaluator<'a> {
                 ("Meta", query @ ("source" | "span" | "shape"), [value]) => {
                     return self.observe(query, value, span);
                 }
-                ("Meta", "compile_error", [Value::String(message)]) => {
+                ("Meta", "compile_error", [Value::String(message, _)]) => {
                     return Err(Diagnostic::error(
                         Code::E0832,
                         self.generated.invocation.unwrap_or(span),
@@ -661,7 +667,7 @@ impl<'a> Evaluator<'a> {
                 ("Macro", "identifier", [Value::Deferred(expression)]) => {
                     return Ok(Value::DeferredIdentifier(*expression));
                 }
-                ("Macro", "identifier", [Value::String(spelling)]) => {
+                ("Macro", "identifier", [Value::String(spelling, source)]) => {
                     let kind = match word_kind(spelling) {
                         Some(word @ Word::Pascal) if is_canonical_word(spelling, word) => {
                             Kind::Ident(IdentKind::Pascal)
@@ -676,7 +682,7 @@ impl<'a> Evaluator<'a> {
                         _ => {
                             return Err(Diagnostic::error(
                                 Code::E0815,
-                                span,
+                                source.unwrap_or(span),
                                 "expected one canonical Ril identifier",
                             ));
                         }
@@ -804,7 +810,7 @@ impl<'a> Evaluator<'a> {
                 self.spend(name.span, 1)?;
                 let tag: Rc<str> = name.value.as_str().into();
                 let entry = if tags_only {
-                    Value::String(tag.clone())
+                    Value::String(tag.clone(), None)
                 } else {
                     Value::Variant {
                         tag: tag.clone(),

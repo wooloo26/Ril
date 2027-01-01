@@ -13,6 +13,7 @@ pub enum TemplateData {
     String(String),
     Boolean(bool),
     Sequence(Vec<Self>),
+    Tuple(Vec<Self>),
     Record(BTreeMap<String, Self>),
 }
 
@@ -23,9 +24,24 @@ type Handler = dyn Fn(Span, &Path, Vec<TemplateData>, &mut u64) -> Result<Templa
 /// Keep ordinary type identity at the same boundary as static evaluation.
 /// The caller's arena is supplied explicitly since imports are expanded into
 /// it and their TypeIds are not indices in the provisional program.
+pub enum TemplateArgument<'a> {
+    Data(TemplateData),
+    Record(BTreeMap<String, Self>),
+    Tuple(Vec<Self>),
+    Array(Vec<Self>),
+    Named(&'a lang_syntax::macro_syntax::MacroDefinition),
+    Callback(usize),
+    Quoted(TypeId),
+}
+
 pub trait TemplateTypes: Send + Sync {
     fn same_input(&self, file: &File, actual: TypeId, expected: TypeId) -> Option<bool>;
-    fn accepts_data(&self, file: &File, expected: TypeId, value: &TemplateData) -> Option<bool>;
+    fn accepts_data(
+        &self,
+        file: &File,
+        expected: TypeId,
+        value: &TemplateArgument<'_>,
+    ) -> Option<bool>;
 }
 
 #[derive(Clone)]

@@ -70,3 +70,60 @@ fn main() -> () { assert(Event::Enter != Event::Exit) }
 type Row = .{ name: str }
 meta fn variant(row: Row) -> Macro::Variants { quote { Start } }
 type sum Event { macro(variant(.{ name: 1 })) }
+
+-- @case record_of_generators_supports_projection_and_inline_quotation run-pass backend=both
+use std/macro
+type Generator = .{ name: str, generate: fn(str) -> Macro::Variants }
+meta fn variant(name: str) -> Macro::Variants {
+    let identifier = Macro::identifier(name)
+    quote { quote[identifier] }
+}
+meta fn build(generator: Generator, names: []str) -> Macro::Variants {
+    let pair = (generator.name, generator.generate)
+    let (_, callback) = pair
+    Macro::each(names, callback)
+}
+type sum Event {
+    Start
+    macro(build(Generator.{ name: "test", generate: variant }, ["Enter", "Exit"]))
+}
+fn main() -> () { assert(Event::Enter != Event::Exit) }
+
+-- @case a_record_cannot_hide_a_wrong_generator_signature compile-fail E0301
+use std/macro
+type Generator = .{ generate: fn(str) -> Macro::Variants }
+meta fn variant(number: int) -> Macro::Variants { quote { Start } }
+meta fn build(generator: Generator) -> Macro::Variants { quote { Other } }
+type sum Event { Start; macro(build(Generator.{ generate: variant })) }
+
+-- @case embedded_expression_retains_precedence run-pass backend=both
+quote fn product() -> int { 3 * quote[quote(4 + 10)] }
+fn main() -> () { assert(macro(product()) == 42) }
+
+-- @case structural_callback_arguments_use_ordinary_types run-pass backend=both
+type Row = .{ value: int }
+type Counts = []int
+meta fn first(pair: (int, int)) -> quote<int> {
+    let (left, _) = pair
+    quote(left)
+}
+meta fn lookup(row: Row) -> quote<int> {
+    let value = row.value
+    quote(value)
+}
+meta fn read(values: Counts) -> quote<int> {
+    let value = values[0]
+    quote(value)
+}
+quote fn apply_pair(meta generate: fn((int, int)) -> quote<int>) -> int {
+    quote[generate((10, 20))]
+}
+quote fn apply_record(meta generate: fn(.{ value: int }) -> quote<int>) -> int {
+    quote[generate(.{ value: 11 })]
+}
+quote fn apply_list(meta generate: fn([]int) -> quote<int>) -> int {
+    quote[generate([21, 22])]
+}
+fn main() -> () {
+    assert(macro(apply_pair(first)) + macro(apply_record(lookup)) + macro(apply_list(read)) == 42)
+}

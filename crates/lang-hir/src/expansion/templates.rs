@@ -49,7 +49,7 @@ struct Invocation {
 
 #[derive(Clone)]
 enum Value {
-    String(Rc<str>),
+    String(Rc<str>, Option<Span>),
     Record(Rc<BTreeMap<String, Value>>),
     Observed(ExprId),
     View(Rc<Value>),
@@ -68,6 +68,7 @@ enum Value {
     Integer(num_bigint::BigInt),
     Boolean(bool),
     Sequence(Rc<[Value]>),
+    Tuple(Rc<[Value]>),
     DeferredSequence(usize),
     Deferred(usize),
     DeferredIdentifier(usize),
@@ -527,7 +528,7 @@ impl Evaluator<'_> {
         if matches!(&node.value,Type::Named(path) if path.segments.first().is_some_and(|segment|segment.name.value.starts_with(char::is_uppercase)))
             && !self.generic_parameter(ty)
             && let Some(checker) = &self.file.static_evaluator
-            && let Ok(data) = value.data(node.span)
+            && let Some(data) = self.argument_contract(value)
             && let Some(valid) = checker.1.accepts_data(self.file, ty, &data)
         {
             return valid;
@@ -541,7 +542,7 @@ impl Evaluator<'_> {
                             .is_some_and(|value| self.matches_static(field.ty, value))
                     })
             }
-            (Type::Tuple(types), Value::Sequence(values)) => {
+            (Type::Tuple(types), Value::Tuple(values)) => {
                 types.len() == values.len()
                     && types.iter().zip(values.iter()).all(|((mode, ty), value)| {
                         mode.is_plain() && self.matches_static(*ty, value)
@@ -563,7 +564,7 @@ impl Evaluator<'_> {
                     return false;
                 };
                 match name {
-                    "str" => matches!(value, Value::String(_)),
+                    "str" => matches!(value, Value::String(..)),
                     "bool" => matches!(value, Value::Boolean(_)),
                     "int" => matches!(value, Value::Integer(_)),
                     "Meta::SumCase" => matches!(value, Value::Variant { .. }),
@@ -571,11 +572,12 @@ impl Evaluator<'_> {
                         self.generic_parameter(ty)
                             && matches!(
                                 value,
-                                Value::String(_)
+                                Value::String(..)
                                     | Value::Integer(_)
                                     | Value::Boolean(_)
                                     | Value::Variant { .. }
                                     | Value::Record(_)
+                                    | Value::Tuple(_)
                                     | Value::Sequence(_)
                             )
                     }
@@ -637,7 +639,14 @@ impl Evaluator<'_> {
         context: usize,
     ) -> Result<Value> {
         let mut pieces = Vec::new();
+        let expression = group.open.kind == Kind::LParen;
+        if expression {
+            pieces.push(fragments::Piece::Source(group.open, context));
+        }
         self.render(&group.content, environment, context, &mut pieces)?;
+        if expression {
+            pieces.push(fragments::Piece::Source(group.close, context));
+        }
         let id = self.fragments.len();
         self.fragments.push(pieces);
         if let [lang_syntax::macro_syntax::TokenTree::Token(name)] = group.content.as_slice()

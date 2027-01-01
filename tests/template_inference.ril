@@ -34,3 +34,21 @@ quote fn wrong() -> int { false }
 quote fn wrong<T>() -> T { 1 }
 --                         ^ E0301
 fn run() -> int { macro(wrong<int>()) }
+
+-- @case an_unused_static_input_does_not_hide_a_generic_error compile-fail E0301
+quote fn wrong<T>(meta offset: int) -> T { 1 }
+
+-- @case an_unused_quoted_input_does_not_hide_a_generic_error compile-fail E0301
+quote fn wrong<T>(body: quote<int>) -> T { 1 }
+
+-- @case independent_static_generator_result_contract compile-fail E0301
+meta fn wrong<T>() -> quote<T> { quote { 1 } }
+
+-- @case an_unused_template_must_meet_its_declared_refinement compile-fail E0364
+quote fn wrong() -> U8 { -1 }
+
+-- @case an_unused_template_does_not_hide_an_unknown_name compile-fail E0204
+quote fn wrong() -> int { missing }
+
+-- @case an_unused_template_does_not_hide_an_unknown_type compile-fail E0204
+quote fn wrong(value: NotDefined) -> int { 1 }

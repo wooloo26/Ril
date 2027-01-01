@@ -3,7 +3,7 @@
 //! re-enters the driver. Only errors inside independent template contracts
 //! are reported from the provisional program.
 
-use lang_hir::{File, TemplateData};
+use lang_hir::{File, TemplateArgument, TemplateData};
 use lang_session::VirtualPackage;
 use lang_source::span::FileId;
 use lang_source::{
@@ -51,9 +51,9 @@ pub(super) fn prepare(
             .any(|node| matches!(node.value, Expr::Macro(_)))
     });
     let contracts = files.iter().any(|file| {
-        file.ast.statements().any(
-            |node| matches!(&node.value.kind,StmtKind::Macro(definition) if definition.is_template),
-        )
+        file.ast
+            .statements()
+            .any(|node| matches!(&node.value.kind, StmtKind::Macro(_)))
     });
     if !contracts && (!calls || (!helpers && !files.iter().any(File::imports_structural_helpers))) {
         return Vec::new();
@@ -92,14 +92,37 @@ pub(super) fn prepare(
     diagnostics.retain(|issue| {
         matches!(
             issue.code,
-            Some(Code::E0301 | Code::E0314 | Code::E0306 | Code::E0352 | Code::E0303)
+            Some(
+                Code::E0204
+                    | Code::E0301
+                    | Code::E0314
+                    | Code::E0306
+                    | Code::E0352
+                    | Code::E0303
+                    | Code::E0364
+            )
         ) && issue.primary.is_some_and(|point| {
             spans.iter().any(|span| {
                 point.file == span.file && point.start >= span.start && point.end <= span.end
             })
         })
     });
-    if !diagnostics.is_empty() || !calls {
+    for issue in &mut diagnostics {
+        let Some(span) = issue.primary else { continue };
+        let ast = &typed.hir.file(span.file).original().ast;
+        // The ordinary checker reports a return mismatch on the block. A
+        // template author can fix the tail expression directly.
+        if let Some(Expr::Block { statements, .. }) = ast
+            .expressions()
+            .find(|expr| expr.span == span)
+            .map(|expr| &expr.value)
+            && let Some(&last) = statements.last()
+            && let StmtKind::Expr(value) = ast.stmt(last).value.kind
+        {
+            issue.primary = Some(ast.expr(value).span);
+        }
+    }
+    if !calls {
         return diagnostics;
     }
     // The descriptor has a nominal kind. Structural equality of variant
@@ -162,6 +185,7 @@ fn to_static(value: TemplateData) -> Value {
         TemplateData::Integer(value) => Value::Int(value),
         TemplateData::String(value) => Value::Str(value),
         TemplateData::Boolean(value) => Value::Bool(value),
+        TemplateData::Tuple(items) => Value::Tuple(items.into_iter().map(to_static).collect()),
         TemplateData::Sequence(items) => Value::Array(items.into_iter().map(to_static).collect()),
         TemplateData::Record(fields) => Value::Record(
             fields
@@ -177,6 +201,12 @@ fn from_static(site: Span, value: Value) -> Result<TemplateData, Diagnostic> {
         Value::Int(value) => TemplateData::Integer(value),
         Value::Str(value) => TemplateData::String(value),
         Value::Bool(value) => TemplateData::Boolean(value),
+        Value::Tuple(items) => TemplateData::Tuple(
+            items
+                .into_iter()
+                .map(|item| from_static(site, item))
+                .collect::<Result<_, _>>()?,
+        ),
         Value::Array(items) => TemplateData::Sequence(
             items
                 .into_iter()
@@ -206,11 +236,33 @@ impl Signatures {
         use lang_syntax::syntax::Type;
         use lang_ty::Ty;
         let node = file.ast.ty(ty);
-        if matches!(node.value, Type::Unit) {
-            return Some(Ty::Unit);
-        }
-        let Type::Named(path) = &node.value else {
-            return None;
+        let member = |ty| self.signature_type(file, ty).map(lang_ty::Member::plain);
+        let path = match &node.value {
+            Type::Unit => return Some(Ty::Unit),
+            Type::Array(storage, element) if storage.is_plain() => {
+                return Some(Ty::Array(Box::new(member(*element)?)));
+            }
+            Type::Tuple(items) if items.iter().all(|(storage, _)| storage.is_plain()) => {
+                return Some(Ty::Tuple(
+                    items
+                        .iter()
+                        .map(|(_, ty)| member(*ty))
+                        .collect::<Option<_>>()?,
+                ));
+            }
+            Type::Record { fields, tail: None }
+                if fields.iter().all(|field| field.storage.is_plain()) =>
+            {
+                return Some(Ty::Record(
+                    fields
+                        .iter()
+                        .map(|field| Some((field.name.value.clone(), member(field.ty)?)))
+                        .collect::<Option<_>>()?,
+                    false,
+                ));
+            }
+            Type::Named(path) => path,
+            _ => return None,
         };
         let [name] = path.segments.as_slice() else {
             return self.named_type(file, path);
@@ -250,7 +302,122 @@ impl Signatures {
         }
         // A nominal type's defining identity matters even if its unqualified
         // name and representation coincide with those from another package.
-        Some(lang_ty::Ty::Param(id))
+        if !decl.generics.is_empty() {
+            return None;
+        }
+        let kind = match &decl.definition {
+            TypeDefinition::Sum(_) => lang_ty::AdtKind::Sum,
+            TypeDefinition::Data(_) | TypeDefinition::Unit if decl.kind == TypeKind::Nominal => {
+                lang_ty::AdtKind::Nominal
+            }
+            _ => return None,
+        };
+        Some(lang_ty::Ty::Adt(Arc::new(lang_ty::Adt {
+            definition: id,
+            kind,
+            rep_vis: decl.rep_vis,
+            is_linear: decl.is_linear,
+            defining_scope: definition.scope,
+            visibility: definition.visibility,
+            arguments: Vec::new(),
+        })))
+    }
+}
+
+impl Signatures {
+    fn conforms(
+        &self,
+        file: &File,
+        site: Span,
+        ty: &lang_ty::Ty,
+        item: &TemplateArgument<'_>,
+    ) -> bool {
+        use lang_syntax::macro_syntax::{
+            FragmentKind, InputKind, MacroParameterType, MacroPosition,
+        };
+        use lang_syntax::syntax::Type;
+        use lang_ty::Ty;
+        match (ty, item) {
+            (_, TemplateArgument::Data(data)) => {
+                self.0
+                    .template_accepts_value(site, ty, &to_static(data.clone()))
+            }
+            (Ty::Record(fields, false), TemplateArgument::Record(values)) => {
+                fields.len() == values.len()
+                    && fields.iter().all(|(name, field)| {
+                        values
+                            .get(name)
+                            .is_some_and(|item| self.conforms(file, site, &field.ty, item))
+                    })
+            }
+            (Ty::Tuple(fields), TemplateArgument::Tuple(values)) => {
+                fields.len() == values.len()
+                    && fields
+                        .iter()
+                        .zip(values)
+                        .all(|(field, item)| self.conforms(file, site, &field.ty, item))
+            }
+            (Ty::Array(element), TemplateArgument::Array(items)) => items
+                .iter()
+                .all(|item| self.conforms(file, site, &element.ty, item)),
+            (
+                Ty::Fragment(FragmentKind::Expression, arguments),
+                TemplateArgument::Quoted(input),
+            ) => self
+                .signature_type(file, *input)
+                .is_some_and(|actual| arguments.first() == Some(&actual)),
+            (Ty::Callable(expected), TemplateArgument::Callback(arity)) => {
+                expected.parameters.len() == *arity
+            }
+            (Ty::Callable(expected), TemplateArgument::Named(generator)) => {
+                if generator.parameters.len() != expected.parameters.len() {
+                    return false;
+                }
+                for (input, parameter) in generator.parameters.iter().zip(&expected.parameters) {
+                    let MacroParameterType::Input(input) = &input.ty else {
+                        return false;
+                    };
+                    let expected_ty = match (&parameter.ty, input.kind) {
+                        (Ty::Fragment(FragmentKind::Expression, args), InputKind::Quote) => {
+                            args.first()
+                        }
+                        (ty, InputKind::Static) => Some(ty),
+                        _ => None,
+                    };
+                    if expected_ty.is_none()
+                        || self.signature_type(file, input.ty).as_ref() != expected_ty
+                    {
+                        return false;
+                    }
+                }
+                let Ty::Fragment(kind, arguments) = &expected.result else {
+                    return false;
+                };
+                match kind {
+                    FragmentKind::Expression => self
+                        .signature_type(file, generator.result)
+                        .is_some_and(|ty| arguments.first() == Some(&ty)),
+                    FragmentKind::Position(position) => {
+                        let Type::Named(path) = &file.ast.ty(generator.result).value else {
+                            return false;
+                        };
+                        let [namespace, member] = path.segments.as_slice() else {
+                            return false;
+                        };
+                        namespace.name.value == "Macro"
+                            && MacroPosition::from_type_name(&member.name.value) == Some(*position)
+                            && arguments.len() == member.arguments.len()
+                            && arguments.iter().zip(&member.arguments).all(|(ty, arg)| {
+                                arg.as_type_id()
+                                    .and_then(|id| self.signature_type(file, id))
+                                    .as_ref()
+                                    == Some(ty)
+                            })
+                    }
+                }
+            }
+            _ => false,
+        }
     }
 }
 
@@ -267,13 +434,65 @@ impl lang_hir::TemplateTypes for Signatures {
         &self,
         file: &File,
         expected: lang_syntax::syntax::TypeId,
-        data: &TemplateData,
+        data: &TemplateArgument<'_>,
     ) -> Option<bool> {
         let ty = self.signature_type(file, expected)?;
-        Some(self.0.template_accepts_value(
+        Some(self.conforms(
+            file,
             file.token_source(file.ast.ty(expected).span),
             &ty,
-            &to_static(data.clone()),
+            data,
         ))
     }
+}
+
+/// Partial analysis goes on to check generated code even if there was a
+/// declaration error. Preserve independent caller diagnostics, and report
+/// the same invalid contract only once, at its source.
+pub(super) fn merge_type_errors(
+    program: &lang_hir::Program,
+    issues: &mut Vec<Diagnostic>,
+    mut additional: Vec<Diagnostic>,
+) {
+    if !issues.is_empty() && !additional.is_empty() {
+        let mut invalid = std::collections::BTreeSet::new();
+        for file in program
+            .files()
+            .filter(|file| !file.macro_expansions().is_empty())
+        {
+            for call in file.macro_expansions() {
+                let Some(definition) = call.definition else {
+                    continue;
+                };
+                if !issues.iter().any(|error| {
+                    error
+                        .primary
+                        .is_some_and(|span| span.file == definition.file)
+                }) {
+                    continue;
+                }
+                let Some(owner) = program.files().find(|file| file.id == definition.file) else {
+                    continue;
+                };
+                let Some(decl)=owner.original().ast.statements().find(|stmt|
+                    matches!(&stmt.value.kind,StmtKind::Macro(template) if template.name.span==definition)
+                ) else {continue};
+                for issue in issues.iter() {
+                    if issue.primary.is_some_and(|point| {
+                        point.file == decl.span.file
+                            && decl.span.start <= point.start
+                            && point.end <= decl.span.end
+                    }) {
+                        invalid.insert((call.invocation, issue.code));
+                    }
+                }
+            }
+        }
+        additional.retain(|issue| {
+            issue
+                .primary
+                .is_none_or(|span| !invalid.contains(&(span, issue.code)))
+        });
+    }
+    issues.extend(additional);
 }

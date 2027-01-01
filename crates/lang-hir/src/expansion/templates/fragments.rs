@@ -284,7 +284,7 @@ impl Evaluator<'_> {
         output: &mut Vec<Piece>,
     ) -> Result<()> {
         let (kind, spelling) = match value {
-            Value::String(value) => {
+            Value::String(value, _) => {
                 let hashes = value
                     .split('"')
                     .skip(1)

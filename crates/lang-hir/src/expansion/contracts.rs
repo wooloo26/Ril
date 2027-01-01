@@ -301,6 +301,7 @@ impl File {
     /// does not depend on expansion. Preserve every authored coordinate.
     /// Only this provisional file receives the function declarations.
     pub fn template_contracts(&self) -> Result<(Self, Vec<Span>), Diagnostic> {
+        use lang_syntax::macro_syntax::TokenTree;
         use lang_syntax::syntax::StmtKind;
         let mut markers = std::collections::BTreeSet::new();
         let mut contracts = Vec::new();
@@ -308,14 +309,58 @@ impl File {
             let StmtKind::Macro(definition) = &node.value.kind else {
                 continue;
             };
-            if !definition.is_template || templates::result_position(&self.ast,definition.result).is_some()
-                || definition.parameters.iter().any(|p| !matches!(&p.ty, MacroParameterType::Input(input) if input.kind == InputKind::Value)
-                || super::body::view_kind(self,p).is_some()) {
+            if templates::result_position(&self.ast, definition.result).is_some()
+                || definition.parameters.iter().any(|p| {
+                    matches!(p.ty, MacroParameterType::Generator { .. })
+                        || super::body::view_kind(self, p).is_some()
+                })
+            {
                 continue;
             }
-            // Insertions and static selection need their actual arguments.
-            // Control hygiene is checked against the eventual lexical owner.
-            if self.tokens_in(definition.body.span()).iter().any(|token| {
+            let mut omitted = Vec::new();
+            let prefix = self.tokens_in(Span::new(
+                self.id,
+                node.span.start,
+                definition.name.span.start,
+            ));
+            let marker = if definition.is_template {
+                Kw::Quote
+            } else {
+                Kw::Meta
+            };
+            let Some(keyword) = prefix
+                .iter()
+                .rfind(|token| token.kind == Kind::Keyword(marker))
+            else {
+                continue;
+            };
+            omitted.push(keyword.span);
+            let body = if definition.is_template {
+                &definition.body
+            } else {
+                // A static helper returning a single quotation can be
+                // checked against the quoted result without instantiation.
+                let mut terms =
+                    definition.body.content.iter().filter(
+                        |t| !matches!(t,TokenTree::Token(token) if token.kind==Kind::Newline),
+                    );
+                let (Some(TokenTree::Token(keyword)), Some(TokenTree::Group(group)), None) =
+                    (terms.next(), terms.next(), terms.next())
+                else {
+                    continue;
+                };
+                if keyword.kind != Kind::Keyword(Kw::Quote)
+                    || !matches!(group.open.kind, Kind::LBrace | Kind::LParen)
+                {
+                    continue;
+                }
+                omitted.push(keyword.span);
+                group
+            };
+            // A quotation's external result is checked like a function
+            // result, but the parameter types remain structural. Insertion
+            // and control targets that need the host are checked there.
+            if self.tokens_in(body.contents_span()).iter().any(|token| {
                 matches!(
                     token.kind,
                     Kind::Keyword(
@@ -331,14 +376,36 @@ impl File {
             }) {
                 continue;
             }
-            if let Some(marker) = self
-                .tokens_in(node.span)
-                .iter()
-                .find(|token| token.kind == Kind::Keyword(Kw::Quote))
-            {
-                markers.insert(marker.span);
-                contracts.push(definition.body.span());
+            if !definition.is_template {
+                let result = self.ast.ty(definition.result).span;
+                let before =
+                    self.tokens_in(Span::new(self.id, definition.name.span.end, result.start));
+                let after = self.tokens_in(Span::new(
+                    self.id,
+                    result.end,
+                    definition.body.open.span.start,
+                ));
+                let mut head = before
+                    .iter()
+                    .rev()
+                    .filter(|token| token.kind != Kind::Newline);
+                let (Some(open), Some(name), Some(close)) = (
+                    head.next(),
+                    head.next(),
+                    after.iter().find(|t| t.kind != Kind::Newline),
+                ) else {
+                    continue;
+                };
+                if name.kind != Kind::Keyword(Kw::Quote)
+                    || open.kind != Kind::Lt
+                    || close.kind != Kind::Gt
+                {
+                    continue;
+                }
+                omitted.extend([name.span, open.span, close.span]);
             }
+            markers.extend(omitted);
+            contracts.push(node.span);
         }
         if contracts.is_empty() {
             return Ok((self.clone(), contracts));

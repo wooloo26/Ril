@@ -24,7 +24,7 @@ impl Value {
     }
 
     pub(super) fn text(value: &str) -> Self {
-        Self::String(value.into())
+        Self::String(value.into(), None)
     }
 }
 

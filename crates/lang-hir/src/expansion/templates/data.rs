@@ -8,8 +8,14 @@ impl Value {
     pub(super) fn data(&self, span: Span) -> Result<TemplateData> {
         Ok(match self {
             Self::Integer(value) => TemplateData::Integer(value.clone()),
-            Self::String(value) => TemplateData::String(value.to_string()),
+            Self::String(value, _) => TemplateData::String(value.to_string()),
             Self::Boolean(value) => TemplateData::Boolean(*value),
+            Self::Tuple(items) => TemplateData::Tuple(
+                items
+                    .iter()
+                    .map(|item| item.data(span))
+                    .collect::<Result<_>>()?,
+            ),
             Self::Sequence(items) => TemplateData::Sequence(
                 items
                     .iter()
@@ -36,8 +42,11 @@ impl Value {
     fn from_data(data: TemplateData) -> Self {
         match data {
             TemplateData::Integer(number) => Self::Integer(number),
-            TemplateData::String(text) => Self::String(text.into()),
+            TemplateData::String(text) => Self::String(text.into(), None),
             TemplateData::Boolean(value) => Self::Boolean(value),
+            TemplateData::Tuple(items) => {
+                Self::Tuple(items.into_iter().map(Self::from_data).collect())
+            }
             TemplateData::Sequence(elements) => {
                 Self::Sequence(elements.into_iter().map(Self::from_data).collect())
             }
@@ -52,6 +61,36 @@ impl Value {
 }
 
 impl Evaluator<'_> {
+    /// Send only structural contracts to the checker. Executable pieces and
+    /// lexical environments are private to the expansion which created them.
+    pub(super) fn argument_contract(&self, value: &Value) -> Option<crate::TemplateArgument<'_>> {
+        use crate::TemplateArgument as Argument;
+        Some(match value {
+            Value::Record(fields) => Argument::Record(
+                fields
+                    .iter()
+                    .map(|(name, field)| Some((name.clone(), self.argument_contract(field)?)))
+                    .collect::<Option<_>>()?,
+            ),
+            Value::Tuple(items) => Argument::Tuple(
+                items
+                    .iter()
+                    .map(|item| self.argument_contract(item))
+                    .collect::<Option<_>>()?,
+            ),
+            Value::Sequence(items) => Argument::Array(
+                items
+                    .iter()
+                    .map(|item| self.argument_contract(item))
+                    .collect::<Option<_>>()?,
+            ),
+            Value::NamedGenerator(path) => Argument::Named(self.resolve(path).ok()?),
+            Value::Generator(callback) => Argument::Callback(callback.parameters.len()),
+            Value::Quoted { ty, .. } => Argument::Quoted(*ty),
+            other => Argument::Data(other.data(self.generated.authored).ok()?),
+        })
+    }
+
     pub(super) fn static_call(&mut self, path: &Path, values: &[Value]) -> Result<Value> {
         let Some(evaluate) = &self.file.static_evaluator else {
             return Err(error(

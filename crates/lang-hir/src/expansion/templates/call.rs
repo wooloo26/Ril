@@ -106,7 +106,7 @@ impl Evaluator<'_> {
         };
         let index = match key {
             Value::Integer(index) => usize::try_from(index).ok(),
-            Value::String(name) => call.names.get(name.as_ref()).copied(),
+            Value::String(name, _) => call.names.get(name.as_ref()).copied(),
             _ => return Err(error(span, "expected an input index or name")),
         };
         let Some(argument) = index.and_then(|index| call.arguments.get(index)) else {
