@@ -6,6 +6,7 @@ mod deferred;
 mod evaluate;
 mod fragments;
 mod shapes;
+mod views;
 pub(super) use shapes::returns_sequence;
 
 use super::{File, MacroCall, MacroDefinition, Origin, Writer};
@@ -31,6 +32,12 @@ type Result<T> = std::result::Result<T, Diagnostic>;
 #[derive(Clone)]
 enum Value {
     String(Rc<str>),
+    Record(Rc<BTreeMap<&'static str, Value>>),
+    Observed(ExprId),
+    Quoted {
+        expression: ExprId,
+        ty: TypeId,
+    },
     Integer(i128),
     Boolean(bool),
     Sequence(Rc<[Value]>),
@@ -43,6 +50,7 @@ enum Value {
     },
     Type(Span),
     Slot {
+        expression: ExprId,
         name: Span,
         context: usize,
         ty: TypeId,
@@ -103,9 +111,6 @@ pub(super) fn expand(
         reserved_names: None,
         explicit_names: BTreeSet::new(),
     };
-    if let Some(body) = &call.body {
-        return Err(error(body.span(), "this template takes no domain body"));
-    }
     let expected = result_position(&file.ast, definition.result);
     if expected != position && !evaluator.generic_parameter(definition.result) {
         return Err(Diagnostic::error(
@@ -117,10 +122,26 @@ pub(super) fn expand(
     }
     let mut environment = Environment::new();
     evaluator.bind_types(&file.ast, &call.path, definition, &mut environment)?;
-    for (parameter, input) in super::arguments(definition, call, false)? {
+    if let Some(body) = &call.body {
+        let parameter = definition
+            .parameters
+            .last()
+            .ok_or_else(|| error(body.span(), "unexpected domain body"))?;
+        environment.insert(
+            parameter.name.value.clone(),
+            evaluator.body_view(parameter, body)?,
+        );
+    }
+    for (parameter, input) in super::arguments(definition, call, call.body.is_some())? {
         let span = file.ast.expr(input.argument.value).span;
-        if input.argument.mode != Mode::Plain || input.quote.is_some() {
-            return Err(error(span, "expected a plain template input"));
+        let quotation =
+            matches!(&parameter.ty, MacroParameterType::Input(ty) if ty.kind == InputKind::Quote);
+        if input.argument.mode != Mode::Plain || input.quote.is_some() != quotation {
+            return Err(Diagnostic::error(
+                Code::E0405,
+                span,
+                "macro argument mode does not match the parameter",
+            ));
         }
         let mut value = match &parameter.ty {
             MacroParameterType::Input(ty) if ty.kind == InputKind::Value => {
@@ -128,13 +149,23 @@ pub(super) fn expand(
                     return Err(error(span, "a list generator requires static inputs"));
                 }
                 Value::Slot {
+                    expression: input.argument.value,
                     name: parameter.name.span,
                     context: generated.context,
                     ty: ty.ty,
                 }
             }
             MacroParameterType::Input(ty) if ty.kind == InputKind::Quote => {
-                return Err(error(span, "quoted input cannot be executed"));
+                if position.is_some_and(|position| position != MacroPosition::Statements) {
+                    return Err(error(
+                        span,
+                        "a quoted expression requires a lexical input scope",
+                    ));
+                }
+                Value::Quoted {
+                    expression: input.argument.value,
+                    ty: ty.ty,
+                }
             }
             MacroParameterType::Input(ty) if ty.kind == InputKind::Static => {
                 if let Some(reference) = evaluator.static_parameter(span, ty.ty) {
@@ -332,7 +363,9 @@ impl Evaluator<'_> {
             InputKind::Value => {
                 matches!(value, Value::Slot { ty, .. } if self.compatible_type(*ty, input.ty))
             }
-            InputKind::Quote => false,
+            InputKind::Quote => {
+                matches!(value, Value::Quoted { ty, .. } if self.compatible_type(*ty, input.ty))
+            }
             InputKind::Static => self.matches_static(input.ty, value),
         }
     }

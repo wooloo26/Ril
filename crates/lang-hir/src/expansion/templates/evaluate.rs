@@ -16,6 +16,10 @@ use std::{collections::BTreeMap, rc::Rc, sync::Arc};
 impl Value {
     pub(super) fn member(&self, field: &str, span: Span) -> Result<Self> {
         match (self, field) {
+            (Self::Record(fields), _) => fields
+                .get(field)
+                .cloned()
+                .ok_or_else(|| error(span, "unknown field in a static view")),
             (Self::Variant { tag, .. }, "tag") => Ok(Self::String(tag.clone())),
             (Self::Variant { arity, .. }, "arity") => Ok(Self::Integer(*arity as i128)),
             _ => Err(error(span, "unknown static field")),
@@ -205,6 +209,27 @@ impl<'a> Evaluator<'a> {
                     .get(span.start..span.end)
                     .ok_or_else(unsupported)?;
                 Ok(environment.get(name).cloned().unwrap_or(Value::Type(span)))
+            }
+            Expr::Index {
+                base,
+                index,
+                safe: false,
+            } => {
+                let Value::Sequence(items) = self.evaluate(tree, *base, environment, context)?
+                else {
+                    return Err(error(span, "indexing requires a static sequence"));
+                };
+                let Value::Integer(position) = self.evaluate(tree, *index, environment, context)?
+                else {
+                    return Err(error(span, "expected a static integer index"));
+                };
+                usize::try_from(position)
+                    .ok()
+                    .and_then(|index| items.get(index))
+                    .cloned()
+                    .ok_or_else(|| {
+                        Diagnostic::error(Code::E0362, span, "static view index is out of bounds")
+                    })
             }
             Expr::Member {
                 base,
@@ -420,6 +445,13 @@ impl<'a> Evaluator<'a> {
             [segment] => environment.get(&segment.name.value),
             _ => None,
         };
+        if binding.is_none()
+            && let [name] = path.segments.as_slice()
+            && name.name.value == "len"
+            && let [Value::Sequence(items)] = values.as_slice()
+        {
+            return Ok(Value::Integer(items.len() as i128));
+        }
         if let Some(Value::Generator(callback)) = binding {
             if callback.parameters.len() != values.len() {
                 return Err(arity_error());
@@ -466,6 +498,16 @@ impl<'a> Evaluator<'a> {
                 member.name.value.as_str(),
                 values.as_slice(),
             ) {
+                ("Meta", query @ ("source" | "span" | "shape"), [value]) => {
+                    return self.observe(query, value, span);
+                }
+                ("Meta", "compile_error", [Value::String(message)]) => {
+                    return Err(Diagnostic::error(
+                        Code::E0830,
+                        self.generated.invocation.unwrap_or(span),
+                        message.to_string(),
+                    ));
+                }
                 ("Macro", "identifier", [Value::Deferred(expression)]) => {
                     return Ok(Value::DeferredIdentifier(*expression));
                 }

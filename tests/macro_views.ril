@@ -1,0 +1,114 @@
+-- @suite macro_views
+-- @default_stage access
+
+-- @prelude
+use std/test::assert
+
+-- @case source_children_are_read_only_and_reordered_without_replaying_inputs run-pass backend=both
+macro fn observe(value: int) -> (str, str, str, int) {
+    let shape = Meta::shape(value)
+    let operation = shape.operator
+    let second = Meta::source(shape.children[1])
+    let first = Meta::source(shape.children[0])
+    macro { (operation, second, first, value) }
+}
+mut fn record(mut trace: []int, value: int) -> int {
+    Array::push(mut trace, value)
+    value
+}
+fn main() -> () {
+    let mut trace: []int = []
+    let result = macro(observe(record(mut trace, 4) + record(mut trace, 7)))
+    assert(result == ("+", "record(mut trace, 7)", "record(mut trace, 4)", 11))
+    assert(trace == [4, 7])
+}
+
+-- @case quoted_input_passes_to_an_observing_generator run-pass backend=both
+macro fn observe(quote value: int, generate: macro fn(quote int) -> str) -> str {
+    generate(value)
+}
+fn main() -> () {
+    let result = macro(observe(quote 21 * 2, \input -> {
+        let text = Meta::source(input)
+        macro { text }
+    }))
+    assert(result == "21 * 2")
+}
+
+-- @case expression_location_is_the_callers_original_range run-pass backend=both
+macro fn range(quote value: int) -> (str, int, int, int, int) {
+    let position = Meta::span(value)
+    let start = position.start
+    let end = position.end
+    let line = position.line
+    let column = position.column
+    let text = Meta::source(value)
+    macro { (text, start, end, line, column) }
+}
+fn main() -> () {
+    let (text, start, end, line, column) = macro(range(quote 40  +  2))
+    assert(text == "40  +  2" && end - start == 8)
+    assert(line > 0 && column > 1)
+}
+
+-- @case raw_text_keeps_quantifiers_and_literal_braces run-pass backend=both
+macro fn pattern(text: Macro::Text) -> str {
+    macro { text }
+}
+fn main() -> () {
+    let result = macro(pattern { [a-z]{2,8} })
+    assert(result == #" [a-z]{2,8} "#)
+}
+
+-- @case programmatic_body_traverses_groups_without_authorizing_evaluation run-pass backend=both
+macro fn inspect(body: Macro::Body) -> (str, str, str, int) {
+    let terms = body.view
+    let head = terms[0].text
+    let group = terms[1]
+    let delimiter = group.kind
+    let first = group.children[0].text
+    let count = len(group.children)
+    macro { (head, delimiter, first, count) }
+}
+fn main() -> () {
+    assert(macro(inspect { render(missing, [1, 2]) }) == ("render", "parentheses", "missing", 3))
+}
+
+-- @case quote_is_not_a_template compile-fail E0810
+macro fn execute(quote value: int) -> int { macro { value } }
+fn main() -> () { let _ = macro(execute(quote 7)) }
+
+-- @case subexpressions_cannot_be_executed compile-fail E0810
+macro fn execute(value: int) -> int {
+    let child = Meta::shape(value).children[0]
+    macro { macro[child] }
+}
+fn main() -> () { let _ = macro(execute(7 + 1)) }
+
+-- @case malformed_cursor_index_has_a_diagnostic compile-fail E0362
+macro fn first(body: Macro::Body) -> str {
+    let term = body.view[0].text
+    macro { term }
+}
+fn main() -> () { let _ = macro(first {} ) }
+
+-- @case omitted_block_is_still_type_checked compile-fail E0301
+macro fn available(other: Macro::Block<int>) -> int { macro { 42 } }
+fn main() -> () { let _ = macro(available { false }) }
+
+-- @case omitted_block_is_still_name_checked compile-fail E0204
+macro fn available(other: Macro::Block<int>) -> int { macro { 42 } }
+fn main() -> () { let _ = macro(available { missing }) }
+
+-- @case omitted_block_cannot_consume_the_callers_linear_value run-pass backend=both
+linear type nom Ticket(int)
+fn consume(ticket: Ticket) -> int {
+    let Ticket::(value) = ticket
+    value
+}
+macro fn available(other: Macro::Block<int>) -> int { macro { 42 } }
+fn main() -> () {
+    let ticket = Ticket::(7)
+    assert(macro(available { consume(ticket) }) == 42)
+    assert(consume(ticket) == 7)
+}

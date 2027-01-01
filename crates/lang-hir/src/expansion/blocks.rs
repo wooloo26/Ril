@@ -81,6 +81,7 @@ impl<'a> Block<'a> {
     ) -> Result<(), Diagnostic> {
         let tree = parse_block(file, template)?;
         let mut insertions = Vec::new();
+        let mut needs_scope = false;
         let emit = |writer: &mut Writer, span| {
             writer.fragment(
                 file,
@@ -101,6 +102,37 @@ impl<'a> Block<'a> {
             uses.visit_ast(&tree);
             if let Some(error) = uses.error {
                 return Err(error);
+            }
+            // Even an omitted block must resolve in the caller and satisfy
+            // its declared type. The same detached check as a quotation
+            // keeps effects, exits and affine obligations out of live code.
+            if uses.positions.is_empty() {
+                if !needs_scope {
+                    writer.punctuation(Kind::LBrace, generated);
+                    needs_scope = true;
+                }
+                writer.punctuation(
+                    Kind::Keyword(Kw::Let),
+                    Origin {
+                        probe: true,
+                        ..generated
+                    },
+                );
+                writer.push(
+                    Kind::Ident(lang_syntax::lexer::IdentKind::Wildcard),
+                    "_",
+                    false,
+                    generated,
+                );
+                writer.punctuation(Kind::Colon, generated);
+                emit(writer, block.ty);
+                writer.punctuation(Kind::Eq, generated);
+                writer.punctuation(Kind::LParen, generated);
+                for &token in file.tokens_in(block.input) {
+                    writer.copy(file, token);
+                }
+                writer.punctuation(Kind::RParen, generated);
+                writer.punctuation(Kind::Semi, generated);
             }
             for position in uses.positions {
                 insertions.push((position, block));
@@ -127,6 +159,9 @@ impl<'a> Block<'a> {
             cursor = position.end;
         }
         emit(writer, Span::new(file.id, cursor, template.span().end));
+        if needs_scope {
+            writer.punctuation(Kind::RBrace, generated);
+        }
         Ok(())
     }
 }

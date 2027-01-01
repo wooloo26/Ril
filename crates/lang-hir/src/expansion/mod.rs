@@ -5,7 +5,6 @@ mod body;
 pub(crate) mod domain;
 pub(crate) mod imports;
 pub(crate) mod libraries;
-mod observation;
 pub(super) mod origins;
 mod slots;
 mod templates;
@@ -218,15 +217,18 @@ fn expand_call(
     } = site;
     let context = *next_context;
     let invocation = file.authored_span(span);
-    let (observations, body) = observation::collect(file, &definition.body)?;
-    let template = single_template(body, definition.body.span()).ok();
+    let template = single_template(&definition.body.content, definition.body.span()).ok();
     let computed = position.is_some()
         || template.is_none()
         || !definition.generics.is_empty()
         || definition
             .parameters
             .iter()
-            .any(|parameter| matches!(parameter.ty, MacroParameterType::Generator { .. }));
+            .any(|parameter| {
+                matches!(&parameter.ty, MacroParameterType::Generator { .. })
+                    || matches!(&parameter.ty, MacroParameterType::Input(input) if input.kind == InputKind::Quote)
+                    || body::view_kind(file, parameter).is_some()
+            });
     let generated = Origin {
         context,
         authored: file.origin(definition.body.span()).authored,
@@ -266,15 +268,17 @@ fn expand_call(
             .parameters
             .last()
             .ok_or_else(|| Diagnostic::error(Code::E0301, input.span(), "unexpected macro body"))?;
-        if body::is_structured(file, parameter) {
-            selected = Some(body::Body::select(
-                file,
-                parameter,
-                &definition.body,
-                input,
-            )?);
-        } else {
-            block = Some(blocks::Block::bind(file, parameter, input)?);
+        match body::view_kind(file, parameter) {
+            Some("Body") if body::is_match(&definition.body) => {
+                selected = Some(body::Body::select(
+                    file,
+                    parameter,
+                    &definition.body,
+                    input,
+                )?);
+            }
+            Some(_) => {}
+            None => block = Some(blocks::Block::bind(file, parameter, input)?),
         }
     }
     let bindings = arguments(definition, call, call.body.is_some())?;
@@ -329,9 +333,6 @@ fn expand_call(
     }
     if let Some(body) = &selected {
         body.bind_values(writer, file, generated);
-    }
-    for observation in observations {
-        observation.bind(writer, file, &bindings, generated)?;
     }
     if position == Some(MacroPosition::Statements) {
         templates::expand(

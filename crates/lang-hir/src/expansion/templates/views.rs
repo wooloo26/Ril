@@ -1,0 +1,202 @@
+//! Read-only projections of syntax supplied at a macro invocation. An
+//! expression handle is not a fragment. Looking at an operand or reordering
+//! the returned data never grants permission to evaluate that operand.
+use super::{Evaluator, Result, Value, error};
+use lang_source::{
+    diag::{Code, Diagnostic},
+    span::Span,
+};
+use lang_syntax::{
+    lexer::Kind,
+    macro_syntax::{MacroParameter, TokenGroup, TokenTree},
+    syntax::{Expr, ExprId},
+};
+use std::rc::Rc;
+
+impl Value {
+    fn record<const N: usize>(entries: [(&'static str, Value); N]) -> Self {
+        Self::Record(Rc::new(entries.into()))
+    }
+
+    fn text(value: &str) -> Self {
+        Self::String(value.into())
+    }
+}
+
+impl Evaluator<'_> {
+    fn source(&mut self, span: Span) -> Result<Value> {
+        let original = self.file.origin(span).authored;
+        self.spend(span, original.end.saturating_sub(original.start))?;
+        if original.file == self.file.id
+            && let Some(text) = self
+                .file
+                .original()
+                .source_text()
+                .get(original.start..original.end)
+        {
+            return Ok(Value::text(text));
+        }
+        Err(error(span, "the source of this input is unavailable"))
+    }
+
+    fn location(&self, span: Span) -> Result<Value> {
+        let original = self.file.origin(span).authored;
+        let Some(location) = self
+            .file
+            .original()
+            .source()
+            .location(original.start)
+            .filter(|_| original.file == self.file.id)
+        else {
+            return Err(error(span, "the position of this input is unavailable"));
+        };
+        Ok(Value::record([
+            ("start", Value::Integer(original.start as i128)),
+            ("end", Value::Integer(original.end as i128)),
+            ("line", Value::Integer(location.line as i128)),
+            ("column", Value::Integer(location.column as i128)),
+        ]))
+    }
+
+    fn syntax_shape(&mut self, expression: ExprId) -> Result<Value> {
+        let node = self.file.ast.expr(expression);
+        let mut operator = "";
+        let mut children = Vec::new();
+        let kind = match &node.value {
+            Expr::Binary { op, left, right } => {
+                operator = &op.value;
+                children.extend([*left, *right]);
+                "binary"
+            }
+            Expr::Unary { op, value } => {
+                operator = &op.value;
+                children.push(*value);
+                "unary"
+            }
+            Expr::Call { callee, args } => {
+                children.push(*callee);
+                children.extend(args.iter().map(|input| input.value));
+                "call"
+            }
+            Expr::Member { base, .. } => {
+                children.push(*base);
+                "member"
+            }
+            Expr::Index { base, index, .. } => {
+                children.extend([*base, *index]);
+                "index"
+            }
+            Expr::Pipeline { value, target, .. } => {
+                children.extend([*value, *target]);
+                "pipeline"
+            }
+            Expr::Array(items) => {
+                children.extend(items);
+                "array"
+            }
+            Expr::Tuple(items) => {
+                children.extend(items);
+                "tuple"
+            }
+            Expr::Closure { body, .. } => {
+                children.push(*body);
+                "closure"
+            }
+            Expr::Literal(_) => "literal",
+            Expr::Path(_) => "path",
+            Expr::Block { .. } => "block",
+            Expr::If { .. } => "if",
+            Expr::Match { .. } | Expr::GuardMatch { .. } => "match",
+            Expr::Record { .. } => "record",
+            Expr::Macro(_) => "macro",
+            _ => "expression",
+        };
+        self.spend(node.span, children.len())?;
+        Ok(Value::record([
+            ("kind", Value::text(kind)),
+            ("operator", Value::text(operator)),
+            (
+                "children",
+                Value::Sequence(children.into_iter().map(Value::Observed).collect()),
+            ),
+        ]))
+    }
+
+    pub(super) fn observe(&mut self, query: &str, argument: &Value, span: Span) -> Result<Value> {
+        let expression = match argument {
+            Value::Slot { expression, .. }
+            | Value::Quoted { expression, .. }
+            | Value::Observed(expression) => *expression,
+            _ => {
+                return Err(error(
+                    span,
+                    "observation requires an expression from the caller",
+                ));
+            }
+        };
+        let original = self.file.ast.expr(expression).span;
+        match query {
+            "source" => self.source(original),
+            "span" => self.location(original),
+            "shape" => self.syntax_shape(expression),
+            _ => Err(error(span, "unknown expression observation")),
+        }
+    }
+
+    pub(super) fn body_view(
+        &mut self,
+        parameter: &MacroParameter,
+        body: &TokenGroup,
+    ) -> Result<Value> {
+        match super::super::body::view_kind(self.file, parameter) {
+            Some("Text") => self.source(body.contents_span()),
+            Some("Body") => Ok(Value::record([
+                ("view", self.group_view(&body.content)?),
+                ("text", self.source(body.contents_span())?),
+                ("span", self.location(body.span())?),
+            ])),
+            _ => Err(Diagnostic::error(
+                Code::E0405,
+                parameter.name.span,
+                "expected a domain body parameter",
+            )),
+        }
+    }
+
+    fn group_view(&mut self, content: &[TokenTree]) -> Result<Value> {
+        let mut terms = Vec::new();
+        for node in content {
+            let (kind, children) = match node {
+                TokenTree::Token(token) if token.kind == Kind::Newline => continue,
+                TokenTree::Token(token) => {
+                    let kind = if token.kind.word().is_some() {
+                        "word"
+                    } else if token.kind.is_punctuation() {
+                        "punctuation"
+                    } else {
+                        "literal"
+                    };
+                    (kind, Value::Sequence(Rc::from([])))
+                }
+                TokenTree::Group(group) => {
+                    let kind = match group.open.kind {
+                        Kind::LParen => "parentheses",
+                        Kind::LBracket => "brackets",
+                        Kind::StringStart => "string",
+                        Kind::InterpolationStart => "interpolation",
+                        _ => "braces",
+                    };
+                    (kind, self.group_view(&group.content)?)
+                }
+            };
+            self.spend(node.span(), 1)?;
+            terms.push(Value::record([
+                ("kind", Value::text(kind)),
+                ("text", self.source(node.span())?),
+                ("span", self.location(node.span())?),
+                ("children", children),
+            ]));
+        }
+        Ok(Value::Sequence(terms.into()))
+    }
+}

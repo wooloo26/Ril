@@ -128,13 +128,26 @@ fn matches_body<'a>(
     Ok(input.is_empty())
 }
 
-pub(super) fn is_structured(file: &File, parameter: &MacroParameter) -> bool {
+pub(super) fn view_kind<'a>(file: &'a File, parameter: &MacroParameter) -> Option<&'a str> {
     let MacroParameterType::Input(input) = &parameter.ty else {
-        return false;
+        return None;
     };
-    input.kind == InputKind::Value
-        && matches!(&file.ast.ty(input.ty).value,
-        Type::Named(path) if matches!(path.segments.as_slice(),[module,name] if module.name.value=="Macro" && name.name.value=="Body"))
+    let Type::Named(path) = &file.ast.ty(input.ty).value else {
+        return None;
+    };
+    let [module, name] = path.segments.as_slice() else {
+        return None;
+    };
+    (input.kind == InputKind::Value
+        && module.name.value == "Macro"
+        && module.arguments.is_empty()
+        && name.arguments.is_empty()
+        && matches!(name.name.value.as_str(), "Body" | "Text"))
+    .then_some(&name.name.value)
+}
+
+pub(super) fn is_match(group: &TokenGroup) -> bool {
+    matches!(trim_lines(&group.content).first(), Some(TokenTree::Token(token)) if token.kind == Kind::Keyword(Kw::Match))
 }
 
 impl<'a> Body<'a> {
