@@ -111,6 +111,17 @@ fn lower_impl(
         dep_mounts,
     };
     program.init_prelude();
+    let mut expansion_errors = Vec::new();
+    for file in program.files.values_mut() {
+        let mut expanded = file.clone();
+        match super::expansion::expand(&mut expanded) {
+            Ok(()) => *file = expanded,
+            Err(mut diagnostic) => {
+                expanded.project_diagnostic(&mut diagnostic);
+                expansion_errors.push(diagnostic);
+            }
+        }
+    }
     let units: Vec<_> = program
         .files()
         .map(|file| {
@@ -198,6 +209,8 @@ fn lower_impl(
     for root in executable_roots {
         program.validate_main(root, &mut errors);
     }
+    program.project_diagnostics(&mut errors);
+    errors.extend(expansion_errors);
     (program, errors)
 }
 

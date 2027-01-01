@@ -138,6 +138,29 @@ impl Diagnostic {
         }
     }
 
+    /// Project virtual locations back onto source tokens before publishing
+    /// a diagnostic. A fix authored for virtual source is not an editable span.
+    pub fn project_spans(&mut self, mut project: impl FnMut(Span) -> Span) {
+        self.primary = self.primary.map(&mut project);
+        if let Some(extra) = &mut self.extra {
+            for label in &mut extra.labels {
+                label.span = project(label.span);
+            }
+            extra.fixes.clear();
+            extra.auto_fix = None;
+        }
+    }
+
+    pub fn add_label(&mut self, span: Span, message: impl Into<String>) {
+        self.extra
+            .get_or_insert_with(Box::default)
+            .labels
+            .push(SecondaryLabel {
+                span,
+                message: message.into(),
+            });
+    }
+
     pub fn labels(&self) -> &[SecondaryLabel] {
         self.extra.as_deref().map_or(&[], |e| &e.labels)
     }
@@ -202,13 +225,7 @@ impl Diagnostic {
 
     #[must_use]
     pub fn with_label(mut self, span: Span, message: impl Into<String>) -> Self {
-        self.extra
-            .get_or_insert_with(Box::default)
-            .labels
-            .push(SecondaryLabel {
-                span,
-                message: message.into(),
-            });
+        self.add_label(span, message);
         self
     }
 

@@ -1,0 +1,120 @@
+-- @suite macros
+-- @default_stage access
+
+-- @prelude
+use std/test::assert
+
+-- @case strict_inputs_are_evaluated_in_source_order run-pass backend=both
+macro fn twice(value: int) -> (int, int) {
+    macro { (value, value) }
+}
+macro fn reverse(first: int, second: int) -> (int, int) {
+    macro { (second, first) }
+}
+macro fn discard(unused: int) -> int { macro { 42 } }
+
+mut fn step(mut trace: []int, next: int) -> int {
+    Array::push(mut trace, next)
+    len(ref trace)
+}
+
+fn main() -> () {
+    let mut trace: []int = []
+    let repeated = macro(twice(step(mut trace, 7)))
+    assert(repeated == (1, 1))
+    let reversed = macro(reverse(second: step(mut trace, 8), first: step(mut trace, 9)))
+    assert(reversed == (2, 3))
+    assert(macro(discard(step(mut trace, 10))) == 42)
+    assert(trace == [7, 8, 9, 10])
+    let _ = false && macro(discard(step(mut trace, 11))) == 42
+    assert(len(ref trace) == 4)
+}
+
+-- @case propagation_skips_later_inputs run-pass backend=both
+macro fn combine(first: int, second: int) -> int {
+    macro { first + second }
+}
+mut fn skip(first: ?int, mut trace: []int) -> ?int {
+    Some(macro(combine(^first, record(mut trace))))
+}
+mut fn record(mut trace: []int) -> int {
+    Array::push(mut trace, 1)
+    1
+}
+fn main() -> () {
+    let mut trace: []int = []
+    assert(skip(None, mut trace) == None)
+    assert(len(ref trace) == 0)
+    assert(skip(Some(10), mut trace) == Some(11))
+    assert(len(ref trace) == 1)
+}
+
+-- @case nested_expansions_use_lexical_bindings run-pass backend=both
+macro fn offset(value: int) -> int {
+    macro {
+        let local = value + 1
+        local + amount()
+    }
+}
+macro fn subtract(first: int, second: int) -> int {
+    macro { first - second }
+}
+macro fn twice(value: int) -> (int, int) {
+    macro { (value, value) }
+}
+fn amount() -> int { 4 }
+fn main() -> () {
+    let amount = \-> 100
+    let first = 7
+    let local = 1
+    let result = macro(twice(macro(offset(first))))
+    assert(result == (12, 12))
+    assert(macro(subtract(50, first)) == 43)
+    assert(macro(offset(local)) == 6)
+    assert(amount() == 100)
+}
+
+-- @case macro_input_type_checked_even_when_unused compile-fail E0301
+macro fn ignore(value: int) -> int { macro { 0 } }
+fn main() -> () { let _ = macro(ignore(false)) }
+
+-- @case macro_output_checked_at_call_site compile-fail E0301
+macro fn mismatched() -> int { macro { true } }
+fn main() -> () {
+    let _ = macro(mismatched())
+    --      ^ E0301
+}
+
+-- @case macro_parameter_mode_checked compile-fail E0405
+macro fn identity(value: int) -> int { macro { value } }
+fn main() -> () { let _ = macro(identity(quote 1)) }
+
+-- @case macro_cannot_capture_unrelated_caller_local compile-fail E0204
+macro fn read() -> int { macro { hidden } }
+fn main() -> () {
+    let hidden = 42
+    let _ = macro(read())
+}
+
+-- @case repeated_invocation_preserves_refinement_identity compile-fail E0364
+macro fn require_byte(value: U8) -> U8 { macro { value } }
+fn main() -> () {
+    let _ = macro(require_byte(1))
+    let _ = macro(require_byte(256))
+}
+
+-- @case macro_argument_names_must_be_unique compile-fail E0301
+macro fn forward(first: int, second: int) -> int { macro { first + second } }
+fn main() -> () { let _ = macro(forward(first: 1, first: 2)) }
+
+-- @case macro_value_cannot_be_supplied_as_static compile-fail E0814
+macro fn static_only(meta size: int) -> int { macro { size } }
+fn bad(size: int) -> int { macro(static_only(size)) }
+
+-- @case macro_parameters_cannot_repeat compile-fail E0203
+macro fn invalid(first: int, first: int) -> int { macro { first } }
+
+-- @case indirect_macro_recursion_terminates_with_diagnostic compile-fail E0811
+macro fn first() -> int { macro { macro(second()) } }
+macro fn second() -> int { macro { macro(first()) } }
+fn main() -> () { let _ = macro(first()) }

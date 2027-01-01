@@ -4,6 +4,7 @@
 mod builtins;
 mod collect;
 mod effects;
+mod expansion;
 mod imports;
 mod names;
 mod prelude;
@@ -612,6 +613,9 @@ pub struct File {
     source: SourceFile,
     tokens: Arc<Vec<Token>>,
     trivia: Option<Arc<Vec<Trivia>>>,
+    original: Option<Arc<File>>,
+    expansion_budget: u64,
+    origins: Arc<[expansion::origins::Origin]>,
 }
 
 impl File {
@@ -624,7 +628,19 @@ impl File {
             source,
             tokens: Arc::new(tokens),
             trivia: None,
+            original: None,
+            expansion_budget: lang_source::DEFAULT_STATIC_BUDGET,
+            origins: Arc::default(),
         }
+    }
+
+    /// Syntax as supplied by the caller, before macro expansion.
+    pub fn original(&self) -> &Self {
+        self.original.as_deref().unwrap_or(self)
+    }
+
+    pub fn set_expansion_budget(&mut self, budget: Option<u64>) {
+        self.expansion_budget = budget.unwrap_or(lang_source::DEFAULT_STATIC_BUDGET);
     }
 
     pub fn with_trivia(mut self, trivia: Vec<Trivia>) -> Self {

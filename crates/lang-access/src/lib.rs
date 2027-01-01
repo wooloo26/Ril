@@ -182,9 +182,10 @@ pub fn check_with_imports_and_no(
     imports: &ImportedAccess,
     no: lang_source::target::NoProfile,
 ) -> Result<Analysis, Vec<Diagnostic>> {
-    let (mut analysis, diagnostics) =
+    let (mut analysis, mut diagnostics) =
         check::analyze_with_mode_and_no(program, imports, AnalysisMode::Check, no);
     analysis.no = no;
+    program.hir.project_diagnostics(&mut diagnostics);
     if diagnostics.is_empty() {
         Ok(analysis)
     } else {
@@ -214,8 +215,10 @@ pub fn check_with_mode_and_imports_and_no(
     mode: AnalysisMode,
     no: lang_source::target::NoProfile,
 ) -> (Analysis, Vec<Diagnostic>) {
-    let (mut analysis, diagnostics) = check::analyze_with_mode_and_no(program, imports, mode, no);
+    let (mut analysis, mut diagnostics) =
+        check::analyze_with_mode_and_no(program, imports, mode, no);
     analysis.no = no;
+    program.hir.project_diagnostics(&mut diagnostics);
     (analysis, diagnostics)
 }
 
@@ -228,9 +231,10 @@ pub fn check_partial_isolated(
     no: lang_source::target::NoProfile,
     prior_error_spans: &[lang_source::span::Span],
 ) -> (Analysis, Vec<Diagnostic>) {
-    let (mut analysis, diagnostics) =
+    let (mut analysis, mut diagnostics) =
         check::analyze_partial_isolated(program, imports, mode, no, prior_error_spans);
     analysis.no = no;
+    program.hir.project_diagnostics(&mut diagnostics);
     (analysis, diagnostics)
 }
 

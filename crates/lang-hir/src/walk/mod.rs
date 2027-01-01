@@ -572,18 +572,29 @@ impl Walk<'_> {
     }
 
     fn resolve_name(&mut self, name: &Name) -> Option<Target> {
+        let file = self.program.file(name.span.file);
+        let context = file.origin(name.span).context;
+        let visible = |id: DefinitionId| {
+            let binding = self.program.definition(id);
+            file.origins.is_empty() || file.origin(binding.name.span).context == context
+        };
         let mut uninitialized = None;
         for frame in self.frames.iter().rev() {
-            if let Some(&def) = frame.bound.get(&name.value) {
+            if let Some(&def) = frame.bound.get(&name.value)
+                && visible(def)
+            {
                 let target = Target::Def(def);
                 self.record(name, target);
                 return Some(target);
             }
-            if let Some(&target) = frame.imported.get(&name.value) {
+            if context == 0
+                && let Some(&target) = frame.imported.get(&name.value)
+            {
                 self.record(name, target);
                 return Some(target);
             }
-            uninitialized = uninitialized.or_else(|| frame.future.get(&name.value));
+            uninitialized =
+                uninitialized.or_else(|| frame.future.get(&name.value).filter(|id| visible(**id)));
         }
         match self
             .program

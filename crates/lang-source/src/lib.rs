@@ -7,6 +7,9 @@ pub mod span;
 pub mod symbol;
 pub mod target;
 
+/// Default maximum number of evaluation steps per static computation.
+pub const DEFAULT_STATIC_BUDGET: u64 = 10_000;
+
 /// Directory names skipped during recursive repository / source discovery.
 pub fn is_ignored_dir_name(name: &str) -> bool {
     matches!(

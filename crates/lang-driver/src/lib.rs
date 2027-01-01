@@ -593,6 +593,9 @@ impl Compiler {
             };
         }
 
+        for input in &mut parsed {
+            input.set_expansion_budget(pkg.budget);
+        }
         let (mut hir_prog, hir_diags) = hir::lower_partial_with_packages(
             parsed,
             entry,
@@ -742,6 +745,9 @@ impl Compiler {
         };
 
         let had_syntax_errors = !diagnostics.is_empty();
+        for input in &mut parsed {
+            input.set_expansion_budget(pkg.budget);
+        }
         let (mut hir_prog, hir_diags) = hir::lower_partial_with_packages(
             parsed,
             entry,
@@ -1489,6 +1495,9 @@ fn run_frontend_full(
             format!("missing entry {}", pkg.entry.display()),
         )]);
     };
+    for input in &mut parsed {
+        input.set_expansion_budget(pkg.budget);
+    }
     let mut program = hir::lower_with_packages(
         parsed,
         entry,

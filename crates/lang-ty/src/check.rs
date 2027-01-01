@@ -30,7 +30,7 @@ use super::{
     cow_table::{CowBTreeMap, CowMap, CowSet},
 };
 
-pub(super) const DEFAULT_BUDGET: u64 = 10_000;
+pub(super) const DEFAULT_BUDGET: u64 = lang_source::DEFAULT_STATIC_BUDGET;
 pub(super) const MAX_TYPE_EVAL_DEPTH: u64 = 256;
 
 pub(super) fn check_with_imports(
@@ -156,6 +156,7 @@ fn check_impl(
         }
     }
     if !partial && !diagnostics.is_empty() {
+        hir.project_diagnostics(&mut diagnostics);
         return (TypedProgram::empty(hir), diagnostics);
     }
     let types = ck
@@ -386,6 +387,7 @@ fn check_impl(
             }
         }
     }
+    program.hir.project_diagnostics(&mut diagnostics);
     if !partial && !diagnostics.is_empty() {
         return (program, diagnostics);
     }
