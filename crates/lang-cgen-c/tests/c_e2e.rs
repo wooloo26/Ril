@@ -5041,3 +5041,36 @@ fn main() @no(alloc) -> () {
     assert!(output.status.success(), "{output:?}");
     Ok(())
 }
+
+#[test]
+fn refined_tuples_compare_with_integer_literals_on_either_side() -> Result<(), String> {
+    let source = r#"
+fn fixed() -> (0..2, 0..8, 0..16) { (1, 3, 5) }
+macro(bits) fn header(byte: U8) -> (0..2, 0..8, 0..16) { byte -> 1 | 3 | 4 }
+fn main() -> () {
+    if fixed() != (1, 3, 5) { panic("hand written") }
+    if (1, 3, 5) != header(0xb5) { panic("expanded") }
+    if header(0xb5) == (1, 3, 6) { panic("distinct") }
+}
+"#;
+    let mut package = VirtualPackage::new(Unit::Bin);
+    package.target = CompileTarget::C;
+    package.no = NoProfile::NOGC;
+    package.insert(package.entry.clone(), source.as_bytes().to_vec());
+    let directory = tempfile::tempdir().map_err(|error| error.to_string())?;
+    let options = CEmitOptions {
+        is_executable: true,
+        emit_header: false,
+        inline_runtime: false,
+        freestanding: false,
+        module_stem: "tuple_literals".to_owned(),
+    };
+    let artifacts = Compiler::default()
+        .build_c_to_dir(&package, directory.path(), None, &options)
+        .map_err(|errors| format!("C emission failed {errors:?}"))?;
+    let output = strict_compile_and_run(directory.path(), &[&artifacts.c_path], "tuple_literals")?;
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr).into_owned());
+    }
+    Ok(())
+}

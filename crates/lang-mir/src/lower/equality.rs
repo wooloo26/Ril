@@ -17,14 +17,14 @@ pub(super) enum FlatEquality {
 
 impl Builder<'_, '_> {
     pub(super) fn c_equality(&self, left: TirExprId, right: TirExprId) -> Option<FlatEquality> {
-        let left = self.expr_ty(left)?;
+        let left = self.comparison_operand_type(left)?;
         if !matches!(
             left.base_ty(),
             Ty::Adt(_) | Ty::Tuple(_) | Ty::Record(_, false)
         ) {
             return None;
         }
-        let right = self.expr_ty(right)?;
+        let right = self.comparison_operand_type(right)?;
         // Reuse the ABI check for cycles, open records and non-flat data.
         self.global.typed.flat_sret_bytes(&left)?;
         self.global.typed.flat_sret_bytes(&right)?;
@@ -41,6 +41,28 @@ impl Builder<'_, '_> {
             return None;
         }
         (layout == self.equality_layout(&right)?).then_some(layout)
+    }
+
+    // Tuple construction normally widens integer literals to int. Recover the
+    // literal for this use only, so layout validation can prove its storage
+    // without assuming anything about the other operand.
+    fn comparison_operand_type(&self, expression: TirExprId) -> Option<Ty> {
+        use lang_ty::tir::TirExpr;
+        let mut ty = self.expr_ty(expression)?;
+        if let Ty::Tuple(members) = &mut ty
+            && let TirExpr::Tuple(items) = &self.tir().expr(self.peel_transparent(expression)).kind
+            && members.len() == items.len()
+        {
+            for (member, &item) in members.iter_mut().zip(items) {
+                if member.ty == Ty::Int
+                    && let TirExpr::Lit(value @ Value::Int(_)) =
+                        &self.tir().expr(self.peel_transparent(item)).kind
+                {
+                    member.ty = Ty::Literal(value.clone());
+                }
+            }
+        }
+        Some(ty)
     }
 
     fn equality_layout(&self, ty: &Ty) -> Option<FlatEquality> {
