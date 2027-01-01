@@ -15,6 +15,50 @@ use lang_syntax::syntax::{Expr, ExprId};
 use super::{LinExpr, ProofArgVal};
 
 impl Checker<'_> {
+    /// A block returns a snapshot of its tail expression. Retain integer
+    /// bounds proved when each tuple element was evaluated. Rechecking a
+    /// mutable path here could instead read facts from a later element.
+    fn retain_tuple_bounds(
+        &self,
+        env: &Env,
+        mut expression: ExprId,
+        members: &mut [crate::Member],
+    ) {
+        let ast = self.ast(env.ctx.file);
+        while let Expr::Block { statements, .. } = &ast.expr(expression).value {
+            if statements.iter().any(|&statement| {
+                matches!(
+                    ast.stmt(statement).value.kind,
+                    lang_syntax::syntax::StmtKind::WithCall { .. }
+                )
+            }) {
+                return;
+            }
+            let Some(tail) = Self::block_tail_expr_if_direct(ast, statements) else {
+                return;
+            };
+            expression = tail;
+        }
+        let Expr::Tuple(elements) = &ast.expr(expression).value else {
+            return;
+        };
+        for (member, &element) in members.iter_mut().zip(elements) {
+            if matches!(member.ty.base_ty(), Ty::Int)
+                && let Some(&(lower, upper)) =
+                    self.proofs.expr_int_bounds.get(&ast.expr(element).span)
+            {
+                member.ty = Ty::with_refinement(
+                    member.ty.clone(),
+                    crate::TypeRefinement::IntRange {
+                        lo: Some(crate::BoundExpr::Const(lower)),
+                        hi: Some(crate::BoundExpr::Const(upper)),
+                        inclusive: true,
+                    },
+                );
+            }
+        }
+    }
+
     fn depends_on_meta(&self, bound: &crate::BoundExpr) -> bool {
         let crate::BoundExpr::Expr(file, expr) = bound else {
             return false;
@@ -935,7 +979,8 @@ impl Checker<'_> {
                 } else {
                     let expr_span = self.ast(env.ctx.file).expr(expr).span;
                     let actual_items = self.types.get(&expr_span).cloned().and_then(|t| {
-                        if let Ty::Tuple(items) = self.normalize(&t) {
+                        if let Ty::Tuple(mut items) = self.normalize(&t) {
+                            self.retain_tuple_bounds(env, expr, &mut items);
                             Some(items)
                         } else {
                             None

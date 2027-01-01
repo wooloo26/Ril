@@ -7954,3 +7954,30 @@ mut fn read(mut values: []int, index: Nat) -> int {
         -- ^ E0362
     } else { 0 }
 }
+
+-- @case tuple_block_tail_preserves_checked_integer_bounds run-pass backend=both
+fn fields(value: U8) -> (0..2, 0..8, 0..16) {
+    let result: (0..2, 0..8, 0..16) = {
+        (value / 128, (value / 16) % 8, value % 16)
+    }
+    result
+}
+fn main() -> () {
+    assert(fields(0xb5) == (1, 3, 5))
+    assert(fields(255) == (1, 7, 15))
+}
+
+-- @case tuple_block_tail_rejects_an_excluded_endpoint compile-fail E0364
+fn fields(value: U8) -> (0..2, 0..15) {
+    let result: (0..2, 0..15) = { (value / 128, value % 16) }
+    -- ^ E0364
+    result
+}
+
+-- @case tuple_block_tail_does_not_read_later_element_state compile-fail E0364
+fn invalid() -> int {
+    var value = 8
+    let result: (0..8, ()) = { (value, { value = 0; () }) }
+    -- ^ E0364
+    result.0
+}

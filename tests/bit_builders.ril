@@ -87,3 +87,19 @@ macro fn too_small(value: U8) -> 0..8 {
     Macro::binary(Macro::BitAnd, Macro::input(value), 15)
 }
 fn invalid(value: U8) -> int { macro(too_small(value)) }
+
+-- @case builder_tuple_keeps_the_proven_range_of_each_expression run-pass backend=both
+use std/test::assert
+macro fn fields(value: U8) -> (0..2, 0..8, 0..16) {
+    let byte = Macro::input(value)
+    let flag = Macro::binary(Macro::ShiftRight, byte, 7)
+    let high = Macro::binary(Macro::ShiftRight, byte, 4)
+    let reserved = Macro::binary(Macro::BitAnd, high, 0x07)
+    let opcode = Macro::binary(Macro::BitAnd, byte, 0x0f)
+    macro { (macro[flag], macro[reserved], macro[opcode]) }
+}
+fn main() -> () {
+    per 0..256 as value {
+        assert(macro(fields(value)) == (value / 128, (value / 16) % 8, value % 16))
+    }
+}
