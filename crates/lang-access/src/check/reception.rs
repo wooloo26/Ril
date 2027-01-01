@@ -804,7 +804,6 @@ impl Analyzer<'_> {
                 statements,
                 helpers,
             } => {
-                self.check_quoted_inputs(ctx, ledger, id);
                 let mut local_ctx = ctx.clone();
                 local_ctx.scope = span;
                 for &helper in helpers {
@@ -828,6 +827,7 @@ impl Analyzer<'_> {
                     leaf_exit
                 };
                 for (i, &item) in statements.iter().enumerate() {
+                    self.check_quoted_inputs(&local_ctx, ledger, item);
                     let is_tail = i + 1 == statements.len();
                     if first_ctl_span.is_none()
                         && matches!(

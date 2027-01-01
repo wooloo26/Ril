@@ -29,12 +29,12 @@ use origins::{Origin, Writer};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) type QuoteChecks =
-    std::collections::HashMap<ExprId, Vec<lang_syntax::syntax::InputCheck>>;
+    std::collections::HashMap<StmtId, Vec<lang_syntax::syntax::InputCheck>>;
 
 impl File {
-    pub fn quoted_inputs(&self, block: ExprId) -> &[lang_syntax::syntax::InputCheck] {
+    pub fn quoted_inputs_before(&self, statement: StmtId) -> &[lang_syntax::syntax::InputCheck] {
         self.quote_checks
-            .get(&block)
+            .get(&statement)
             .map(Vec::as_slice)
             .unwrap_or_default()
     }
@@ -77,7 +77,7 @@ impl File {
         self.input_handoffs = std::sync::Arc::new(handoffs);
     }
 
-    fn isolate_quotations(&mut self) {
+    fn isolate_quotations(&mut self) -> Result<(), Diagnostic> {
         let probes: BTreeSet<_> = self
             .tokens()
             .iter()
@@ -87,9 +87,17 @@ impl File {
         if !probes.is_empty() {
             self.quote_checks = std::sync::Arc::new(
                 std::sync::Arc::make_mut(&mut self.ast)
-                    .take_quote_probes(|span| probes.contains(&span.start)),
+                    .take_quote_probes(|span| probes.contains(&span.start))
+                    .map_err(|span| {
+                        Diagnostic::error(
+                            Code::E0810,
+                            span,
+                            "expected a result after template inputs",
+                        )
+                    })?,
             );
         }
+        Ok(())
     }
 
     pub(super) fn tokens_in(&self, span: Span) -> &[Token] {
@@ -497,7 +505,7 @@ pub(super) fn expand(file: &mut File, program: &crate::Program) -> Result<(), Di
         }
         if calls.is_empty() {
             libraries::detach(file, extra)?;
-            file.isolate_quotations();
+            file.isolate_quotations()?;
             file.collect_input_handoffs();
             control::check(file)?;
             return Ok(());

@@ -675,6 +675,13 @@ impl Walk<'_> {
         let mut entered_nested_ctl = false;
         let mut entered_with = false;
         for &item in statements {
+            let file = self.program.file(self.ast.stmt(item).span.file);
+            if !file.quote_checks.is_empty() {
+                for check in file.quoted_inputs_before(item).to_vec() {
+                    self.ty(check.declared);
+                    self.expr(check.expression);
+                }
+            }
             let is_with_stmt = matches!(
                 &self.ast.stmt(item).value.kind,
                 StmtKind::With(_) | StmtKind::WithCall { .. }

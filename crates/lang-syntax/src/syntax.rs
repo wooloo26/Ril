@@ -1372,17 +1372,19 @@ pub struct InputCheck {
 }
 
 impl Ast {
-    /// Detach the typed probes synthesized for quoted inputs before walking
-    /// runtime statements. Their subtrees still belong to this arena.
+    /// Attach a group of detached checks to the next real statement.
+    /// Earlier strict inputs have run at that point. A probe itself never
+    /// becomes a runtime statement or changes a block's result type.
     pub fn take_quote_probes(
         &mut self,
         is_probe: impl Fn(Span) -> bool,
-    ) -> std::collections::HashMap<ExprId, Vec<InputCheck>> {
-        let mut checks = std::collections::HashMap::<_, Vec<_>>::new();
-        for (index, expression) in self.exprs.iter_mut().enumerate() {
+    ) -> Result<std::collections::HashMap<StmtId, Vec<InputCheck>>, Span> {
+        let mut checks = std::collections::HashMap::new();
+        for expression in &mut self.exprs {
             let Expr::Block { statements, .. } = &mut expression.value else {
                 continue;
             };
+            let mut pending = Vec::new();
             statements.retain(|statement| {
                 let Some(node) = self.statements.get(statement.0) else {
                     return true;
@@ -1391,16 +1393,24 @@ impl Ast {
                     && let StmtKind::Binding(binding) = &node.value.kind
                     && let (Some(ty), Some(value)) = (binding.ty, binding.value)
                 {
-                    checks.entry(ExprId(index)).or_default().push(InputCheck {
+                    pending.push(InputCheck {
                         declared: ty,
                         expression: value,
                         is_static: binding.is_meta,
                     });
                     return false;
                 }
+                if !pending.is_empty() {
+                    checks.insert(*statement, std::mem::take(&mut pending));
+                }
                 true
             });
+            // Every generated input list ends with a result binding or ().
+            // Do not silently discard a detached check on malformed output.
+            if !pending.is_empty() {
+                return Err(expression.span);
+            }
         }
-        checks
+        Ok(checks)
     }
 }

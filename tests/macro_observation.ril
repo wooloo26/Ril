@@ -68,3 +68,86 @@ fn f() @no(io, ctl, panic) -> int { macro(ignore(quote(Read::fetch()))) }
 
 -- @case unused_consuming_expression_cannot_discharge_an_obligation compile-fail E0625
 fn f(ticket: Ticket) -> int { macro(ignore(quote(finish(ticket)))) }
+
+-- @case later_observation_sees_strict_consumption compile-fail E0549
+quote fn observe(first: int, expression: quote<int>) -> int { first }
+fn bad(ticket: Ticket) -> int {
+    macro(observe(finish(ticket), quote(finish(ticket))))
+}
+
+-- @case observation_in_an_initializer_sees_earlier_strict_inputs compile-fail E0549
+quote fn observe(first: int, expression: quote<int>) -> int { first }
+fn bad(ticket: Ticket) -> int {
+    let value = macro(observe(finish(ticket), quote(finish(ticket))))
+    value
+}
+
+-- @case later_observation_sees_reserved_inputs compile-fail E0549
+quote fn observe(ticket: Ticket, expression: quote<int>, last: int) -> int {
+    finish(ticket) + last
+}
+fn bad(ticket: Ticket) -> int {
+    macro(observe(ticket, quote(finish(ticket)), 0))
+}
+
+-- @case consecutive_observations_preserve_their_place_in_the_argument_list compile-fail E0549
+quote fn observe(first: int, before: quote<int>, after: quote<int>) -> int { first }
+fn bad(ticket: Ticket) -> int {
+    macro(observe(finish(ticket), quote(0), quote(finish(ticket))))
+}
+
+-- @case named_observations_use_written_order run-pass backend=both
+quote fn observe(first: int, expression: quote<int>) -> int { first }
+fn main() -> () {
+    let ticket = Ticket::(42)
+    let value = macro(observe(expression: quote(finish(ticket)), first: finish(ticket)))
+    assert(value == 42)
+}
+
+-- @case body_observation_follows_strict_body_input compile-fail E0549
+quote fn observe(body: Macro::Body) -> int {
+    quote[match body {
+        quote { {let first: int} {quote(let ignored: int)} } -> quote { first }
+        _ -> Meta::compile_error("expected a value and a quotation")
+    }]
+}
+fn bad(ticket: Ticket) -> int {
+    macro(observe { {finish(ticket)} {quote(finish(ticket))} })
+}
+
+-- @case quotations_check_bounds_only_on_selected_paths run-pass backend=both
+quote fn select(valid: bool, value: quote<int>) -> int {
+    if valid { quote[value] + quote[value] } else { 0 }
+}
+fn read(values: []int, index: int) -> int {
+    macro(select(in(index, 0..len(values)), quote(values[index])))
+}
+fn main() -> () {
+    assert(read([21], 0) == 42)
+    assert(read([], 0) == 0)
+}
+
+-- @case a_protected_insertion_cannot_supply_a_proof_to_a_second_insertion compile-fail E0362
+quote fn select(valid: bool, value: quote<int>) -> int {
+    if valid { quote[value] } else { quote[value] }
+}
+fn bad(values: []int, index: int) -> int {
+    macro(select(in(index, 0..len(values)), quote(values[index])))
+}
+
+-- @case earlier_template_binding_does_not_capture_caller_name run-pass backend=both
+quote fn compare(value: int, reference: quote<str>) -> (int, str) {
+    (value, quote[reference])
+}
+fn main() -> () {
+    let value = "caller"
+    assert(macro(compare(3, quote(value))) == (3, "caller"))
+}
+
+-- @case earlier_observation_does_not_grant_a_later_proof compile-fail E0362
+quote fn read(observed: quote<()>, value: int) -> int { value }
+fn bad(values: []int, index: int) -> int {
+    macro(read(quote {
+        if !in(index, 0..len(values)) { return 0 }
+    }, values[index]))
+}

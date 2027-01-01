@@ -426,8 +426,8 @@ impl Analyzer<'_> {
     /// Check the authored expression against its caller's live authority.
     /// Only diagnostics cross the boundary. In particular, a transfer or
     /// an effect in the syntax cannot act on the enclosing computation.
-    pub(super) fn check_quoted_inputs(&mut self, ctx: &Context, ledger: &Ledger, id: ExprId) {
-        for input in self.program.hir.file(ctx.file).quoted_inputs(id) {
+    pub(super) fn check_quoted_inputs(&mut self, ctx: &Context, ledger: &Ledger, item: StmtId) {
+        for input in self.program.hir.file(ctx.file).quoted_inputs_before(item) {
             if input.is_static {
                 continue;
             }
@@ -713,10 +713,7 @@ impl Analyzer<'_> {
             Expr::Block {
                 statements,
                 helpers,
-            } => {
-                self.check_quoted_inputs(ctx, ledger, id);
-                self.check_block_expr(ctx, ledger, statements, helpers, span)
-            }
+            } => self.check_block_expr(ctx, ledger, statements, helpers, span),
             Expr::Derive {
                 base, draft, body, ..
             } => self.check_derive_expr(ctx, ledger, *base, draft, *body, span),
@@ -1704,6 +1701,7 @@ impl Analyzer<'_> {
         let mut result = Datum::default();
         let mut first_ctl_span: Option<Span> = None;
         for (i, &item) in statements.iter().enumerate() {
+            self.check_quoted_inputs(&local_ctx, ledger, item);
             let is_tail = i + 1 == statements.len();
             let block_exit = ExitContext {
                 prior_slots: &prior,

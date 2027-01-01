@@ -460,6 +460,7 @@ impl Checker<'_> {
         for (idx, &item) in statements.iter().enumerate() {
             let last = idx + 1 == statements.len();
             let stmt_span = self.ast(env.ctx.file).stmt(item).span;
+            self.check_quoted_inputs(env, item);
             inputs.before_statement(self.hir, env, stmt_span);
             if matches!(
                 self.ast(env.ctx.file).stmt(item).value.kind,
@@ -737,6 +738,22 @@ impl Checker<'_> {
         handled
     }
 
+    fn check_quoted_inputs(&mut self, env: &Env, item: StmtId) {
+        // A quotation is checked in a fork. It is never executed and cannot
+        // donate effects, reachability changes or proofs to its caller.
+        for check in self.hir.file(env.ctx.file).quoted_inputs_before(item) {
+            let mut scope = env.clone();
+            let expected_input = self.type_expr(&mut scope, check.declared);
+            // Bounds and call-site refinements are proved on the path where
+            // this input is inserted, after guards have established facts.
+            scope.flags.observing_input = !check.is_static;
+            if check.is_static {
+                scope.ctx.phase = crate::check::Phase::MetaValue;
+            }
+            self.expect(&mut scope, check.expression, &expected_input);
+        }
+    }
+
     pub(super) fn check_block(
         &mut self,
         env: &mut Env,
@@ -788,6 +805,7 @@ impl Checker<'_> {
         for (idx, &item) in statements.iter().enumerate() {
             let last = idx + 1 == statements.len();
             let stmt_span = self.ast(env.ctx.file).stmt(item).span;
+            self.check_quoted_inputs(env, item);
             inputs.before_statement(self.hir, env, stmt_span);
             if matches!(
                 self.ast(env.ctx.file).stmt(item).value.kind,

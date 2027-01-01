@@ -24,13 +24,6 @@ impl Walk<'_> {
 
     pub(super) fn expr(&mut self, id: ExprId) {
         let node = self.ast.expr(id);
-        let file = self.program.file(node.span.file);
-        if !file.quote_checks.is_empty() {
-            for check in file.quoted_inputs(id).to_vec() {
-                self.ty(check.declared);
-                self.expr(check.expression);
-            }
-        }
         match &node.value {
             Expr::Path(path) => self.path(path),
             Expr::Block {
