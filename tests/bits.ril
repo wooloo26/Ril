@@ -228,3 +228,11 @@ quote fn unbounded(value: int) -> int {
     macro(bits(value) { value })
 }
 fn invalid(value: int) -> int { macro(unbounded(value)) }
+
+-- @case generated_layout_name_can_come_from_a_splice run-pass backend=both
+quote fn expand(byte: U8, meta layout: str) -> U8 {
+    macro(quote[Macro::identifier(layout)](byte) { byte })
+}
+fn main() -> () {
+    assert(macro(expand(27, "bits")) == 27)
+}

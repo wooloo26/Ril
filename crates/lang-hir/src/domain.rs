@@ -82,15 +82,32 @@ impl File {
     /// expanded. Do not start a speculative check if no such tokens exist.
     pub fn may_request_widths(&self) -> bool {
         use lang_syntax::lexer::Kw;
-        self.tokens()
+        let mut tokens = self
+            .tokens()
             .iter()
-            .any(|token| token.kind == Kind::Keyword(Kw::Macro))
-            && (!self.layout_planners.is_empty()
-                || self.tokens().iter().any(|token| {
-                    matches!(token.kind, Kind::Ident(_))
-                        && crate::expansion::imports::prelude_macros()
-                            .contains_key(token.text(self.source()))
-                }))
+            .filter(|token| token.kind != Kind::Newline);
+        while let Some(token) = tokens.next() {
+            if token.kind != Kind::Keyword(Kw::Macro) {
+                continue;
+            }
+            let mut path = tokens.clone();
+            if path.next().is_none_or(|open| open.kind != Kind::LParen) {
+                continue;
+            }
+            // A splice can supply the whole callee name. Only the ordinary
+            // expansion round can determine which declaration it selects.
+            if !self.layout_planners.is_empty()
+                || path.next().is_some_and(|name| {
+                    name.kind == Kind::Keyword(Kw::Quote)
+                        || matches!(name.kind, Kind::Ident(_))
+                            && crate::expansion::imports::prelude_macros()
+                                .contains_key(name.text(self.source()))
+                })
+            {
+                return true;
+            }
+        }
+        false
     }
 
     pub fn begin_layout_probe(&mut self, planner: Planner) {
