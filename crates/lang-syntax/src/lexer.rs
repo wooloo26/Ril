@@ -47,6 +47,7 @@ pub enum Kw {
     In,
     Let,
     Loop,
+    Macro,
     Match,
     Meta,
     Mut,
@@ -89,6 +90,7 @@ impl Kw {
             "in" => Some(Self::In),
             "let" => Some(Self::Let),
             "loop" => Some(Self::Loop),
+            "macro" => Some(Self::Macro),
             "match" => Some(Self::Match),
             "meta" => Some(Self::Meta),
             "mut" => Some(Self::Mut),
@@ -125,6 +127,7 @@ impl Kw {
             Self::In => "in",
             Self::Let => "let",
             Self::Loop => "loop",
+            Self::Macro => "macro",
             Self::Match => "match",
             Self::Meta => "meta",
             Self::Mut => "mut",
@@ -149,9 +152,14 @@ impl Kw {
             Self::Eff | Self::Ffi | Self::Fn | Self::Let | Self::Sub | Self::Type | Self::Var => {
                 KwSemanticRole::Declaration
             }
-            Self::Pub | Self::Pkg | Self::Meta | Self::Mut | Self::Ref | Self::New | Self::Via => {
-                KwSemanticRole::Modifier
-            }
+            Self::Pub
+            | Self::Pkg
+            | Self::Macro
+            | Self::Meta
+            | Self::Mut
+            | Self::Ref
+            | Self::New
+            | Self::Via => KwSemanticRole::Modifier,
             Self::As
             | Self::Leave
             | Self::Onward
@@ -213,8 +221,8 @@ impl Prim {
 
 pub const KEYWORDS: &[&str] = &[
     "as", "defer", "derive", "eff", "else", "ffi", "fn", "if", "in", "leave", "let", "loop",
-    "match", "meta", "mut", "new", "onward", "per", "pkg", "pub", "recur", "ref", "return", "sub",
-    "type", "use", "var", "via", "where", "with",
+    "macro", "match", "meta", "mut", "new", "onward", "per", "pkg", "pub", "recur", "ref",
+    "return", "sub", "type", "use", "var", "via", "where", "with",
 ];
 
 pub const PRIMITIVES: &[&str] = &["bool", "int", "f32", "f64", "str", "bytes", "never"];

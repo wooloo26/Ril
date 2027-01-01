@@ -528,6 +528,7 @@ impl Analyzer<'_> {
                 | Expr::Literal(_)
                 | Expr::Quote(_)
                 | Expr::Accessor(_)
+                | Expr::Macro(_)
                 | Expr::Hole => false,
             }
         }
@@ -555,6 +556,7 @@ impl Analyzer<'_> {
                 | StmtKind::ForeignUse { .. }
                 | StmtKind::ModuleForbids(_)
                 | StmtKind::Import(_)
+                | StmtKind::Macro(_)
                 | StmtKind::Error => false,
             }
         }

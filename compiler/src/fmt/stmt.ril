@@ -8,9 +8,11 @@ use pkg/ast/ids
 use pkg/ast/ids::(StmtId, Visibility)
 use pkg/ast/nodes::(
     Binding,
+    Expr,
     Handler,
     Import,
     ImportTarget,
+    MacroExpression,
     StmtKind,
     WhereProof,
     WhereProofKind,
@@ -285,7 +287,16 @@ pkg fn print_stmt(id: StmtId) @Fmt -> DocId {
     let stmt = spanned._.value
     let mut parts: []DocId = []
 
-    if len(stmt.attrs) > 0 {
+    if let StmtKind::Function(function) = stmt.kind &&
+        let Some(body) = function.body &&
+        let Expr::Macro(MacroExpression::FunctionBody(..)) = Arena::expr(Fmt::ast(), body)._.value {
+        return Context::macro_syntax(stmt_span)
+    }
+    let has_macro_body = match stmt.kind {
+        StmtKind::Macro(_) -> true
+        _ -> false
+    }
+    if !has_macro_body && len(stmt.attrs) > 0 {
         let attrs_doc = Decl::print_meta_attrs(stmt_span._.start, stmt_span._.end, stmt.attrs)
         Array::push(mut parts, attrs_doc)
         Array::push(mut parts, Context::hard_line())
@@ -293,6 +304,7 @@ pkg fn print_stmt(id: StmtId) @Fmt -> DocId {
 
     let vis = print_visibility(stmt.visibility)
     let body = match stmt.kind {
+        StmtKind::Macro(_) -> Context::macro_syntax(stmt_span)
         StmtKind::Function(fun) -> Decl::print_function(vis, fun, stmt_span)
         StmtKind::TypeDeclStmt(td) -> Decl::print_type_decl(vis, td, stmt_span)
         StmtKind::Effect(name, rep_vis, is_ctl, generics, operations) ->

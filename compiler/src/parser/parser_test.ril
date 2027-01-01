@@ -2,8 +2,16 @@
 
 use std/test
 use pkg/ast/arena
-use pkg/ast/ids::(Mode)
-use pkg/ast/nodes::(Expr, StmtKind, TypeDefinition, TypeNode)
+use pkg/ast/ids::(Mode, StmtId)
+use pkg/ast/nodes::(
+    Expr,
+    InputKind,
+    MacroExpression,
+    MacroParameterType,
+    StmtKind,
+    TypeDefinition,
+    TypeNode,
+)
 use pkg/diag::(Code)
 use pkg/lexer
 use pkg/parser
@@ -132,6 +140,142 @@ fn parses_expressions_control_flow_handlers_and_interpolation() -> () {
     Test::assert(len(Arena::items(ast)) == 1)
     Test::assert(counts._.exprs > 10)
     Test::assert(counts._.statements >= 6)
+}
+
+meta[Test::Case]
+fn parses_macro_signatures_calls_and_domain_bodies() -> () {
+    let text = lines([
+        "pub macro fn each<Element, Fragment |> Macro::Sequence>(",
+        "    meta elements: []Element,",
+        "    generate: macro fn(meta Element) -> Fragment,",
+        ") -> Fragment {{ macro {{ macro[generate] }} }}",
+        "macro(bits) fn header(byte: U8) -> (int, int) {{ byte -> 4 | 4 }}",
+        "fn use_macro(value: int) -> int {{",
+        "    macro(Helpers::choose<int>(value, fallback: quote value + 1) {{",
+        "        then .{{ field: [1, 2] }} else macro[value]",
+        "    }})",
+        "}}",
+    ])
+    let tree = parse_ok(60, text, FileKind::Module)
+    let [definition, header, caller] = Arena::items(tree) else {
+        Test::fail("expected two declarations and a caller")
+    }
+    let StmtKind::Macro(declaration) = Arena::stmt(tree, definition)._.value.kind else {
+        Test::fail("expected a macro declaration")
+    }
+    let [elements, generator] = declaration.parameters else {
+        Test::fail("expected two parameters")
+    }
+    let MacroParameterType::Input(input) = elements.ty else {
+        Test::fail("expected static input")
+    }
+    Test::assert_eq(input.kind, InputKind::Static)
+    let MacroParameterType::Generator([parameter], _) = generator.ty else {
+        Test::fail("expected a generator")
+    }
+    Test::assert_eq(parameter.kind, InputKind::Static)
+    let StmtKind::Function(function) = Arena::stmt(tree, header)._.value.kind else {
+        Test::fail("expected a function with a domain body")
+    }
+    let Some(body) = function.body else { Test::fail("expected a body") }
+    let Expr::Macro(MacroExpression::FunctionBody(..)) = Arena::expr(tree, body)._.value else {
+        Test::fail("expected a domain body")
+    }
+    let StmtKind::Function(wrapper) = Arena::stmt(tree, caller)._.value.kind else {
+        Test::fail("expected an ordinary function")
+    }
+    let Some(block) = wrapper.body else { Test::fail("expected a body") }
+    let Expr::Block([statement], _) = Arena::expr(tree, block)._.value else {
+        Test::fail("expected a single statement")
+    }
+    let StmtKind::ExprStmt(expression) = Arena::stmt(tree, statement)._.value.kind else {
+        Test::fail("expected a tail expression")
+    }
+    let Expr::Macro(MacroExpression::Call(_, [argument, fallback], Some(_))) = Arena::expr(
+        tree,
+        expression,
+    )._.value else {
+        Test::fail("expected a call with two arguments and a domain body")
+    }
+    Test::assert(argument.quote == None && fallback.quote != None)
+}
+
+meta[Test::Case]
+fn distinguishes_nested_macro_calls_templates_and_splices() -> () {
+    let text = lines([
+        "macro fn source_of(quote value: int) -> str {{ macro {{ macro[value] }} }}",
+        "macro(outer(macro(inner(value))))",
+        "macro {{ let temporary = macro[value] }}",
+        "macro[fragment]",
+    ])
+    let tree = parse_ok(67, text, FileKind::Snippet)
+    let [definition, invocation, template, insertion] = Arena::items(tree) else {
+        Test::fail("expected a definition and three macro expressions")
+    }
+    let StmtKind::Macro(declaration) = Arena::stmt(tree, definition)._.value.kind else {
+        Test::fail("expected a standalone macro definition")
+    }
+    let [parameter] = declaration.parameters else { Test::fail("expected one parameter") }
+    let MacroParameterType::Input(input) = parameter.ty else { Test::fail("expected input") }
+    Test::assert_eq(input.kind, InputKind::Quote)
+    let MacroExpression::Call(_, [argument], None) = read_expression(invocation) else {
+        Test::fail("expected a macro invocation")
+    }
+    let Expr::Macro(MacroExpression::Call(..)) = Arena::expr(
+        tree,
+        argument.argument.value,
+    )._.value else {
+        Test::fail("expected a nested macro invocation")
+    }
+    let MacroExpression::Template(_) = read_expression(template) else {
+        Test::fail("expected a template")
+    }
+    let MacroExpression::Splice(_) = read_expression(insertion) else {
+        Test::fail("expected a splice")
+    }
+where
+    fn read_expression(statement: StmtId) -> MacroExpression {
+        let StmtKind::ExprStmt(expression) = Arena::stmt(tree, statement)._.value.kind else {
+            Test::fail("expected an expression")
+        }
+        let Expr::Macro(parsed) = Arena::expr(tree, expression)._.value else {
+            Test::fail("expected a macro")
+        }
+        parsed
+    }
+}
+
+meta[Test::Case]
+fn rejects_invalid_macro_boundaries() -> () {
+    Test::assert_eq(parse_err_code(61, "macro(bits)", FileKind::Snippet), Code::E0120)
+    Test::assert_eq(parse_err_code(62, "macro[]", FileKind::Snippet), Code::E0120)
+    Test::assert_eq(parse_err_code(63, "macro(bits {{ (x] }})", FileKind::Snippet), Code::E0123)
+    Test::assert_eq(parse_err_code(64, "macro(bits {{ [x]", FileKind::Snippet), Code::E0122)
+    Test::assert_eq(parse_err_code(65, "macro(test(quote mut x))", FileKind::Snippet), Code::E0120)
+    Test::assert_eq(parse_err_code(68, "macro()", FileKind::Snippet), Code::E0120)
+    Test::assert_eq(parse_err_code(69, "macro[-- empty\n]", FileKind::Snippet), Code::E0120)
+    Test::assert_eq(
+        parse_err_code(66, "macro fn main() -> () {{ () }}", FileKind::Module),
+        Code::E0904,
+    )
+}
+
+meta[Test::Case]
+fn recovers_the_declaration_after_a_mismatched_macro_group() -> () {
+    let text = lines([
+        "macro fn wrong(value: int) -> int {{ macro {{ (value] }} }}",
+        "fn after() -> int {{ 42 }}",
+    ])
+    let source = make_src(70, "pkg/recover.ril", text)
+    let tokens = Test::expect_ok(Lexer::lex(source))
+    let output = Parser::parse_with_recovery(source, tokens, FileKind::Module)
+    let [error] = output.diagnostics else { Test::fail("expected one delimiter diagnostic") }
+    Test::assert_eq(error._.code, Code::E0123)
+    let [_, next] = Arena::items(output.ast) else { Test::fail("expected both items") }
+    let StmtKind::Function(function) = Arena::stmt(output.ast, next)._.value.kind else {
+        Test::fail("expected the following function")
+    }
+    Test::assert_eq(function.name._.value, "after")
 }
 
 meta[Test::Case]

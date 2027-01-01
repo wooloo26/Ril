@@ -608,6 +608,7 @@ impl Walk<'_> {
                     );
                 }
             }
+            Expr::Macro(_) => self.report(Code::E0810, node.span, "unexpanded macro expression"),
             Expr::Literal(_) | Expr::Unit | Expr::Hole => {}
         }
     }
@@ -682,6 +683,7 @@ impl Walk<'_> {
                         | StmtKind::ForeignUse { .. }
                         | StmtKind::ModuleForbids(_)
                         | StmtKind::Import(_)
+                        | StmtKind::Macro(_)
                         | StmtKind::Error => {}
                     }
                 }

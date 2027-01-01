@@ -1592,6 +1592,7 @@ impl Checker<'_> {
             | syntax::Expr::Meta(_)
             | syntax::Expr::Accessor(_)
             | syntax::Expr::Transfer { value: None, .. }
+            | syntax::Expr::Macro(_)
             | syntax::Expr::Hole => {}
         }
     }

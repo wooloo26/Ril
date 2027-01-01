@@ -61,6 +61,7 @@ pkg fn print_expr(id: ExprId) @Fmt -> DocId {
     let pdepth = Tokens::paren_depth(Fmt::tokens(), sp, self_is_parens)
 
     let doc = match expr {
+        Expr::Macro(_) -> return Context::macro_syntax(sp)
         Expr::PathExpr(path) -> Ty::print_path(path)
         Expr::Unit -> Context::text("()")
         Expr::LiteralExpr(lit) -> print_expr_literal(lit, sp)

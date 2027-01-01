@@ -1009,7 +1009,8 @@ fn walk_stmt(
                 );
             }
         }
-        StmtKind::ModuleForbids(_) | StmtKind::Import(_) | StmtKind::Error => {}
+        StmtKind::ModuleForbids(_) | StmtKind::Import(_) | StmtKind::Macro(_) | StmtKind::Error => {
+        }
     }
 }
 

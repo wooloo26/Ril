@@ -33,6 +33,7 @@ use pkg/diag::(Code, Diagnostic)
 use pkg/parser/control
 use pkg/parser/cursor::(FileKind)
 use pkg/parser/lookahead
+use pkg/parser/macros
 use pkg/parser/parse_expr
 use pkg/parser/parse_path
 use pkg/parser/parse_stmt
@@ -80,6 +81,7 @@ pkg fn parse_function(
     operation: bool,
     is_with: bool,
     write_mode: Mode,
+    function_macro: ?Path = None,
 ) @Parser -> !<Function, Diagnostic> {
     ^State::require_text("fn")
     let name = ^State::parse_name(Some(Word::Value), false)
@@ -133,16 +135,18 @@ pkg fn parse_function(
         ([], [])
     }
     let signature = Signature.{ where_proofs, ..base_sig }
-    let body = if State::is_text("{{") && !operation {
-        let block = ^Control::parse_block()
-        let is_empty_iface_block = !is_meta && Parser::kind() == FileKind::Interface &&
-            match Parser::expr(block)._.value {
-                Expr::Block(stmts, h) -> len(stmts) == 0 && len(h) == 0
-                _ -> false
-            }
-        if is_empty_iface_block { None } else { Some(block) }
-    } else {
-        None
+    let body = match function_macro {
+        Some(path) -> Some(^Macros::function_body(path))
+        None if State::is_text("{{") && !operation -> {
+            let block = ^Control::parse_block()
+            let is_empty_iface_block = !is_meta && Parser::kind() == FileKind::Interface &&
+                match Parser::expr(block)._.value {
+                    Expr::Block(stmts, h) -> len(stmts) == 0 && len(h) == 0
+                    _ -> false
+                }
+            if is_empty_iface_block { None } else { Some(block) }
+        }
+        None -> None
     }
     Ok(Function.{ name, is_meta, is_with, write_mode, generics, signature, helpers, body })
 }

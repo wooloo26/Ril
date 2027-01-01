@@ -644,6 +644,7 @@ impl Program {
                 | StmtKind::With(_)
                 | StmtKind::WithCall { .. }
                 | StmtKind::Expr(_)
+                | StmtKind::Macro(_)
                 | StmtKind::Error => {
                     continue;
                 }

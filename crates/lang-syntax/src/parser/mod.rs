@@ -1,5 +1,8 @@
+const MAX_DEPTH: usize = 96;
+
 mod decl;
 mod expr;
+mod macros;
 mod pattern;
 mod types;
 
@@ -49,7 +52,8 @@ pub fn infer_file_kind(source: &SourceFile, tokens: &[Token]) -> FileKind {
                 brace_depth = brace_depth.saturating_sub(1);
                 prev_was_meta = false;
             }
-            Kind::Keyword(Kw::Meta | Kw::With | Kw::Mut | Kw::Ref | Kw::Type) | Kind::Caret
+            Kind::Keyword(Kw::Macro | Kw::Meta | Kw::With | Kw::Mut | Kw::Ref | Kw::Type)
+            | Kind::Caret
                 if at_top =>
             {
                 prev_was_meta = true;
@@ -770,7 +774,7 @@ impl<'a> Parser<'a> {
     }
 
     fn nested<T>(&mut self, parse: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
-        if self.depth == 96 {
+        if self.depth == MAX_DEPTH {
             return Err(self.unexpected("source nesting exceeds the parser limit"));
         }
         self.depth += 1;

@@ -671,3 +671,59 @@ let v = a<b> > 1
 -- @case generic_angle_ambiguous_in_condition compile-fail E0120
 fn f() -> () { if a < b >> 1 { () } }
 -- ^ E0120
+
+-- @case macro_template_signature_and_body compile-pass stage=parse
+macro fn twice(value: int) -> (int, int) {
+    macro { (value, value) }
+}
+fn use_twice(value: int) -> (int, int) { macro(twice(value)) }
+
+-- @case macro_generators_and_nested_patterns compile-pass stage=parse
+pub macro fn each<Element, Fragment |> Macro::Sequence>(
+    meta elements: []Element,
+    generate: macro fn(meta Element) -> Fragment,
+) -> Fragment {
+    per elements as element, macro {} as previous {
+        let current = generate(element)
+        macro { macro[previous] macro[current] }
+    }
+}
+macro fn fallback(body: Macro::Body) -> int {
+    match body {
+        macro { {let hit: ?int} else macro[let miss: int] } -> macro { hit ?? macro[miss] }
+        _ -> Meta::compile_error("invalid fallback")
+    }
+}
+
+-- @case macro_function_domain_and_explicit_inputs compile-pass stage=parse
+macro(bits) fn unpack(header: U8) -> (0..2, 0..8, 0..16) {
+    header -> 1 | 3 | 4
+}
+fn combine(first: U8, second: U8) -> U8 {
+    macro(bits(first, another: second) { xor (first | another)[4..12] {first} })
+}
+
+-- @case macro_quoted_value_and_callee compile-pass stage=parse
+macro fn source_of(quote value: int) -> str {
+    let source = Meta::source(value)
+    macro { source }
+}
+fn show() -> str { macro(source_of(quote read())) }
+
+-- @case macro_empty_splice compile-fail E0120 stage=parse
+fn bad() -> int { macro[] }
+
+-- @case macro_invocation_needs_parameters_or_body compile-fail E0120 stage=parse
+fn bad() -> int { macro(read) }
+
+-- @case macro_not_runtime_entry compile-fail E0904 stage=parse
+macro fn main() -> int { macro { 0 } }
+
+-- @case macro_mismatched_group compile-fail E0123 stage=parse
+macro fn bad() -> int { macro { (1] } }
+
+-- @case macro_comment_only_splice compile-fail E0120 stage=parse
+fn bad() -> int {
+    macro[-- no fragment
+    ]
+}

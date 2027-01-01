@@ -270,6 +270,7 @@ pub type Binding = .{
 
 pub type sum StmtKind {
     Function(Function)
+    Macro(MacroDefinition)
     TypeDeclStmt(TypeDecl)
     Effect(Name, RepVisibility, bool, []GenericParam, []StmtId)
     EffectAlias(Name, []GenericParam, []Path)
@@ -283,6 +284,39 @@ pub type sum StmtKind {
     WithCall(ExprId, ?PatternId)
     ExprStmt(ExprId)
     Error
+}
+
+-- The source span of each balanced group retains its original DSL spelling.
+pub type sum InputKind {
+    Value
+    Static
+    Quote
+}
+
+pub type InputType = .{ kind: InputKind, ty: TypeId }
+
+pub type sum MacroParameterType {
+    Input(InputType)
+    Generator([]InputType, TypeId)
+}
+
+pub type MacroParameter = .{ name: Name, ty: MacroParameterType }
+
+pub type MacroDefinition = .{
+    name: Name,
+    generics: []GenericParam,
+    parameters: []MacroParameter,
+    result: TypeId,
+    body: Span,
+}
+
+pub type MacroArgument = .{ quote: ?Span, argument: Argument }
+
+pub type sum MacroExpression {
+    Call(Path, []MacroArgument, ?Span)
+    FunctionBody(Path, Span)
+    Template(Span)
+    Splice(Span)
 }
 
 -- Field inside a record type `.{ ... }`.
@@ -408,6 +442,7 @@ pub type ValueField = .{
 
 pub type sum Expr {
     PathExpr(Path)
+    Macro(MacroExpression)
     Unit
     LiteralExpr(Literal)
     Interpolated([]StringPart)

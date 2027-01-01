@@ -193,6 +193,24 @@ pub fn walk_stmt<'ast, V: AstVisitor<'ast> + ?Sized>(v: &mut V, ast: &'ast Ast, 
                 v.visit_path(ast, forbid);
             }
         }
+        StmtKind::Macro(definition) => {
+            use crate::macro_syntax::MacroParameterType;
+            for generic in &definition.generics {
+                v.visit_generic_param(ast, generic);
+            }
+            for parameter in &definition.parameters {
+                match &parameter.ty {
+                    MacroParameterType::Input(input) => v.visit_ty(ast, input.ty),
+                    MacroParameterType::Generator { inputs, result } => {
+                        for input in inputs {
+                            v.visit_ty(ast, input.ty);
+                        }
+                        v.visit_ty(ast, *result);
+                    }
+                }
+            }
+            v.visit_ty(ast, definition.result);
+        }
         StmtKind::Import(_) | StmtKind::Error => {}
         StmtKind::Binding(binding) => v.visit_binding(ast, binding),
         StmtKind::Defer { body, .. } => v.visit_expr(ast, *body),
@@ -330,6 +348,19 @@ pub fn walk_handler<'ast, V: AstVisitor<'ast> + ?Sized>(
 pub fn walk_expr<'ast, V: AstVisitor<'ast> + ?Sized>(v: &mut V, ast: &'ast Ast, id: ExprId) {
     match &ast.expr(id).value {
         Expr::Path(path) => v.visit_path(ast, path),
+        Expr::Macro(expression) => {
+            use crate::macro_syntax::MacroExpression;
+            match expression.as_ref() {
+                MacroExpression::Call(call) => {
+                    v.visit_path(ast, &call.path);
+                    for input in &call.arguments {
+                        v.visit_expr(ast, input.argument.value);
+                    }
+                }
+                MacroExpression::FunctionBody { path, .. } => v.visit_path(ast, path),
+                MacroExpression::Template(_) | MacroExpression::Splice(_) => {}
+            }
+        }
         Expr::Unit | Expr::Literal(_) | Expr::Hole => {}
         Expr::Interpolated(parts) => {
             for part in parts {

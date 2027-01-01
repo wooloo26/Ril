@@ -211,6 +211,7 @@ impl Analyzer<'_> {
             | StmtKind::EffectAlias { .. }
             | StmtKind::ModuleForbids(_)
             | StmtKind::Import(_)
+            | StmtKind::Macro(_)
             | StmtKind::Error => {}
         }
         Datum::default()
@@ -806,7 +807,7 @@ impl Analyzer<'_> {
             }
             Expr::Meta(inner) => self.eval_meta_access(ctx, *inner, span),
             Expr::Accessor(segments) => self.check_accessor_expr(ctx, ledger, segments, span),
-            Expr::Quote(_) | Expr::Literal(_) | Expr::Unit => Datum::default(),
+            Expr::Quote(_) | Expr::Literal(_) | Expr::Unit | Expr::Macro(_) => Datum::default(),
             Expr::Hole => {
                 if ctx.reachable && !ctx.probing_defer {
                     self.record_hole_access(ctx, ledger, span);

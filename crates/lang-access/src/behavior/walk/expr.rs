@@ -61,6 +61,7 @@ impl<'a> Collector<'a> {
             | Expr::Quote(_)
             | Expr::Meta(_)
             | Expr::Accessor(_)
+            | Expr::Macro(_)
             | Expr::Hole => {}
             Expr::Interpolated(parts) => {
                 for part in parts {

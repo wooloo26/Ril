@@ -953,6 +953,7 @@ impl Checker<'_> {
             | Expr::Path(_)
             | Expr::Unit
             | Expr::Quote(_)
+            | Expr::Macro(_)
             | Expr::Hole
             | Expr::Closure { .. }
             | Expr::Accessor(_) => Some(()),

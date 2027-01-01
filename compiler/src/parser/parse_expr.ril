@@ -24,6 +24,7 @@ use pkg/parser/control
 use pkg/parser/cursor
 use pkg/parser/decl
 use pkg/parser/lookahead
+use pkg/parser/macros
 use pkg/parser/parse_path
 use pkg/parser/pat
 use pkg/parser/state
@@ -469,7 +470,7 @@ pkg fn has_word_before_colon() @Parser -> bool {
     has_word && next_colon
 }
 
-fn parse_argument() @Parser -> !<Argument, Diagnostic> {
+pkg fn parse_argument() @Parser -> !<Argument, Diagnostic> {
     let name = if has_word_before_colon() {
         let n = ^State::parse_name(Some(Word::Value), false)
         ^State::require_text(":")
@@ -559,6 +560,9 @@ pkg fn is_literal_kind(k: Kind) -> bool {
 
 pkg fn parse_atom(context: ExprContext) @Parser -> !<ExprId, Diagnostic> {
     let start = State::cur_span()
+    if State::at_kind(Kind::Keyword(Kw::Macro)) {
+        return Macros::expression()
+    }
     if context._.static_only {
         let k = State::current()._.kind
         let expr = match k {

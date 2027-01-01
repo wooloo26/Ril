@@ -296,6 +296,7 @@ impl<'a> Collector<'a> {
                 | StmtKind::EffectAlias { .. }
                 | StmtKind::ModuleForbids(_)
                 | StmtKind::Import(_)
+                | StmtKind::Macro(_)
                 | StmtKind::Error => {}
             }
         }
@@ -726,6 +727,7 @@ fn stmt_contains_transfer(ast: &Ast, stmt_id: StmtId) -> bool {
         | StmtKind::EffectAlias { .. }
         | StmtKind::ModuleForbids(_)
         | StmtKind::Import(_)
+        | StmtKind::Macro(_)
         | StmtKind::Error => false,
         StmtKind::Binding(binding) => {
             binding
@@ -762,6 +764,7 @@ pub(super) fn expr_contains_transfer(ast: &Ast, expr_id: ExprId) -> bool {
         | Expr::Meta(_)
         | Expr::Accessor(_)
         | Expr::Closure { .. }
+        | Expr::Macro(_)
         | Expr::Hole => false,
         Expr::Interpolated(parts) => parts.iter().any(|p| match p {
             StringPart::Text(_) => false,

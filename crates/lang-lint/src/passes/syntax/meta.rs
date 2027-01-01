@@ -307,7 +307,8 @@ fn walk_stmt(ctx: &mut LintContext<'_>, env: SyntaxEnv<'_>, stmt_id: StmtId, in_
         }
         StmtKind::WithCall { call, .. } => walk_expr(ctx, env, *call, in_meta),
         StmtKind::Expr(e) => walk_expr(ctx, env, *e, in_meta),
-        StmtKind::Import(_) | StmtKind::ModuleForbids(_) | StmtKind::Error => {}
+        StmtKind::Import(_) | StmtKind::ModuleForbids(_) | StmtKind::Macro(_) | StmtKind::Error => {
+        }
     }
 }
 
@@ -843,6 +844,7 @@ fn walk_expr(ctx: &mut LintContext<'_>, env: SyntaxEnv<'_>, expr_id: ExprId, in_
         | Expr::Literal(_)
         | Expr::Accessor(_)
         | Expr::Transfer { value: None, .. }
+        | Expr::Macro(_)
         | Expr::Hole => {}
     }
 }

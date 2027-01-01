@@ -38,17 +38,21 @@ fn kind_arg(kind: FileKind) -> &'static str {
 }
 
 /// Canonical dual-lane 32-bit FNV-1a structural AST hasher matching `compiler/src/ast/hash.ril`.
-struct AstHasher {
+struct AstHasher<'source> {
+    source: &'source SourceFile,
+    tokens: &'source [lexer::Token],
     compare_layout: bool,
     h1: u64,
     h2: u64,
 }
 
-impl AstHasher {
+impl<'source> AstHasher<'source> {
     const MASK: u64 = 0xFFFF_FFFF;
 
-    const fn new() -> Self {
+    const fn new(source: &'source SourceFile, tokens: &'source [lexer::Token]) -> Self {
         Self {
+            source,
+            tokens,
             h1: 2_166_136_261,
             compare_layout: true,
             h2: 3_326_293_297,
@@ -524,6 +528,23 @@ impl AstHasher {
         }
     }
 
+    fn hash_macro_tokens(&mut self, span: Span) {
+        let start = self
+            .tokens
+            .partition_point(|token| token.span.start < span.start);
+        let tokens = self
+            .tokens
+            .get(start..)
+            .unwrap_or_default()
+            .iter()
+            .take_while(|token| token.span.end <= span.end)
+            .filter(|token| !matches!(token.kind, lexer::Kind::Eof | lexer::Kind::Newline));
+        self.mix(tokens.clone().count());
+        for &token in tokens {
+            self.mix_str(token.text(self.source));
+        }
+    }
+
     fn hash_stmt(&mut self, ast: &Ast, id: StmtId) {
         let node = ast.stmt(id);
         self.mix_span(node.span);
@@ -531,6 +552,10 @@ impl AstHasher {
         self.mix_vis(st.visibility);
         self.hash_exprs(ast, &st.attrs);
         match &st.kind {
+            StmtKind::Macro(_) => {
+                self.mix(16);
+                self.hash_macro_tokens(node.span);
+            }
             StmtKind::Function(f) => {
                 self.mix(1);
                 self.mix_name(&f.name);
@@ -983,6 +1008,15 @@ impl AstHasher {
             self.mix(ast.navigation_chain(id).map_or(0, |(_, steps)| steps.len()));
         }
         match &node.value {
+            Expr::Macro(expression) => {
+                self.mix(43);
+                if let lang_syntax::macro_syntax::MacroExpression::FunctionBody { path, .. } =
+                    expression.as_ref()
+                {
+                    self.hash_path(ast, path);
+                }
+                self.hash_macro_tokens(node.span);
+            }
             Expr::Path(p) => {
                 self.mix(1);
                 self.hash_path(ast, p);
@@ -1556,8 +1590,8 @@ impl AstHasher {
     }
 }
 
-fn hash_ast(ast: &Ast) -> String {
-    let mut h = AstHasher::new();
+fn hash_ast(ast: &Ast, source: &SourceFile, tokens: &[lexer::Token]) -> String {
+    let mut h = AstHasher::new(source, tokens);
     h.hash_stmts(ast, &ast.items);
     h.finish()
 }
@@ -1591,7 +1625,7 @@ fn run_rust_frontend(label: &str, bytes: &[u8], kind: Option<FileKind>) -> Outco
         Ok(ast) => Outcome::Ok {
             tokens: lexed.tokens.len(),
             items: ast.items.len(),
-            ast_hash: hash_ast(&ast),
+            ast_hash: hash_ast(&ast, &source, &lexed.tokens),
         },
         Err(_) => Outcome::ParseErr,
     }
@@ -1728,7 +1762,7 @@ fn rust_and_self_hosted_frontends_match_across_repo_and_language_suites() {
 fn semantic_hash(src: &SourceFile, kind: FileKind) -> Option<String> {
     let tokens = lexer::lex(src).ok()?;
     let ast = parser::parse(src, &tokens, kind).ok()?;
-    let mut hasher = AstHasher::new();
+    let mut hasher = AstHasher::new(src, &tokens);
     hasher.compare_layout = false;
     hasher.hash_stmts(&ast, &ast.items);
     Some(hasher.finish())

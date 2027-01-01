@@ -1,0 +1,242 @@
+--! lint: allow(may_abort) -- recursive descent bounded by the parser nesting limit
+--! lint: allow(may_diverge) -- each group step advances the cursor
+
+-- Parse Ril signatures and arguments. A macro's domain text stays in the
+-- source file until the consumer interprets the balanced group.
+use pkg/ast/ids::ExprId
+use pkg/ast/nodes::(
+    Argument,
+    Expr,
+    InputKind,
+    InputType,
+    MacroArgument,
+    MacroDefinition,
+    MacroExpression,
+    MacroParameter,
+    MacroParameterType,
+    Path,
+)
+use pkg/diag
+use pkg/diag::(Code, Diagnostic)
+use pkg/parser/decl
+use pkg/parser/parse_expr
+use pkg/parser/parse_path
+use pkg/parser/state
+use pkg/parser/state::(Angle, Layout, Parser)
+use pkg/parser/ty
+use pkg/spans::Span
+use pkg/token::(IdentKind, Kind, Word)
+
+fn closing_delimiter(kind: Kind) -> ?(Kind, str) {
+    match kind {
+        Kind::LeftParen -> Some(Kind::RightParen, ")")
+        Kind::LeftBracket -> Some(Kind::RightBracket, "]")
+        Kind::LeftBrace | Kind::DotLeftBrace -> Some(Kind::RightBrace, "}}")
+        Kind::StringStart -> Some(Kind::StringEnd, "\"")
+        Kind::InterpolationStart -> Some(Kind::InterpolationEnd, "}}")
+        _ -> None
+    }
+}
+
+fn token_group() @Parser -> !<Span, Diagnostic> {
+    let guard = ^State::enter_nested()
+    defer State::exit_nested(guard)
+    let Some(closing, spelling) = closing_delimiter(State::current()._.kind) else {
+        return Err(State::unexpected("expected a macro delimiter"))
+    }
+    let opening = State::bump_span()
+    loop @diverge {
+        let kind = State::current()._.kind
+        if kind == closing {
+            State::bump_span()
+            return Ok(State::join_last(opening))
+        }
+        if closing_delimiter(kind) != None {
+            ^token_group()
+            recur()
+        }
+        match kind {
+            Kind::Eof ->
+                return Err(Diag::error(
+                    Code::E0122,
+                    opening,
+                    "unclosed macro delimiter, expected '{spelling}'",
+                ))
+            | Kind::RightParen
+            | Kind::RightBracket
+            | Kind::RightBrace
+            | Kind::StringEnd
+            | Kind::InterpolationEnd -> {
+                let diagnostic = Diag::error(
+                    Code::E0123,
+                    State::cur_span(),
+                    "mismatched macro delimiter, expected '{spelling}'",
+                )
+                if !Parser::recover() { return Err(diagnostic) }
+                Parser::push_diag(diagnostic)
+                State::bump_span()
+                return Ok(State::join_last(opening))
+            }
+            _ -> {
+                State::bump_span()
+                recur()
+            }
+        }
+    }
+}
+
+fn input_kind(named: bool) @Parser -> InputKind {
+    match {
+        State::eat_text("meta") -> InputKind::Static
+        State::is_text("quote") && (!named || State::next_text() != ":") -> {
+            State::bump_span()
+            InputKind::Quote
+        }
+        _ -> InputKind::Value
+    }
+}
+
+fn parameter() @Parser -> !<MacroParameter, Diagnostic> {
+    let kind = input_kind(true)
+    let name = ^State::parse_name(Some(Word::Value), false)
+    ^State::require_text(":")
+    State::skip_lines()
+    let ty = if State::eat_text("macro") {
+        if kind != InputKind::Value {
+            return Err(Diag::error(
+                Code::E0120,
+                State::last_span(),
+                "macro generators take no parameter modifier",
+            ))
+        }
+        ^State::require_text("fn")
+        ^State::open_delim("(", ")", Layout::List)
+        let inputs = ^State::parse_list(")", \-> {
+            let input = input_kind(false)
+            Ok(InputType.{ kind: input, ty: ^Ty::parse_ty() })
+        })
+        ^State::require_text("->")
+        State::skip_lines()
+        MacroParameterType::Generator(inputs, ^Ty::parse_ty())
+    } else {
+        MacroParameterType::Input(InputType.{ kind, ty: ^Ty::parse_ty() })
+    }
+    Ok(MacroParameter.{ name, ty })
+}
+
+pkg fn definition() @Parser -> !<MacroDefinition, Diagnostic> {
+    ^State::require_text("macro")
+    ^State::require_text("fn")
+    let name = ^State::parse_name(Some(Word::Value), false)
+    if name._.value == "main" {
+        return Err(Diag::error(Code::E0904, name._.span, "main must be an ordinary function"))
+    }
+    let generics = ^ParsePath::parse_generics()
+    ^State::open_delim("(", ")", Layout::List)
+    let parameters = ^State::parse_list(")", parameter)
+    State::skip_lines()
+    ^State::require_text("->")
+    State::skip_lines()
+    let result = ^Ty::parse_ty()
+    State::skip_lines()
+    if !State::at_kind(Kind::LeftBrace) {
+        return Err(State::unexpected("expected a macro definition body"))
+    }
+    let body = ^token_group()
+    Ok(MacroDefinition.{ name, generics, parameters, result, body })
+}
+
+pkg fn function_prefix() @Parser -> !<?Path, Diagnostic> {
+    if !State::is_text("macro") || State::next_text() != "(" { return Ok(None) }
+    let checkpoint = State::checkpoint()
+    defer? State::rollback(checkpoint)
+    State::bump_span()
+    ^State::open_delim("(", ")", Layout::List)
+    State::skip_lines()
+    let Ok(path) = ParsePath::parse_path(Angle::TypeAngle, false) else { return Ok(None) }
+    State::skip_lines()
+    if !State::at_kind(Kind::RightParen) { return Ok(None) }
+    ^State::close_delim(")")
+    State::skip_lines()
+    if !Decl::is_fn_decl_start_at(Parser::pos()) { return Ok(None) }
+    State::commit(checkpoint)
+    Ok(Some(path))
+}
+
+pkg fn function_body(path: Path) @Parser -> !<ExprId, Diagnostic> {
+    if !State::at_kind(Kind::LeftBrace) {
+        return Err(State::unexpected("expected a domain body for the function"))
+    }
+    let body = ^token_group()
+    Ok(Parser::add_expr(body, Expr::Macro(MacroExpression::FunctionBody(path, body))))
+}
+
+fn argument() @Parser -> !<MacroArgument, Diagnostic> {
+    let name = if State::at_kind(Kind::Ident(IdentKind::Value)) && State::next_text() == ":" {
+        let label = ^State::parse_name(Some(Word::Value), false)
+        ^State::require_text(":")
+        State::skip_lines()
+        Some(label)
+    } else {
+        None
+    }
+    let quote = if State::is_text("quote") &&
+        let Some(next) = State::peek_token(1) &&
+        !next._.tight_left &&
+        next._.kind != Kind::Comma &&
+        next._.kind != Kind::RightParen &&
+        next._.kind != Kind::Newline {
+        Some(State::bump_span())
+    } else {
+        None
+    }
+    let parsed = ^ParseExpr::parse_argument()
+    if parsed.name != None || quote != None && parsed.mode_span != None {
+        return Err(Diag::error(
+            Code::E0120,
+            Parser::expr(parsed.value)._.span,
+            "invalid macro argument modifier",
+        ))
+    }
+    Ok(MacroArgument.{ quote, argument: Argument.{ name, ..parsed } })
+}
+
+fn call() @Parser -> !<MacroExpression, Diagnostic> {
+    ^State::open_delim("(", ")", Layout::List)
+    State::skip_lines()
+    let path = ^ParsePath::parse_path(Angle::TypeAngle, false)
+    State::skip_lines()
+    let explicit_arguments = State::at_kind(Kind::LeftParen)
+    let arguments: []MacroArgument = if explicit_arguments {
+        ^State::open_delim("(", ")", Layout::List)
+        ^State::parse_list(")", argument)
+    } else {
+        []
+    }
+    State::skip_lines()
+    let body = if State::at_kind(Kind::LeftBrace) { Some(^token_group()) } else { None }
+    if !explicit_arguments && body == None {
+        return Err(State::unexpected("a macro call needs arguments or a domain body"))
+    }
+    State::skip_lines()
+    ^State::close_delim(")")
+    Ok(MacroExpression::Call(path, arguments, body))
+}
+
+pkg fn expression() @Parser -> !<ExprId, Diagnostic> {
+    let start = ^State::require_text("macro")
+    let parsed = match State::current()._.kind {
+        Kind::LeftParen -> ^call()
+        Kind::LeftBrace -> MacroExpression::Template(^token_group())
+        Kind::LeftBracket -> {
+            let first = State::skip_newlines_from(Parser::pos() + 1)
+            let group = ^token_group()
+            if Parser::pos() == first + 1 {
+                return Err(Diag::error(Code::E0120, group, "expected a fragment to insert"))
+            }
+            MacroExpression::Splice(group)
+        }
+        _ -> return Err(State::unexpected("expected macro call, template or splice"))
+    }
+    Ok(Parser::add_expr(State::join_last(start), Expr::Macro(parsed)))
+}

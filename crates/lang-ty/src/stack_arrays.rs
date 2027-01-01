@@ -117,6 +117,7 @@ impl TypedProgram {
                 | StmtKind::EffectAlias { .. }
                 | StmtKind::ModuleForbids(_)
                 | StmtKind::Import(_)
+                | StmtKind::Macro(_)
                 | StmtKind::Error => {}
             }
         }
@@ -444,6 +445,7 @@ impl TypedProgram {
                 | StmtKind::EffectAlias { .. }
                 | StmtKind::ModuleForbids(_)
                 | StmtKind::Import(_)
+                | StmtKind::Macro(_)
                 | StmtKind::Error => {}
             }
         }
@@ -854,6 +856,7 @@ impl TypedProgram {
             | Expr::Quote(_)
             | Expr::Meta(_)
             | Expr::Accessor(_)
+            | Expr::Macro(_)
             | Expr::Hole => true,
             Expr::Map(entries) => entries.iter().all(|&(k, v)| {
                 self.expr_stays_local(ast, k, aliases, true, hints)

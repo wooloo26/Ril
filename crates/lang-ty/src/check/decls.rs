@@ -2474,7 +2474,10 @@ impl Checker<'_> {
                     return Ty::Never;
                 }
             }
-            StmtKind::ModuleForbids(_) | StmtKind::Import(_) | StmtKind::Error => {}
+            StmtKind::ModuleForbids(_)
+            | StmtKind::Import(_)
+            | StmtKind::Macro(_)
+            | StmtKind::Error => {}
         }
         Ty::Unit
     }

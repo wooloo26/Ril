@@ -1,0 +1,223 @@
+//! Lossless boundaries shared by macro calls, templates and syntax patterns.
+//!
+//! No field is assigned a DSL meaning here. In particular a brace group may
+//! be a JSON object, an input, or literal text. Classification is up to the
+//! macro that accepts it. Spans retain comments and whitespace between tokens.
+use crate::{
+    lexer::{Kind, Token},
+    syntax::{Argument, GenericParam, Name, Path, TypeId},
+};
+use lang_source::{
+    diag::{Code, Diagnostic},
+    span::Span,
+};
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum TokenTree {
+    Token(Token),
+    Group(TokenGroup),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TokenGroup {
+    pub open: Token,
+    pub content: Vec<TokenTree>,
+    pub close: Token,
+}
+
+impl TokenTree {
+    pub fn span(&self) -> Span {
+        match self {
+            Self::Token(token) => token.span,
+            Self::Group(group) => group.span(),
+        }
+    }
+
+    pub fn flatten_into(&self, tokens: &mut Vec<Token>) {
+        match self {
+            Self::Token(token) => tokens.push(*token),
+            Self::Group(group) => {
+                tokens.push(group.open);
+                for child in &group.content {
+                    child.flatten_into(tokens);
+                }
+                tokens.push(group.close);
+            }
+        }
+    }
+}
+
+fn closing(kind: Kind) -> Option<(Kind, &'static str)> {
+    Some(match kind {
+        Kind::LParen => (Kind::RParen, ")"),
+        Kind::LBracket => (Kind::RBracket, "]"),
+        Kind::LBrace | Kind::DotLBrace => (Kind::RBrace, "}"),
+        Kind::StringStart => (Kind::StringEnd, "\""),
+        Kind::InterpolationStart => (Kind::InterpolationEnd, "}"),
+        _ => return None,
+    })
+}
+
+impl TokenGroup {
+    pub fn span(&self) -> Span {
+        self.open.span.join(self.close.span)
+    }
+
+    pub fn contents_span(&self) -> Span {
+        Span::new(
+            self.open.span.file,
+            self.open.span.end,
+            self.close.span.start,
+        )
+    }
+
+    /// Openers and closers are recognized by token kind, never by the text
+    /// inside a string. No angle-bracket speculation in a domain language.
+    pub(crate) fn parse(
+        tokens: &[Token],
+        start: usize,
+        remaining_depth: usize,
+        mut recovery: Option<&mut Vec<Diagnostic>>,
+    ) -> Result<(Self, usize), Diagnostic> {
+        let Some(open) = tokens.get(start).copied() else {
+            return Err(Diagnostic::error(
+                Code::E0121,
+                Span::default(),
+                "expected a macro delimiter",
+            ));
+        };
+        let Some((end, spelling)) = closing(open.kind) else {
+            return Err(Diagnostic::error(
+                Code::E0120,
+                open.span,
+                "expected a macro delimiter",
+            ));
+        };
+        if remaining_depth == 0 {
+            return Err(Diagnostic::error(
+                Code::E0120,
+                open.span,
+                "source nesting exceeds the parser limit",
+            ));
+        }
+        let mut content = Vec::new();
+        let mut position = start + 1;
+        while let Some(&token) = tokens.get(position) {
+            match token.kind {
+                kind if kind == end => {
+                    return Ok((
+                        Self {
+                            open,
+                            content,
+                            close: token,
+                        },
+                        position + 1,
+                    ));
+                }
+                kind if closing(kind).is_some() => {
+                    let (group, next) = Self::parse(
+                        tokens,
+                        position,
+                        remaining_depth - 1,
+                        recovery.as_deref_mut(),
+                    )?;
+                    content.push(TokenTree::Group(group));
+                    position = next;
+                }
+                Kind::Eof => break,
+                Kind::RParen
+                | Kind::RBracket
+                | Kind::RBrace
+                | Kind::StringEnd
+                | Kind::InterpolationEnd => {
+                    let error = Diagnostic::error(
+                        Code::E0123,
+                        token.span,
+                        format!("mismatched macro delimiter, expected '{spelling}'"),
+                    );
+                    let Some(reports) = recovery else {
+                        return Err(error);
+                    };
+                    // Keep the malformed pair together for source tools without
+                    // swallowing a following, independently valid declaration.
+                    reports.push(error);
+                    return Ok((
+                        Self {
+                            open,
+                            content,
+                            close: token,
+                        },
+                        position + 1,
+                    ));
+                }
+                _ => {
+                    content.push(TokenTree::Token(token));
+                    position += 1;
+                }
+            }
+        }
+        Err(Diagnostic::error(
+            Code::E0122,
+            open.span,
+            format!("unclosed macro delimiter, expected '{spelling}'"),
+        ))
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum InputKind {
+    Value,
+    Static,
+    Quote,
+}
+
+#[derive(Clone, Debug)]
+pub struct InputType {
+    pub kind: InputKind,
+    pub ty: TypeId,
+}
+
+#[derive(Clone, Debug)]
+pub enum MacroParameterType {
+    Input(InputType),
+    Generator {
+        inputs: Vec<InputType>,
+        result: TypeId,
+    },
+}
+
+#[derive(Clone, Debug)]
+pub struct MacroParameter {
+    pub name: Name,
+    pub ty: MacroParameterType,
+}
+
+#[derive(Clone, Debug)]
+pub struct MacroDefinition {
+    pub name: Name,
+    pub generics: Vec<GenericParam>,
+    pub parameters: Vec<MacroParameter>,
+    pub result: TypeId,
+    pub body: TokenGroup,
+}
+
+#[derive(Clone, Debug)]
+pub struct MacroArgument {
+    pub quote: Option<Span>,
+    pub argument: Argument,
+}
+
+#[derive(Clone, Debug)]
+pub struct MacroCall {
+    pub path: Path,
+    pub arguments: Vec<MacroArgument>,
+    pub body: Option<TokenGroup>,
+}
+
+#[derive(Clone, Debug)]
+pub enum MacroExpression {
+    Call(MacroCall),
+    FunctionBody { path: Path, body: TokenGroup },
+    Template(TokenGroup),
+    Splice(TokenGroup),
+}

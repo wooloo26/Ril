@@ -36,6 +36,26 @@ fn fmt_idempotent(src_text: str) -> str {
 }
 
 meta[Test::Case]
+fn preserves_macro_spelling_and_embedded_comments() -> () {
+    let source = lines([
+        "pub macro fn inspect(quote value: int) -> str {{",
+        "    -- A comment within a template.",
+        "    macro {{ \"name={{value}}\" }}",
+        "}}",
+        "",
+        "macro(bits) fn split(byte: U8) -> (int, int) {{ byte -> 4 | 4 }}",
+        "",
+        "fn example(value: int) -> int {{",
+        "    macro(bits {{",
+        "        -- Keep domain spacing.",
+        "        xor   {{value}}  3",
+        "    }})",
+        "}}",
+    ])
+    Test::assert_eq(fmt_idempotent(source), source)
+}
+
+meta[Test::Case]
 fn preserves_strings_tight_nominals_and_operators() -> () {
     let strings_src = lines([
         "fn demo(msg: str = \"hello\") -> str {{",

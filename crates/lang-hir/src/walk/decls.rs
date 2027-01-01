@@ -222,7 +222,7 @@ impl Walk<'_> {
                     self.local_import(import);
                 }
             }
-            StmtKind::Error => {}
+            StmtKind::Macro(_) | StmtKind::Error => {}
         }
         self.exposure = previous;
     }

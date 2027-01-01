@@ -1,0 +1,349 @@
+//! Macro input boundaries. Parse Ril arguments normally, but keep the domain
+//! body as a tree until its consumer and the expected syntax are known.
+use super::{Angle, Layout, Parser, Result};
+use crate::{
+    lexer::{IdentKind, Kind, Word},
+    macro_syntax::{
+        InputKind, InputType, MacroArgument, MacroCall, MacroDefinition, MacroExpression,
+        MacroParameter, MacroParameterType, TokenGroup,
+    },
+    syntax::{Expr, ExprId, Path},
+};
+use lang_source::diag::Code;
+
+impl Parser<'_> {
+    pub(super) fn token_group(&mut self) -> Result<TokenGroup> {
+        let (group, next) = TokenGroup::parse(
+            self.tokens,
+            self.pos,
+            super::MAX_DEPTH - self.depth,
+            self.recover.then_some(&mut self.diagnostics),
+        )?;
+        self.pos = next;
+        self.last = group.close.span;
+        Ok(group)
+    }
+
+    fn input_kind(&mut self, named: bool) -> InputKind {
+        if self.eat("meta") {
+            InputKind::Static
+        } else if self.is("quote") && (!named || self.next_text() != ":") {
+            self.bump();
+            InputKind::Quote
+        } else {
+            InputKind::Value
+        }
+    }
+
+    fn macro_parameter(&mut self) -> Result<MacroParameter> {
+        let kind = self.input_kind(true);
+        let name = self.name(Some(Word::Value), false)?;
+        self.require(":")?;
+        self.skip_lines();
+        let ty = if self.eat("macro") {
+            if kind != InputKind::Value {
+                return Err(self.error(
+                    Code::E0120,
+                    self.last,
+                    "macro generators take no parameter modifier",
+                ));
+            }
+            self.require("fn")?;
+            self.open("(", ")", Layout::List)?;
+            let inputs = self.list(")", |parser| {
+                let kind = parser.input_kind(false);
+                let ty = parser.ty()?;
+                Ok(InputType { kind, ty })
+            })?;
+            self.require("->")?;
+            self.skip_lines();
+            let result = self.ty()?;
+            MacroParameterType::Generator { inputs, result }
+        } else {
+            MacroParameterType::Input(InputType {
+                kind,
+                ty: self.ty()?,
+            })
+        };
+        Ok(MacroParameter { name, ty })
+    }
+
+    pub(super) fn macro_definition(&mut self) -> Result<MacroDefinition> {
+        self.require("macro")?;
+        self.require("fn")?;
+        let name = self.name(Some(Word::Value), false)?;
+        if name.value == "main" {
+            return Err(self.error(Code::E0904, name.span, "main must be an ordinary function"));
+        }
+        let generics = self.generics()?;
+        self.open("(", ")", Layout::List)?;
+        let parameters = self.list(")", Self::macro_parameter)?;
+        self.skip_lines();
+        self.require("->")?;
+        self.skip_lines();
+        let result = self.ty()?;
+        self.skip_lines();
+        if !self.at_kind(Kind::LBrace) {
+            return Err(self.unexpected("expected a macro definition body"));
+        }
+        let body = self.token_group()?;
+        Ok(MacroDefinition {
+            name,
+            generics,
+            parameters,
+            result,
+            body,
+        })
+    }
+
+    /// A declaration prefix contains a bare path, unlike a macro invocation
+    /// which must also have an argument list or a domain body.
+    pub(super) fn function_macro_prefix(&mut self) -> Result<Option<Path>> {
+        if !self.is("macro") || self.next_text() != "(" {
+            return Ok(None);
+        }
+        let checkpoint = self.checkpoint();
+        self.bump();
+        self.open("(", ")", Layout::List)?;
+        self.skip_lines();
+        if let Ok(path) = self.path(Angle::Type, false) {
+            self.skip_lines();
+            if self.at_kind(Kind::RParen) {
+                self.close(")")?;
+                self.skip_lines();
+                if self.is_fn_decl_start_at(self.pos) {
+                    self.commit(checkpoint);
+                    return Ok(Some(path));
+                }
+            }
+        }
+        self.rollback(checkpoint);
+        Ok(None)
+    }
+
+    pub(super) fn macro_function_body(&mut self, path: Path) -> Result<ExprId> {
+        if !self.at_kind(Kind::LBrace) {
+            return Err(self.unexpected("expected a domain body for the function"));
+        }
+        let body = self.token_group()?;
+        Ok(self.ast.add_expr(
+            body.span(),
+            Expr::Macro(Box::new(MacroExpression::FunctionBody { path, body })),
+        ))
+    }
+
+    fn macro_argument(&mut self) -> Result<MacroArgument> {
+        let name =
+            if self.current().kind == Kind::Ident(IdentKind::Value) && self.next_text() == ":" {
+                let name = self.name(Some(Word::Value), false)?;
+                self.require(":")?;
+                self.skip_lines();
+                Some(name)
+            } else {
+                None
+            };
+        let quote = if self.is("quote")
+            && self.peek_token(1).is_some_and(|token| {
+                !token.tight_left
+                    && !matches!(token.kind, Kind::Comma | Kind::RParen | Kind::Newline)
+            }) {
+            Some(self.bump().span)
+        } else {
+            None
+        };
+        let mut argument = self.argument()?;
+        if argument.name.is_some() || quote.is_some() && argument.mode_span.is_some() {
+            return Err(self.error(
+                Code::E0120,
+                self.ast.expr(argument.value).span,
+                "invalid macro argument modifier",
+            ));
+        }
+        argument.name = name;
+        Ok(MacroArgument { quote, argument })
+    }
+
+    fn macro_call(&mut self) -> Result<MacroCall> {
+        self.open("(", ")", Layout::List)?;
+        self.skip_lines();
+        let path = self.path(Angle::Type, false)?;
+        self.skip_lines();
+        let explicit_arguments = self.at_kind(Kind::LParen);
+        let arguments = if explicit_arguments {
+            self.open("(", ")", Layout::List)?;
+            self.list(")", Self::macro_argument)?
+        } else {
+            Vec::new()
+        };
+        self.skip_lines();
+        let body = if self.at_kind(Kind::LBrace) {
+            Some(self.token_group()?)
+        } else {
+            None
+        };
+        if !explicit_arguments && body.is_none() {
+            return Err(self.unexpected("a macro call needs arguments or a domain body"));
+        }
+        self.skip_lines();
+        self.close(")")?;
+        Ok(MacroCall {
+            path,
+            arguments,
+            body,
+        })
+    }
+
+    pub(super) fn macro_expression(&mut self) -> Result<ExprId> {
+        let start = self.require("macro")?.span;
+        let expression = match self.current().kind {
+            Kind::LParen => MacroExpression::Call(self.macro_call()?),
+            Kind::LBrace => MacroExpression::Template(self.token_group()?),
+            Kind::LBracket => {
+                let group = self.token_group()?;
+                if group.content.iter().all(|tree| matches!(tree, crate::macro_syntax::TokenTree::Token(token) if token.kind == Kind::Newline)) {
+                    return Err(self.error(
+                        Code::E0120,
+                        group.span(),
+                        "expected a fragment to insert",
+                    ));
+                }
+                MacroExpression::Splice(group)
+            }
+            _ => return Err(self.unexpected("expected macro call, template or splice")),
+        };
+        Ok(self
+            .ast
+            .add_expr(start.join(self.last), Expr::Macro(Box::new(expression))))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{
+        lexer::{Kind, lex},
+        macro_syntax::{InputKind, MacroExpression, MacroParameterType, TokenTree},
+        parser::{FileKind, parse, parse_with_recovery},
+        syntax::{Ast, Expr, StmtKind},
+    };
+    use lang_source::{
+        diag::Code,
+        span::{FileId, SourceFile},
+    };
+
+    fn parse_input(text: &str) -> Result<Ast, String> {
+        let source = SourceFile::from_bytes(FileId(1), "macros.ril".into(), text.as_bytes())
+            .map_err(|error| error.to_string())?;
+        let tokens = lex(&source).map_err(|error| error.to_string())?;
+        parse(&source, &tokens, FileKind::Module).map_err(|error| error.to_string())
+    }
+
+    #[test]
+    fn higher_order_signature_preserves_input_stages() -> Result<(), String> {
+        let tree = parse_input(
+            r"pub macro fn each<Element, Fragment |> Macro::Sequence>(
+    meta elements: []Element,
+    generate: macro fn(meta Element) -> Fragment,
+) -> Fragment {
+    per elements as element, macro {} as previous {
+        macro { macro[previous] macro[generate(element)] }
+    }
+}
+macro fn source_of(quote value: int) -> str { macro { value } }",
+        )?;
+        let [each, source_of] = tree.items.as_slice() else {
+            return Err("expected two declarations".into());
+        };
+        let StmtKind::Macro(definition) = &tree.stmt(*each).value.kind else {
+            return Err("missing macro".into());
+        };
+        let [elements, generate] = definition.parameters.as_slice() else {
+            return Err("expected two parameters".into());
+        };
+        assert!(
+            matches!(&elements.ty, MacroParameterType::Input(ty) if ty.kind == InputKind::Static)
+        );
+        assert!(
+            matches!(&generate.ty, MacroParameterType::Generator{inputs,..} if inputs.first().is_some_and(|input| input.kind == InputKind::Static))
+        );
+        let StmtKind::Macro(quoted) = &tree.stmt(*source_of).value.kind else {
+            return Err("missing quotation".into());
+        };
+        assert!(quoted.parameters.first().is_some_and(|parameter|matches!(&parameter.ty,MacroParameterType::Input(input) if input.kind == InputKind::Quote)));
+        Ok(())
+    }
+
+    #[test]
+    fn balanced_domain_trees_retain_exact_input() -> Result<(), String> {
+        let text = r##"fn example(value: int) -> int { macro(custom(value, quote next()) {
+    (xor {value} 4) -- a closing brace } in a comment
+    (record .{x: #"literal }"#, y: "{value}"})[0..8]
+}) }"##;
+        let source = SourceFile::from_bytes(FileId(1), "macros.ril".into(), text.as_bytes())
+            .map_err(|error| error.to_string())?;
+        let tree = parse_input(text)?;
+        let call = tree
+            .expressions()
+            .find_map(|node| match &node.value {
+                Expr::Macro(expression) => match expression.as_ref() {
+                    MacroExpression::Call(call) => Some(call),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .ok_or("missing macro call")?;
+        assert_eq!(call.arguments.len(), 2);
+        assert!(call.arguments.last().is_some_and(|arg| arg.quote.is_some()));
+        let body = call.body.as_ref().ok_or("missing domain")?;
+        let span = body.span();
+        let expected: Vec<_> = lex(&source)
+            .map_err(|error| error.to_string())?
+            .into_iter()
+            .filter(|token| token.span.start >= span.start && token.span.end <= span.end)
+            .collect();
+        let mut flattened = Vec::new();
+        TokenTree::Group(body.clone()).flatten_into(&mut flattened);
+        assert_eq!(flattened, expected);
+        assert!(
+            body.content.iter().any(
+                |item| matches!(item,TokenTree::Group(group) if group.open.kind==Kind::LBracket)
+            )
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn macro_function_retains_ordinary_signature() -> Result<(), String> {
+        let tree = parse_input(
+            "macro(bits) fn header(byte: U8) -> (0..2, 0..8, 0..16) { byte -> 1 | 3 | 4 }",
+        )?;
+        let [id] = tree.items.as_slice() else {
+            return Err("missing function".into());
+        };
+        let StmtKind::Function(function) = &tree.stmt(*id).value.kind else {
+            return Err("expected ordinary function".into());
+        };
+        assert!(!function.is_meta);
+        assert!(
+            matches!(&tree.expr(function.body.ok_or("missing body")?).value,Expr::Macro(expression) if matches!(expression.as_ref(), MacroExpression::FunctionBody{..}))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn malformed_macro_is_diagnosed_without_losing_the_next_item() -> Result<(), String> {
+        let text =
+            "macro fn wrong(value: int) -> int { macro { (value] } }\nfn after() -> int { 42 }";
+        let source = SourceFile::from_bytes(FileId(1), "macros.ril".into(), text.as_bytes())
+            .map_err(|error| error.to_string())?;
+        let tokens = lex(&source).map_err(|error| error.to_string())?;
+        let output = parse_with_recovery(&source, &tokens, FileKind::Module);
+        assert!(
+            output
+                .diagnostics
+                .iter()
+                .any(|error| error.code == Some(Code::E0123))
+        );
+        assert!(output.ast.statements().any(|item|matches!(&item.value.kind,StmtKind::Function(function) if function.name.value=="after")));
+        Ok(())
+    }
+}

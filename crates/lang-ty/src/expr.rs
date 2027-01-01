@@ -726,6 +726,7 @@ impl Checker<'_> {
                 self.check_tail_jump(env, id, target, args, span);
                 Ty::Never
             }
+            Expr::Macro(_) => Ty::Unknown,
             Expr::Hole => {
                 self.record_hole_probe(env, span, ctx.expected, ctx.check_tail);
                 Ty::Never

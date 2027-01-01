@@ -97,6 +97,14 @@ pkg fn raw_text(s: str) @Fmt -> DocId {
     if s == "" { Docs::EMPTY } else { Fmt::push_doc(Doc::RawText(s)) }
 }
 
+-- A macro owns the spelling of its domain. Advance the comment cursor so
+-- comments already present in the raw group are not printed a second time.
+pkg fn macro_syntax(span: Span) @Fmt -> DocId {
+    let (leading, _) = Fmt::emit_leading(span._.start, false)
+    Fmt::emit_leading(span._.end, false)
+    concat([leading, raw_text(Tokens::raw_slice(Fmt::source(), span))])
+}
+
 pkg fn line() @Fmt -> DocId {
     Fmt::push_doc(Doc::Line)
 }

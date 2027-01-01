@@ -165,9 +165,14 @@ impl Parser<'_> {
         let is_linear_type = type_modifier == Some(ContextualTypeModifier::Linear);
         let is_type_decl = self.is("type") || is_linear_type;
         let is_with_fn = self.is("with") && self.is_fn_decl_start_at(self.pos + 1);
+        let is_macro = self.is("macro") && self.next_text() == "fn";
+        let function_macro = self.function_macro_prefix()?;
         let is_fn_decl = self.is_fn_decl_start_at(self.pos);
-        let declaration =
-            is_fn_decl || matches!(self.text(), "eff" | "sub") || is_type_decl || is_with_fn;
+        let declaration = is_macro
+            || is_fn_decl
+            || matches!(self.text(), "eff" | "sub")
+            || is_type_decl
+            || is_with_fn;
         if context == Context::Block && declaration {
             return Err(self
                 .error(
@@ -218,6 +223,12 @@ impl Parser<'_> {
                 ));
         }
         let kind = match self.text() {
+            "macro" if is_macro => {
+                if !matches!(context, Context::Module | Context::Sub | Context::Snippet) {
+                    return Err(self.unexpected("macro definitions belong at module or sub level"));
+                }
+                StmtKind::Macro(Box::new(self.macro_definition()?))
+            }
             "with" if is_with_fn => {
                 if meta {
                     return Err(self.error(
@@ -235,7 +246,9 @@ impl Parser<'_> {
                         "main must be an ordinary function in the executable root",
                     ));
                 }
-                StmtKind::Function(Box::new(self.function(false, false, true, write_mode)?))
+                StmtKind::Function(Box::new(
+                    self.function(false, false, true, write_mode, None)?,
+                ))
             }
             _ if is_fn_decl => {
                 let write_mode = self.parse_fn_write_mode()?;
@@ -251,7 +264,13 @@ impl Parser<'_> {
                         "main must be an ordinary function in the executable root",
                     ));
                 }
-                StmtKind::Function(Box::new(self.function(meta, false, false, write_mode)?))
+                StmtKind::Function(Box::new(self.function(
+                    meta,
+                    false,
+                    false,
+                    write_mode,
+                    function_macro,
+                )?))
             }
             "type" => StmtKind::Type(Box::new(self.type_decl(false)?)),
             "linear" if is_linear_type => {
@@ -422,7 +441,7 @@ impl Parser<'_> {
                     StmtKind::WithCall { call, binding }
                 }
             }
-            "meta" if top && visibility == Visibility::Private && attrs.is_empty() => {
+            "meta" | "macro" if top && visibility == Visibility::Private && attrs.is_empty() => {
                 StmtKind::Expr(self.atom(super::expr::ExprContext::default())?)
             }
             _ if !top && visibility == Visibility::Private && attrs.is_empty() => {
@@ -470,7 +489,7 @@ impl Parser<'_> {
         Ok(attrs)
     }
 
-    fn is_fn_decl_start_at(&self, idx: usize) -> bool {
+    pub(super) fn is_fn_decl_start_at(&self, idx: usize) -> bool {
         let Some(tok) = self.tokens.get(idx) else {
             return false;
         };
@@ -517,6 +536,7 @@ impl Parser<'_> {
         operation: bool,
         is_with: bool,
         write_mode: Mode,
+        function_macro: Option<crate::syntax::Path>,
     ) -> Result<Function> {
         self.require("fn")?;
         let name = self.name(Some(Word::Value), false)?;
@@ -563,7 +583,9 @@ impl Parser<'_> {
             (Vec::new(), Vec::new())
         };
         signature.where_proofs.extend(where_proofs);
-        let body = if self.is("{") && !operation {
+        let body = if let Some(path) = function_macro {
+            Some(self.macro_function_body(path)?)
+        } else if self.is("{") && !operation {
             let block = self.block()?;
             if !meta
                 && self.kind == FileKind::Interface
@@ -2097,7 +2119,7 @@ impl Parser<'_> {
             let start = self.current().span;
             let attrs = self.attributes()?;
             let write_mode = self.parse_fn_write_mode()?;
-            let function = self.function(false, true, false, write_mode)?;
+            let function = self.function(false, true, false, write_mode, None)?;
             operations.push(self.ast.add_stmt(
                 start.join(self.last),
                 Stmt {

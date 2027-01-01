@@ -340,13 +340,13 @@ QualifiedName      ::= { "Super" "::" } { PathSegment "::" } Identifier
 
 ### Keywords
 
-The following 30 reserved syntax keywords cannot be used as identifiers or field labels (`E0113`):
+The following 31 reserved syntax keywords cannot be used as identifiers or field labels (`E0113`):
 
 ```text
 as       defer    derive   eff      else     ffi      fn       if
-in       leave    let      loop     match    meta     mut      new
-onward   per      pkg      pub      recur    ref      return   sub
-type     use      var      via      where    with
+in       leave    let      loop     macro    match    meta     mut
+new      onward   per      pkg      pub      recur    ref      return
+sub      type     use      var      via      where    with
 ```
 
 - **Boolean Literal Tokens (`true`, `false`)**: Lexed as boolean literal tokens (`Kind::Bool`) rather than keywords; they remain reserved from identifier and field-label positions (`E0113`) and are valid as boolean literal singleton types (`true`, `false`).
@@ -365,6 +365,14 @@ let io = 1                             -- OK: contextual outside '@io'
 -- type BadField = .{ fn: bool }       -- Error [E0113]: reserved keyword as field label
 -- let int = 0                         -- Error [E0113]: primitive type name
 ```
+
+### Macro syntax boundaries
+
+`macro fn` declares a macro with a name, optional generic parameters, typed input parameters, a result and a brace-delimited body. Its parameters distinguish strict inputs, static inputs written `meta name: Type`, syntax inputs written `quote name: Type`, and generators such as `generate: macro fn(meta Element) -> Fragment`. The word `quote` is contextual. The executable entry point must be an ordinary function.
+
+- `macro(name(arguments))`, `macro(name { body })` and `macro(name(arguments) { body })` explicitly mark expansion sites. Arguments use Ril syntax. A syntax argument carries the `quote` modifier.
+- `macro { template }` encloses a template. `macro[fragment]` encloses a nonempty insertion. A `macro(name)` prefix on a function declaration supplies its body language and preserves the ordinary function signature.
+- Parentheses, brackets, braces, record openers, quoted strings and interpolation tokens form balanced groups. The parser preserves the extent of a body, including intervening trivia. The group boundary does not decide whether a nested brace group is a host input. Delimiter errors use `E0122` and `E0123`.
 
 ### Numeric Literals
 

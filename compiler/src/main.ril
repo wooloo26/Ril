@@ -590,7 +590,7 @@ fn parity_check_item(kind_name: str, label: str, slice: bytes) @Io::Output -> ()
         Ok(ast) -> {
             let tok_count = len(lex_out._.tokens)
             let ni = len(Arena::items(ast))
-            let digest = Hash::hash_ast(ast)
+            let digest = Hash::hash_ast(ast, src, lex_out._.tokens)
             Io::println("OK\t{tok_count}\t{ni}\t{digest}")
         }
         Err(d) -> {

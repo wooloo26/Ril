@@ -36,6 +36,7 @@ use pkg/ast/nodes::(
     ImportTarget,
     InTarget,
     MatchArm,
+    MacroExpression,
     Member,
     Obligations,
     Parameter,
@@ -57,9 +58,11 @@ use pkg/ast/nodes::(
     WhereProof,
     WhereProofKind,
 )
-use pkg/spans::Span
+use pkg/spans::(SourceFile, Span)
+use pkg/token
+use pkg/token::Kind
 
-type Hasher = .{ var h1: U32, var h2: U32 }
+type Hasher = .{ var h1: U32, var h2: U32, source: SourceFile, tokens: []Token }
 
 mut fn mix_u32(mut h: Hasher, v: U32) @no(gc) -> () {
     h.h1 = ((h.h1 ^ v) * 16777619) & 0xFFFFFFFF
@@ -84,6 +87,34 @@ mut fn mix_bool(mut h: Hasher, b: bool) @no(gc) -> () {
 
 mut fn mix_str(mut h: Hasher, s: str) -> () {
     mix_bytes(mut h, String::encode_utf8(s))
+}
+
+-- Compare domain spelling independently of comments and layout. String
+-- chunks remain indivisible, including any whitespace in their contents.
+mut fn mix_macro_tokens(mut h: Hasher, span: Span) -> () {
+    let tokens = h.tokens
+    let source = h.source
+    let first = loop 0..len(tokens) as lower..upper {
+        let middle = lower + (upper - lower) / 2
+        if tokens[middle]._.span._.start < span._.start {
+            recur((middle + 1)..upper)
+        }
+        recur(lower..middle)
+    } else {
+        lower
+    }
+    let mut words: []str = []
+    per first..len(tokens) as index {
+        let token = tokens[index]
+        if token._.span._.end > span._.end { leave }
+        if token._.kind != Kind::Newline && token._.kind != Kind::Eof {
+            Array::push(mut words, Token::token_text(source, token))
+        }
+    }
+    mix(mut h, len(ref words))
+    per words as word {
+        mix_str(mut h, word)
+    }
 }
 
 mut fn mix_span(mut h: Hasher, sp: Span) @no(gc) -> () {
@@ -567,6 +598,10 @@ mut fn hash_stmt(via ast: Ast, mut h: Hasher, id: StmtId) -> () {
     mix_vis(mut h, st.visibility)
     hash_exprs(ast, mut h, st.attrs)
     match st.kind {
+        StmtKind::Macro(_) -> {
+            mix(mut h, 16)
+            mix_macro_tokens(mut h, node._.span)
+        }
         StmtKind::Function(f) -> {
             mix(mut h, 1)
             mix_name(mut h, f.name)
@@ -955,6 +990,13 @@ mut fn hash_expr(via ast: Ast, mut h: Hasher, id: ExprId) -> () {
     mix_span(mut h, node._.span)
     mix_bool(mut h, Arena::is_grouped(ast, id))
     match node._.value {
+        Expr::Macro(expression) -> {
+            mix(mut h, 43)
+            if let MacroExpression::FunctionBody(path, _) = expression {
+                hash_path(ast, mut h, path)
+            }
+            mix_macro_tokens(mut h, node._.span)
+        }
         Expr::PathExpr(p) -> {
             mix(mut h, 1)
             hash_path(ast, mut h, p)
@@ -1382,8 +1424,8 @@ mut fn hash_pat(via ast: Ast, mut h: Hasher, id: PatternId) -> () {
 }
 
 -- Computes the canonical 64-bit dual-lane FNV-1a structural digest of `ast`.
-pub fn hash_ast(via ast: Ast) -> str {
-    let mut h = Hasher.{ var h1: 2166136261, var h2: 3326293297 }
+pub fn hash_ast(via ast: Ast, source: SourceFile, tokens: []Token) -> str {
+    let mut h = Hasher.{ var h1: 2166136261, var h2: 3326293297, source, tokens }
     hash_stmts(ast, mut h, Arena::items(ast))
     "{h.h1}_{h.h2}"
 }

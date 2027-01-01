@@ -25,6 +25,7 @@ use pkg/parser/cursor::(FileKind)
 use pkg/parser/decl
 use pkg/parser/eff_ffi_import
 use pkg/parser/lookahead
+use pkg/parser/macros
 use pkg/parser/parse_expr
 use pkg/parser/parse_path
 use pkg/parser/pat
@@ -199,6 +200,8 @@ fn parse_statement(context: DeclContext) @Parser -> !<StmtId, Diagnostic> {
     if is_meta {
         let _ = State::bump_span()
     }
+    let function_macro = ^Macros::function_prefix()
+    let is_macro_definition = State::is_text("macro") && State::next_text() == "fn"
     let type_mod = Token::contextual_type_modifier_at(
         Parser::tokens(),
         Parser::source(),
@@ -209,7 +212,9 @@ fn parse_statement(context: DeclContext) @Parser -> !<StmtId, Diagnostic> {
     let is_type_decl = cur_t == "type" || is_linear_type
     let is_with_fn = cur_t == "with" && Decl::is_fn_decl_start_at(Parser::pos() + 1)
     let is_fn_decl = Decl::is_fn_decl_start_at(Parser::pos())
-    let is_decl = is_fn_decl || cur_t == "eff" || cur_t == "sub" || is_type_decl || is_with_fn
+    let is_decl = is_fn_decl || is_macro_definition || cur_t == "eff" || cur_t == "sub" ||
+        is_type_decl ||
+        is_with_fn
     if context == DeclContext::Block && is_decl {
         return Err(Diag::error(
             Code::E0703,
@@ -232,6 +237,12 @@ fn parse_statement(context: DeclContext) @Parser -> !<StmtId, Diagnostic> {
         ))
     }
     let kind = match {
+        is_macro_definition -> {
+            if !top && context != DeclContext::Snippet {
+                return Err(State::unexpected("macro definitions belong at module or sub level"))
+            }
+            StmtKind::Macro(^Macros::definition())
+        }
         is_with_fn -> {
             if is_meta {
                 return Err(Diag::error(
@@ -262,7 +273,15 @@ fn parse_statement(context: DeclContext) @Parser -> !<StmtId, Diagnostic> {
                     "main must be an ordinary function in the executable root",
                 ))
             }
-            StmtKind::Function(^Decl::parse_function(is_meta, false, false, write_mode))
+            StmtKind::Function(
+                ^Decl::parse_function(
+                    is_meta,
+                    false,
+                    false,
+                    write_mode,
+                    function_macro: function_macro,
+                )
+            )
         }
         cur_t == "type" -> StmtKind::TypeDeclStmt(^TypeDecl::parse_type_decl(false))
         cur_t == "linear" && is_linear_type -> {
@@ -376,7 +395,8 @@ fn parse_statement(context: DeclContext) @Parser -> !<StmtId, Diagnostic> {
                 }
             }
         }
-        cur_t == "meta" && top && visibility == Visibility::Private && len(attrs) == 0 -> {
+        (cur_t == "meta" || cur_t == "macro") && top && visibility == Visibility::Private &&
+            len(attrs) == 0 -> {
             StmtKind::ExprStmt(^ParseExpr::parse_atom(ExprContext::(.{})))
         }
         !top && visibility == Visibility::Private && len(attrs) == 0 -> StmtKind::ExprStmt(

@@ -614,6 +614,7 @@ pub struct Binding {
 
 #[derive(Clone, Debug)]
 pub enum StmtKind {
+    Macro(Box<crate::macro_syntax::MacroDefinition>),
     Function(Box<Function>),
     Type(Box<TypeDecl>),
     Effect {
@@ -1007,6 +1008,7 @@ impl ValueField {
 
 #[derive(Clone, Debug)]
 pub enum Expr {
+    Macro(Box<crate::macro_syntax::MacroExpression>),
     Path(Path),
     Unit,
     Literal(Literal),
