@@ -8,7 +8,7 @@ use lang_syntax::{
     macro_syntax::{MacroDefinition, MacroExpression},
     syntax::{
         Argument, Ast, Expr, ExprId, LiteralKind, Member, Mode, Path, Pattern, PatternId,
-        QuoteTarget, StmtKind, StringPart, TypeDefinition, Variant, Visibility,
+        QuoteTarget, StmtKind, StringPart, TypeDefinition, Variant,
     },
 };
 use std::{collections::BTreeMap, rc::Rc, sync::Arc};
@@ -654,45 +654,7 @@ impl<'a> Evaluator<'a> {
     }
 
     pub(super) fn resolve(&self, path: &Path) -> Result<&'a MacroDefinition> {
-        let Some((name, qualifiers)) = path.segments.split_last() else {
-            return Err(error(path.span, "expected a macro name"));
-        };
-        let mut scope = self.file.ast.items.as_slice();
-        for qualifier in qualifiers {
-            let Some(items) =
-                scope
-                    .iter()
-                    .find_map(|&id| match &self.file.ast.stmt(id).value.kind {
-                        StmtKind::Sub { name, items } if name.value == qualifier.name.value => {
-                            Some(items)
-                        }
-                        _ => None,
-                    })
-            else {
-                return Err(error(qualifier.name.span, "unknown macro namespace"));
-            };
-            scope = items;
-        }
-        for &statement in scope {
-            let node = self.file.ast.stmt(statement);
-            if let StmtKind::Macro(definition) = &node.value.kind
-                && definition.name.value == name.name.value
-            {
-                if !qualifiers.is_empty() && node.value.visibility == Visibility::Private {
-                    return Err(Diagnostic::error(
-                        Code::E0201,
-                        name.name.span,
-                        "macro is private",
-                    ));
-                }
-                return Ok(definition.as_ref());
-            }
-        }
-        Err(Diagnostic::error(
-            Code::E0204,
-            path.span,
-            "unresolved macro helper",
-        ))
+        super::super::libraries::resolve(self.file, path, self.file.origin(path.span).authored)
     }
 
     fn sum_entries(&mut self, span: Span, tags_only: bool, context: usize) -> Result<Value> {

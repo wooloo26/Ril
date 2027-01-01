@@ -12,7 +12,7 @@ use lang_syntax::{
         InputKind, MacroExpression, MacroParameter, MacroParameterType, TokenGroup, TokenTree,
     },
     parser::{self, FileKind},
-    syntax::{Ast, Expr, ExprId, GenericArg, MatchArm, StmtId, StmtKind, Type},
+    syntax::{Ast, Expr, ExprId, GenericArg, GuardArm, MatchArm, StmtId, StmtKind, Type},
     visit::{self, AstVisitor},
 };
 
@@ -277,17 +277,9 @@ impl Uses<'_> {
         let Some(group) = &call.body else {
             return Ok(None);
         };
-        let mut definitions = std::collections::BTreeMap::new();
-        super::libraries::definitions(self.owner, &self.owner.ast.items, "", &mut definitions)?;
-        let path = call
-            .path
-            .segments
-            .iter()
-            .map(|segment| segment.name.value.as_str())
-            .collect::<Vec<_>>()
-            .join("::");
-        if definitions
-            .get(&path)
+        let source = self.file.origin(call.path.span).authored;
+        if super::libraries::resolve(self.owner, &call.path, source)
+            .ok()
             .and_then(|definition| definition.parameters.last())
             .and_then(|parameter| Block::signature(self.owner, parameter))
             .is_none()
@@ -389,18 +381,45 @@ impl<'ast> AstVisitor<'ast> for Uses<'_> {
                 }
                 self.count = self.count.max(positive);
             }
-            Expr::Match { value, arms, .. }
-                if arms
-                    .iter()
-                    .all(|arm| matches!(arm, MatchArm::Case { guard: None, .. })) =>
-            {
-                self.visit_expr(ast, *value);
-                let before = self.count;
-                let mut maximum = before;
+            Expr::GuardMatch { arms, .. } => {
+                // A failed guard may be followed by another guard, but a
+                // successful arm cannot fall through to any later body.
+                let mut maximum = self.count;
                 for arm in arms {
-                    self.count = before;
-                    self.visit_match_arm(ast, arm);
+                    let body = match arm {
+                        GuardArm::Wildcard(body) => body,
+                        GuardArm::Cond { condition, body } => {
+                            self.visit_condition(ast, condition);
+                            body
+                        }
+                    };
+                    let after_guard = self.count;
+                    self.visit_expr(ast, *body);
                     maximum = maximum.max(self.count);
+                    self.count = after_guard;
+                }
+                self.count = maximum;
+            }
+            Expr::Match { value, arms, .. } if arms.iter().all(|arm| arm.as_case().is_some()) => {
+                self.visit_expr(ast, *value);
+                let mut maximum = self.count;
+                for arm in arms {
+                    let MatchArm::Case {
+                        pattern,
+                        guard,
+                        body,
+                    } = arm
+                    else {
+                        continue;
+                    };
+                    self.visit_pattern(ast, *pattern);
+                    if let Some(condition) = guard {
+                        self.visit_condition(ast, condition);
+                    }
+                    let after_guard = self.count;
+                    self.visit_expr(ast, *body);
+                    maximum = maximum.max(self.count);
+                    self.count = after_guard;
                 }
                 self.count = maximum;
             }

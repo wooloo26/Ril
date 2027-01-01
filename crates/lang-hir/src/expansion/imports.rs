@@ -17,13 +17,6 @@ use lang_syntax::{
 
 use crate::{File, Program, ScopeId, builtins, module_name};
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct ImportedMacro {
-    pub file: FileId,
-    pub declaration: StmtId,
-    pub name: String,
-}
-
 pub(crate) fn definition_file(program: &Program, id: FileId) -> Option<&File> {
     program.files.get(&id.0).map(File::original).or_else(|| {
         builtins::stdlib_modules()
@@ -328,27 +321,181 @@ pub(crate) fn macro_bindings(
         .collect())
 }
 
-pub(crate) fn visible_macros(
-    program: &Program,
-    caller: &File,
-) -> Result<BTreeMap<String, Vec<ImportedMacro>>, Diagnostic> {
-    let file = caller.original();
-    let mut visible = BTreeMap::<String, Vec<ImportedMacro>>::new();
-    for (path, binding) in Index::new(program).module(file)? {
-        let (alias, name) = path.rsplit_once("::").unwrap_or(("", &path));
-        if binding.file == file.id {
-            continue;
+/// Source spans identify scopes even after declaration bodies have been
+/// copied to a temporary file. Dependencies retain their internal namespaces,
+/// independently of which public names the caller has imported or renamed.
+#[derive(Debug, Default)]
+pub(crate) struct MacroScopes {
+    files: BTreeMap<FileId, Vec<MacroScope>>,
+}
+
+#[derive(Debug)]
+struct MacroScope {
+    span: Span,
+    parent: Option<usize>,
+    children: BTreeMap<String, usize>,
+    members: BTreeMap<String, Span>,
+}
+
+impl MacroScopes {
+    pub(super) fn collect(
+        program: &Program,
+        caller: &File,
+    ) -> Result<(Self, Vec<(FileId, StmtId)>), Diagnostic> {
+        let mut index = Index::new(program);
+        let mut table = Self::default();
+        let mut pending = BTreeSet::from([caller.id]);
+        let mut copies = BTreeMap::new();
+        while let Some(owner) = pending.pop_first() {
+            if table.files.contains_key(&owner) {
+                continue;
+            }
+            let source = if owner == caller.id {
+                caller.original()
+            } else {
+                definition_file(program, owner).ok_or_else(|| {
+                    Diagnostic::error(
+                        Code::E0204,
+                        caller.source().span(0, 0),
+                        "macro definition file is unavailable",
+                    )
+                })?
+            };
+            let mut scopes = Vec::<MacroScope>::new();
+            let mut work = vec![(
+                None::<(usize, String)>,
+                source.source().span(0, source.source_text().len()),
+                source.ast.items.as_slice(),
+            )];
+            while let Some((parent, span, items)) = work.pop() {
+                let mut members = BTreeMap::new();
+                for (path, binding) in index.scope(source, items, true)? {
+                    let definition = if binding.file == caller.id {
+                        caller.original()
+                    } else {
+                        definition_file(program, binding.file).ok_or_else(|| {
+                            Diagnostic::error(
+                                Code::E0204,
+                                span,
+                                "macro definition file is unavailable",
+                            )
+                        })?
+                    };
+                    let StmtKind::Macro(declaration) =
+                        &definition.ast.stmt(binding.declaration).value.kind
+                    else {
+                        continue;
+                    };
+                    members.insert(path, declaration.name.span);
+                    if binding.file != caller.id {
+                        pending.insert(binding.file);
+                        copies.insert(declaration.name.span, (binding.file, binding.declaration));
+                    }
+                }
+                let current = scopes.len();
+                if let Some((index, name)) = &parent
+                    && let Some(scope) = scopes.get_mut(*index)
+                {
+                    scope.children.insert(name.clone(), current);
+                }
+                scopes.push(MacroScope {
+                    span,
+                    parent: parent.map(|(id, _)| id),
+                    members,
+                    children: BTreeMap::new(),
+                });
+                for &id in items {
+                    let node = source.ast.stmt(id);
+                    if let StmtKind::Sub { name, items } = &node.value.kind {
+                        work.push((
+                            Some((current, name.value.clone())),
+                            node.span,
+                            items.as_slice(),
+                        ));
+                    }
+                }
+            }
+            table.files.insert(owner, scopes);
         }
-        visible
-            .entry(alias.to_owned())
-            .or_default()
-            .push(ImportedMacro {
-                file: binding.file,
-                declaration: binding.declaration,
-                name: name.to_owned(),
-            });
+        Ok((table, copies.into_values().collect()))
     }
-    Ok(visible)
+
+    pub(super) fn contains(&self, site: Span, name: &str) -> Option<bool> {
+        let scope = self
+            .files
+            .get(&site.file)?
+            .iter()
+            .rev()
+            .find(|scope| scope.span.start <= site.start && site.end <= scope.span.end)?;
+        Some(scope.members.contains_key(name))
+    }
+
+    pub(super) fn resolve(
+        &self,
+        site: Span,
+        path: &lang_syntax::syntax::Path,
+    ) -> Result<Span, Diagnostic> {
+        let unresolved = || {
+            Diagnostic::error(
+                Code::E0204,
+                path.span,
+                format!(
+                    "unresolved macro '{}'",
+                    path.segments
+                        .iter()
+                        .map(|part| part.name.value.as_str())
+                        .collect::<Vec<_>>()
+                        .join("::")
+                ),
+            )
+        };
+        let scopes = self.files.get(&site.file).ok_or_else(unresolved)?;
+        let mut scope = scopes
+            .iter()
+            .rev()
+            .find(|scope| scope.span.start <= site.start && site.end <= scope.span.end)
+            .ok_or_else(unresolved)?;
+        let mut parts = path.segments.as_slice();
+        while let [head, tail @ ..] = parts
+            && head.name.value == "Super"
+        {
+            scope = scope.parent.and_then(|id| scopes.get(id)).ok_or_else(|| {
+                Diagnostic::error(
+                    Code::E0208,
+                    head.name.span,
+                    "there is no enclosing macro namespace",
+                )
+            })?;
+            parts = tail;
+        }
+        let key = parts
+            .iter()
+            .map(|part| part.name.value.as_str())
+            .collect::<Vec<_>>()
+            .join("::");
+        if let Some(&target) = scope.members.get(&key) {
+            return Ok(target);
+        }
+        // The caller can name a child namespace, but its private declarations
+        // do not become accessible merely because we copied their templates.
+        if let Some((last, prefix)) = parts.split_last() {
+            for part in prefix {
+                scope = scope
+                    .children
+                    .get(&part.name.value)
+                    .and_then(|&id| scopes.get(id))
+                    .ok_or_else(unresolved)?;
+            }
+            if scope.members.contains_key(&last.name.value) {
+                return Err(Diagnostic::error(
+                    Code::E0201,
+                    last.name.span,
+                    "macro is private",
+                ));
+            }
+        }
+        Err(unresolved())
+    }
 }
 
 /// Consult the macro namespace only after normal member resolution fails.
@@ -513,20 +660,23 @@ mod tests {
     }
 
     fn names(program: &Program) -> Result<BTreeMap<String, Vec<String>>, String> {
-        let imported = visible_macros(program, program.file(program.entry))
+        let imported = macro_bindings(program, program.file(program.entry))
             .map_err(|error| error.to_string())?;
-        let mut names = BTreeMap::new();
-        for (alias, definitions) in imported {
-            let mut local_names = Vec::new();
-            for definition in definitions {
-                let file = definition_file(program, definition.file).ok_or("no definition file")?;
-                assert!(matches!(
-                    file.ast.stmt(definition.declaration).value.kind,
-                    StmtKind::Macro(_)
-                ));
-                local_names.push(definition.name);
+        let mut names = BTreeMap::<String, Vec<String>>::new();
+        for (path, owner, declaration) in imported {
+            if owner == program.entry {
+                continue;
             }
-            names.insert(alias, local_names);
+            let file = definition_file(program, owner).ok_or("no definition file")?;
+            assert!(matches!(
+                file.ast.stmt(declaration).value.kind,
+                StmtKind::Macro(_)
+            ));
+            let (alias, name) = path.rsplit_once("::").unwrap_or(("", &path));
+            names
+                .entry(alias.to_owned())
+                .or_default()
+                .push(name.to_owned());
         }
         Ok(names)
     }

@@ -419,8 +419,6 @@ pub(super) fn expand(file: &mut File, program: &crate::Program) -> Result<(), Di
     }
     let extra = libraries::attach(program, file)?;
     loop {
-        let mut definitions = BTreeMap::new();
-        libraries::definitions(file, &file.ast.items, "", &mut definitions)?;
         let mut positions: BTreeMap<_, _> = file
             .ast
             .macro_insertions()
@@ -487,20 +485,8 @@ pub(super) fn expand(file: &mut File, program: &crate::Program) -> Result<(), Di
             {
                 tokens.next();
             }
-            let name = call
-                .path
-                .segments
-                .iter()
-                .map(|segment| segment.name.value.as_str())
-                .collect::<Vec<_>>()
-                .join("::");
-            let Some(definition) = definitions.get(&name) else {
-                return Err(Diagnostic::error(
-                    Code::E0204,
-                    call.path.span,
-                    format!("unresolved macro '{name}'"),
-                ));
-            };
+            let definition =
+                libraries::resolve(file, &call.path, file.origin(call.path.span).authored)?;
             context += 1;
             let root = file.authored_span(span);
             let previous = file.origin(call.path.span).context;

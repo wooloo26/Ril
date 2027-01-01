@@ -67,6 +67,32 @@ pub(super) fn invocation_span(file: &File, expression: Span) -> Span {
     expression
 }
 
+/// Probes run before the import graph is attached. For an authored source
+/// call, use the innermost isolated scope. Once expanding templates, use
+/// the actual definition-site namespace, never copied helper declarations.
+fn shadows_default(file: &File, name: Span) -> bool {
+    let site = file.origin(name).authored;
+    if let Some(shadowed) = file.macro_scopes.contains(site, "bits") {
+        return shadowed;
+    }
+    let ast = &file.original().ast;
+    let mut items = ast.items.as_slice();
+    while let Some(children) = items.iter().find_map(|&id| {
+        let stmt = ast.stmt(id);
+        if let StmtKind::Sub { items, .. } = &stmt.value.kind
+            && stmt.span.start <= site.start
+            && site.end <= stmt.span.end
+        {
+            Some(items.as_slice())
+        } else {
+            None
+        }
+    }) {
+        items = children;
+    }
+    items.iter().any(|&id| matches!(&ast.stmt(id).value.kind, StmtKind::Macro(definition) if definition.name.value == "bits"))
+}
+
 pub(super) fn sites(file: &File) -> Result<Vec<Site<'_>>, Diagnostic> {
     if !file
         .tokens()
@@ -75,9 +101,6 @@ pub(super) fn sites(file: &File) -> Result<Vec<Site<'_>>, Diagnostic> {
     {
         return Ok(Vec::new());
     }
-    let has_default = !file.ast.items.iter().any(|&item| {
-        matches!(&file.ast.stmt(item).value.kind, StmtKind::Macro(definition) if definition.name.value == "bits")
-    });
     let mut sites = Vec::new();
     for expression in file.ast.expressions() {
         let Expr::Macro(node) = &expression.value else {
@@ -100,8 +123,8 @@ pub(super) fn sites(file: &File) -> Result<Vec<Site<'_>>, Diagnostic> {
             file.layout_planners.get(&name)
         };
         if planner.is_none()
-            && !(has_default
-                && matches!(path.segments.as_slice(), [segment] if segment.name.value == "bits"))
+            && !matches!(path.segments.as_slice(), [segment]
+                if segment.name.value == "bits" && !shadows_default(file, segment.name.span))
         {
             continue;
         }

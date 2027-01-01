@@ -628,6 +628,7 @@ pub struct File {
     quote_checks: Arc<expansion::QuoteChecks>,
     origins: Arc<[expansion::origins::Origin]>,
     expansions: Arc<Vec<MacroExpansion>>,
+    macro_scopes: Arc<expansion::imports::MacroScopes>,
 }
 
 impl File {
@@ -650,6 +651,7 @@ impl File {
             quote_checks: Arc::default(),
             origins: Arc::default(),
             expansions: Arc::default(),
+            macro_scopes: Arc::default(),
         }
     }
 

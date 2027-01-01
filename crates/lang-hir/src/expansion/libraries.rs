@@ -1,76 +1,54 @@
 //! Temporary, compile-time-only imports for a single expansion session.
 //! Copy tokens with their definition origins, never concatenate source text.
-//! The imported scopes are discarded before the ordinary HIR is collected.
+//! Public aliases and private helpers resolve through lexical source scopes.
+//! The imported declarations are discarded before ordinary HIR collection.
 use super::{Origin, Writer, imports};
 use crate::{File, Program};
-use lang_source::diag::{Code, Diagnostic};
-use lang_syntax::{
-    lexer::{IdentKind, Kind, Kw},
-    syntax::{Expr, StmtId, StmtKind, Visibility},
+use lang_source::{
+    diag::{Code, Diagnostic},
+    span::Span,
 };
-use std::collections::BTreeMap;
+use lang_syntax::{
+    lexer::Kind,
+    macro_syntax::MacroDefinition,
+    syntax::{Expr, Path, StmtId, StmtKind},
+};
+use std::{collections::BTreeSet, sync::Arc};
 
-#[derive(Default)]
-struct Namespace {
-    modules: BTreeMap<String, Namespace>,
-    declarations: Vec<imports::ImportedMacro>,
-}
-
-impl Namespace {
-    fn write(
-        &self,
-        program: &Program,
-        writer: &mut Writer,
-        wrapper: Origin,
-    ) -> Result<(), Diagnostic> {
-        for (name, module) in &self.modules {
-            writer.push(Kind::Keyword(Kw::Pub), "pub", false, wrapper);
-            writer.push(Kind::Keyword(Kw::Sub), "sub", false, wrapper);
-            writer.push(Kind::Ident(IdentKind::Pascal), name, false, wrapper);
-            writer.punctuation(Kind::LBrace, wrapper);
-            module.write(program, writer, wrapper)?;
-            writer.punctuation(Kind::RBrace, wrapper);
-            writer.push(Kind::Newline, "\n", false, wrapper);
+fn validate(file: &File, items: &[StmtId]) -> Result<(), Diagnostic> {
+    let mut declarations = BTreeSet::new();
+    for &item in items {
+        let node = file.ast.stmt(item);
+        if let StmtKind::Sub { items, .. } = &node.value.kind {
+            validate(file, items)?;
+            continue;
         }
-        for binding in &self.declarations {
-            let file = imports::definition_file(program, binding.file).ok_or_else(|| {
-                Diagnostic::error(
-                    Code::E0204,
-                    wrapper.authored,
-                    "macro definition file is unavailable",
-                )
-            })?;
-            let statement = file.ast.stmt(binding.declaration);
-            let StmtKind::Macro(definition) = &statement.value.kind else {
+        let StmtKind::Macro(definition) = &node.value.kind else {
+            continue;
+        };
+        if !declarations.insert(&definition.name.value) {
+            return Err(Diagnostic::error(
+                Code::E0203,
+                definition.name.span,
+                "duplicate macro definition",
+            ));
+        }
+        let mut parameters = BTreeSet::new();
+        for parameter in &definition.parameters {
+            if !parameters.insert(&parameter.name.value) {
                 return Err(Diagnostic::error(
-                    Code::E0204,
-                    statement.span,
-                    "expected a macro definition",
+                    Code::E0203,
+                    parameter.name.span,
+                    "duplicate macro parameter",
                 ));
-            };
-            for &token in file.tokens_in(statement.span) {
-                let text = if token.span == definition.name.span {
-                    &binding.name
-                } else {
-                    token.text(file.source())
-                };
-                writer.push(
-                    token.kind,
-                    text,
-                    token.tight_left,
-                    Origin {
-                        authored: token.span,
-                        ..wrapper
-                    },
-                );
             }
-            writer.push(Kind::Newline, "\n", false, wrapper);
         }
-        Ok(())
     }
+    Ok(())
 }
 
 pub(super) fn attach(program: &Program, file: &mut File) -> Result<usize, Diagnostic> {
+    validate(file, &file.ast.items)?;
     if !file
         .ast
         .expressions()
@@ -78,17 +56,10 @@ pub(super) fn attach(program: &Program, file: &mut File) -> Result<usize, Diagno
     {
         return Ok(0);
     }
-    let imports = imports::visible_macros(program, file)?;
-    if imports.is_empty() {
+    let (scopes, copies) = imports::MacroScopes::collect(program, file)?;
+    if copies.is_empty() {
+        file.macro_scopes = Arc::new(scopes);
         return Ok(0);
-    }
-    let mut root = Namespace::default();
-    for (path, items) in imports {
-        let mut scope = &mut root;
-        for segment in path.split("::").filter(|segment| !segment.is_empty()) {
-            scope = scope.modules.entry(segment.to_string()).or_default();
-        }
-        scope.declarations.extend(items);
     }
     let mut writer = Writer::default();
     let Some((end, tokens)) = file.tokens().split_last() else {
@@ -103,15 +74,36 @@ pub(super) fn attach(program: &Program, file: &mut File) -> Result<usize, Diagno
         invocation: None,
         probe: false,
     };
-    writer.push(Kind::Newline, "\n", false, wrapper);
-    root.write(program, &mut writer, wrapper)?;
+    for (owner, declaration) in copies {
+        let source = imports::definition_file(program, owner).ok_or_else(|| {
+            Diagnostic::error(
+                Code::E0204,
+                end.span,
+                "macro definition file is unavailable",
+            )
+        })?;
+        writer.push(Kind::Newline, "\n", false, wrapper);
+        for &token in source.tokens_in(source.ast.stmt(declaration).span) {
+            writer.push(
+                token.kind,
+                token.text(source.source()),
+                token.tight_left,
+                Origin {
+                    authored: token.span,
+                    ..wrapper
+                },
+            );
+        }
+    }
     writer.copy(file, *end);
     let initial = file.tokens().len();
     writer.finish(file)?;
+    file.macro_scopes = Arc::new(scopes);
     Ok(file.tokens().len() - initial)
 }
 
 pub(super) fn detach(file: &mut File, extra: usize) -> Result<(), Diagnostic> {
+    file.macro_scopes = Arc::default();
     if extra == 0 {
         return Ok(());
     }
@@ -125,52 +117,22 @@ pub(super) fn detach(file: &mut File, extra: usize) -> Result<(), Diagnostic> {
     writer.finish(file)
 }
 
-pub(super) fn definitions<'a>(
+pub(super) fn resolve<'a>(
     file: &'a File,
-    items: &[StmtId],
-    prefix: &str,
-    definitions: &mut BTreeMap<String, &'a lang_syntax::macro_syntax::MacroDefinition>,
-) -> Result<(), Diagnostic> {
-    for &item in items {
-        let node = file.ast.stmt(item);
-        if let StmtKind::Sub { name, items } = &node.value.kind {
-            definitions_for_child(file, items, prefix, &name.value, definitions)?;
-            continue;
-        }
-        let StmtKind::Macro(definition) = &node.value.kind else {
-            continue;
-        };
-        let mut names = std::collections::BTreeSet::new();
-        for parameter in &definition.parameters {
-            if !names.insert(&parameter.name.value) {
-                return Err(Diagnostic::error(
-                    Code::E0203,
-                    parameter.name.span,
-                    "duplicate macro parameter",
-                ));
+    path: &Path,
+    source: Span,
+) -> Result<&'a MacroDefinition, Diagnostic> {
+    let target = file.macro_scopes.resolve(source, path)?;
+    file.ast
+        .statements()
+        .find_map(|node| {
+            if let StmtKind::Macro(definition) = &node.value.kind
+                && file.origin(definition.name.span).authored == target
+            {
+                Some(definition.as_ref())
+            } else {
+                None
             }
-        }
-        if !prefix.is_empty() && node.value.visibility == Visibility::Private {
-            continue;
-        }
-        let name = format!("{prefix}{}", definition.name.value);
-        if definitions.insert(name, definition).is_some() {
-            return Err(Diagnostic::error(
-                Code::E0203,
-                definition.name.span,
-                "duplicate macro definition",
-            ));
-        }
-    }
-    Ok(())
-}
-
-fn definitions_for_child<'a>(
-    file: &'a File,
-    items: &[StmtId],
-    prefix: &str,
-    name: &str,
-    definitions: &mut BTreeMap<String, &'a lang_syntax::macro_syntax::MacroDefinition>,
-) -> Result<(), Diagnostic> {
-    self::definitions(file, items, &format!("{prefix}{name}::"), definitions)
+        })
+        .ok_or_else(|| Diagnostic::error(Code::E0204, path.span, "macro definition is unavailable"))
 }
