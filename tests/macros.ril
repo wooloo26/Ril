@@ -118,3 +118,114 @@ macro fn invalid(first: int, first: int) -> int { macro { first } }
 macro fn first() -> int { macro { macro(second()) } }
 macro fn second() -> int { macro { macro(first()) } }
 fn main() -> () { let _ = macro(first()) }
+
+-- @case inline_block_short_circuits_in_callers_frame run-pass backend=both
+macro fn cached_pair(hit: ?int, miss: Macro::Block<int>) -> (int, int) {
+    macro {
+        let value = hit ?? macro[miss]
+        (value, value)
+    }
+}
+fn resolve(hit: ?int, other: ?int) -> ?(int, int) {
+    Some(macro(cached_pair(hit) { ^other }))
+}
+fn main() -> () {
+    assert(resolve(Some(7), None) == Some(7, 7))
+    assert(resolve(None, None) == None)
+    assert(resolve(None, Some(2)) == Some(2, 2))
+}
+
+-- @case inline_block_caller_binding_is_not_captured run-pass backend=both
+macro fn pair(source: int, read: Macro::Block<int>) -> (int, int) {
+    macro {
+        let value = source + 1
+        (value, macro[read])
+    }
+}
+fn main() -> () {
+    let value = 10
+    assert(macro(pair(value) { value }) == (11, 10))
+}
+
+-- @case inline_block_exclusive_paths run-pass backend=both
+macro fn choose(flag: bool, action: Macro::Block<int>) -> int {
+    macro { if flag { macro[action] } else { macro[action] + 1 } }
+}
+fn main() -> () {
+    var count = 0
+    let result = macro(choose(false) {
+        count += 1
+        count
+    })
+    assert(result == 2 && count == 1)
+}
+
+-- @case inline_block_duplicate_path compile-fail E0549
+macro fn duplicate(action: Macro::Block<int>) -> int {
+    macro { macro[action] + macro[action] }
+}
+fn main() -> () { let _ = macro(duplicate { 1 }) }
+
+-- @case inline_block_inside_loop compile-fail E0707
+macro fn repeat(action: Macro::Block<()>) -> () {
+    macro { per 0..2 { macro[action] } }
+}
+fn main() -> () { macro(repeat { () }) }
+
+-- @case inline_block_inside_closure compile-fail E0707
+macro fn escape(action: Macro::Block<int>) -> fn() -> int {
+    macro { \-> macro[action] }
+}
+fn main() -> () { let _ = macro(escape { 3 }) }
+
+-- @case inline_block_match_consumes_one_resource run-pass backend=both
+linear type nom Ticket(int)
+fn finish(ticket: Ticket) -> int {
+    let Ticket::(number) = ticket
+    number
+}
+macro fn choose(flag: bool, action: Macro::Block<int>) -> int {
+    macro {
+        match flag {
+            true -> macro[action]
+            false -> 1 + macro[action]
+        }
+    }
+}
+fn main() -> () {
+    let ticket = Ticket::(42)
+    let answer = macro(choose(false) { finish(ticket) })
+    assert(answer == 43)
+}
+
+-- @case inline_block_respects_guarded_cleanup run-pass backend=both
+linear type nom Ticket(int)
+mut fn finish(ticket: Ticket, mut trace: []int) -> () {
+    let Ticket::(number) = ticket
+    Array::push(mut trace, number)
+}
+macro fn when(enabled: bool, action: Macro::Block<()>) -> () {
+    macro { if enabled { macro[action] } }
+}
+mut fn process(enabled: bool, mut trace: []int) -> ?int {
+    let ticket = Ticket::(42)
+    defer? ticket { finish(ticket, mut trace) }
+    let failed: ?int = None
+    macro(when(enabled) { let _ = ^failed })
+    Some(0)
+}
+fn main() -> () {
+    let mut trace: []int = []
+    assert(process(true, mut trace) == None)
+    assert(process(false, mut trace) == Some(0))
+    assert(trace == [42, 42])
+}
+
+-- @case inline_block_outer_assignment_checked compile-fail E0501
+macro fn when(enabled: bool, action: Macro::Block<()>) -> () {
+    macro { if enabled { macro[action] } }
+}
+fn main() -> () {
+    let immutable = 1
+    macro(when(true) { immutable = 3 })
+}

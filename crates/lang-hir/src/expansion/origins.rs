@@ -87,13 +87,20 @@ impl File {
         } else {
             to
         };
+        // For a whitespace edit between adjacent tokens both neighbors must
+        // agree on the offset, just as for a zero-width insertion.
+        let only_gap = !tokens
+            .get(start..stop)?
+            .iter()
+            .any(|token| token.span.end > span.start && token.span.start < span.end);
         let mut delta = None;
         for (token, origin) in tokens
             .get(start..stop)?
             .iter()
             .zip(self.origins.get(start..stop)?)
         {
-            if !empty && (token.span.end == span.start || token.span.start == span.end) {
+            if !empty && !only_gap && (token.span.end == span.start || token.span.start == span.end)
+            {
                 continue;
             }
             if origin.context != 0 || origin.authored.file != self.id {
@@ -194,6 +201,15 @@ impl Writer {
             span: Span::new(origin.authored.file, start, self.text.len()),
         });
         self.origins.push(origin);
+    }
+
+    pub(super) fn binding(&mut self, name: &str, origin: Origin) {
+        self.push(
+            Kind::Ident(lang_syntax::lexer::IdentKind::Value),
+            name,
+            false,
+            origin,
+        );
     }
 
     pub(super) fn punctuation(&mut self, kind: Kind, origin: Origin) {

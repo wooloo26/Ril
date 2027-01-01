@@ -1,5 +1,6 @@
 //! Structural expansion between source parsing and name resolution. The
 //! immutable parsed file remains available to source tools and interfaces.
+mod blocks;
 pub(super) mod origins;
 
 use crate::File;
@@ -31,17 +32,29 @@ impl File {
 fn arguments<'a>(
     definition: &'a MacroDefinition,
     call: &'a MacroCall,
+    block: bool,
 ) -> Result<Vec<(&'a MacroParameter, &'a MacroArgument)>, Diagnostic> {
+    let parameters = if block {
+        let Some((_, rest)) = definition.parameters.split_last() else {
+            return Err(Diagnostic::error(
+                Code::E0301,
+                call.path.span,
+                "unexpected macro body",
+            ));
+        };
+        rest
+    } else {
+        definition.parameters.as_slice()
+    };
     let mut bindings = Vec::new();
     let mut seen = BTreeSet::new();
     for (index, input) in call.arguments.iter().enumerate() {
         let parameter = if let Some(name) = &input.argument.name {
-            definition
-                .parameters
+            parameters
                 .iter()
                 .find(|parameter| parameter.name.value == name.value)
         } else {
-            definition.parameters.get(index)
+            parameters.get(index)
         };
         let Some(parameter) = parameter else {
             return Err(Diagnostic::error(
@@ -59,8 +72,7 @@ fn arguments<'a>(
         }
         bindings.push((parameter, input));
     }
-    if let Some(missing) = definition
-        .parameters
+    if let Some(missing) = parameters
         .iter()
         .find(|parameter| !seen.contains(&parameter.name.value))
     {
@@ -114,7 +126,6 @@ fn expand_call(
             .segments
             .iter()
             .all(|segment| segment.arguments.is_empty())
-        || call.body.is_some()
     {
         return Err(Diagnostic::error(
             Code::E0810,
@@ -123,7 +134,17 @@ fn expand_call(
         ));
     }
     writer.punctuation(Kind::LBrace, generated);
-    for (parameter, input) in arguments(definition, call)? {
+    let block = call
+        .body
+        .as_ref()
+        .map(|body| {
+            let parameter = definition.parameters.last().ok_or_else(|| {
+                Diagnostic::error(Code::E0301, body.span(), "unexpected macro body")
+            })?;
+            blocks::Block::bind(file, parameter, body)
+        })
+        .transpose()?;
+    for (parameter, input) in arguments(definition, call, block.is_some())? {
         let MacroParameterType::Input(ty) = &parameter.ty else {
             return Err(Diagnostic::error(
                 Code::E0810,
@@ -176,7 +197,11 @@ fn expand_call(
         invocation,
     );
     writer.punctuation(Kind::Eq, generated);
-    writer.fragment(file, template.span(), context, invocation);
+    if let Some(block) = block {
+        block.insert(writer, file, template, generated)?;
+    } else {
+        writer.fragment(file, template.span(), context, invocation);
+    }
     writer.punctuation(Kind::Semi, generated);
     writer.push(
         Kind::Ident(IdentKind::Value),
