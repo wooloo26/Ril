@@ -1819,6 +1819,9 @@ impl<R: RootId> Dbm<R> {
         if !self.tnum.is_empty()
             && let Some(u) = self.atom_idx(atom)
         {
+            // Resolve every exact alias in one traversal for a batch of
+            // known-bit facts. Preserve the existing order of the meets.
+            let offsets = (self.tnum.len() > 1).then(|| self.exact_offsets_from(u));
             for (other, &t_other) in &self.tnum {
                 if other == atom {
                     continue;
@@ -1826,10 +1829,11 @@ impl<R: RootId> Dbm<R> {
                 let Some(v) = self.atom_idx(other) else {
                     continue;
                 };
-                if let Some(uv) = self.get(u, v)
-                    && let Some(neg_uv) = uv.checked_neg()
-                    && self.get(v, u) == Some(neg_uv)
-                {
+                let difference = match &offsets {
+                    Some(offsets) => offsets(v),
+                    None => self.exact_diff(u, v),
+                };
+                if let Some(uv) = difference {
                     let shifted = if uv == 0 {
                         t_other
                     } else {

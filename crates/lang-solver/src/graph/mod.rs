@@ -1,6 +1,7 @@
 mod assume;
 mod entails;
 mod lattice;
+mod offsets;
 mod project;
 pub(crate) mod trail;
 
@@ -21,6 +22,11 @@ use crate::{
     simplex::DualSimplex,
     tnum::Tnum,
 };
+
+#[inline]
+fn reduced_weight(from: i128, to: i128, bound: i128) -> Option<i128> {
+    bound.checked_add(to)?.checked_sub(from)
+}
 
 /// Quantified container element invariant:
 /// `∀ i ∈ [lo, hi), pred[QuantElem -> container[i], QuantIdx -> i]`.
@@ -260,7 +266,7 @@ impl<R: RootId> Dbm<R> {
                 let Some(&pot_y) = self.pot.get(y) else {
                     continue;
                 };
-                let Some(rw) = w.checked_add(pot_y).and_then(|v| v.checked_sub(pot_x)) else {
+                let Some(rw) = reduced_weight(pot_x, pot_y, w) else {
                     continue;
                 };
                 if rw < 0 {
@@ -306,7 +312,7 @@ impl<R: RootId> Dbm<R> {
                 let Some(&pot_y) = self.pot.get(y) else {
                     continue;
                 };
-                let Some(rw) = w.checked_add(pot_y).and_then(|v| v.checked_sub(pot_x)) else {
+                let Some(rw) = reduced_weight(pot_x, pot_y, w) else {
                     continue;
                 };
                 if rw < 0 {
