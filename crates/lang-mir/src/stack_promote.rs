@@ -317,6 +317,128 @@ fn has_bit(words: &[u64], index: usize) -> bool {
         .is_some_and(|word| (*word & (1_u64 << (index % 64))) != 0)
 }
 
+struct TupleCopy {
+    block: BlockId,
+    instruction: usize,
+    source: Register,
+    buffer: Register,
+    result: Register,
+    len: usize,
+}
+
+impl TupleCopy {
+    /// All result uses must be constant projections in a single chain. No
+    /// intervening calls, writes or joins may change which value is read.
+    fn immediate_loads(
+        &self,
+        function: &Function,
+        cfg: &Cfg,
+        constants: &HashMap<Register, usize>,
+        reads: &[usize],
+    ) -> Option<Vec<BlockId>> {
+        let uses = *reads.get(self.result.0)?;
+        if uses == 0 || reads.get(self.buffer.0) != Some(&1) {
+            return None;
+        }
+        let mut loads = Vec::new();
+        let mut id = self.block;
+        let mut start = self.instruction + 1;
+        while loads.len() < uses {
+            let block = function.blocks.get(id.0)?;
+            if !block.instructions.iter().skip(start).all(|(_, inst)| {
+                matches!(
+                    inst,
+                    Instruction::ConstSmallInt(_) | Instruction::RefineSmallInt(_)
+                )
+            }) {
+                return None;
+            }
+            let Terminator::Invoke {
+                target: Target::Runtime(RuntimeOp::Load),
+                arguments,
+                normal,
+                cleanup: false,
+                ..
+            } = block.terminator.as_ref()?
+            else {
+                return None;
+            };
+            let [base, item] = arguments.as_slice() else {
+                return None;
+            };
+            if *base != self.result
+                || *constants.get(item)? >= self.len
+                || !cfg.single_pred(*normal, id)
+            {
+                return None;
+            }
+            loads.push(id);
+            id = *normal;
+            start = 0;
+        }
+        Some(loads)
+    }
+}
+
+/// Inlining a flat tuple function leaves a copy into the caller's private
+/// return buffer. Forward immediate loads to the original tuple so normal
+/// scalar replacement can remove it, without changing the callable ABI.
+fn forward_tuple_returns(
+    function: &mut Function,
+    cfg: &Cfg,
+    constants: &HashMap<Register, usize>,
+    copies: Vec<TupleCopy>,
+) -> bool {
+    if copies.is_empty() {
+        return false;
+    }
+
+    let mut reads = vec![0usize; function.registers];
+    let mut count = |reg: Register| {
+        if let Some(uses) = reads.get_mut(reg.0) {
+            *uses += 1;
+        }
+    };
+    for &id in &cfg.order {
+        if let Some(block) = function.blocks.get(id.0) {
+            for (_, inst) in &block.instructions {
+                inst.visit_reads(&mut count);
+            }
+            if let Some(term) = &block.terminator {
+                term.visit_reads(&mut count);
+            }
+        }
+    }
+
+    let mut changed = false;
+    for copy in copies {
+        let Some(loads) = copy.immediate_loads(function, cfg, constants, &reads) else {
+            continue;
+        };
+        for id in loads {
+            if let Some(Terminator::Invoke { arguments, .. }) = function
+                .blocks
+                .get_mut(id.0)
+                .and_then(|b| b.terminator.as_mut())
+                && let Some(receiver) = arguments.first_mut()
+            {
+                *receiver = copy.source;
+            }
+        }
+        // Keep instruction indices stable through this pass. Dead-code
+        // elimination drops the unused marker and its return buffer.
+        if let Some((_, inst)) = function
+            .blocks
+            .get_mut(copy.block.0)
+            .and_then(|b| b.instructions.get_mut(copy.instruction))
+        {
+            *inst = Instruction::Handle(0);
+            changed = true;
+        }
+    }
+    changed
+}
+
 fn promote_pass(function: &mut Function, shapes: &[Vec<(String, bool)>]) -> bool {
     let has_promotable_ctor = function.blocks.iter().any(|block| {
         block.instructions.iter().any(|(_, inst)| {
@@ -353,11 +475,14 @@ fn promote_pass(function: &mut Function, shapes: &[Vec<(String, bool)>]) -> bool
     let mut const_int = HashMap::new();
     let mut const_u64 = HashMap::new();
     let mut bitcast_f64_src = HashMap::new();
+    let mut flat_tuples = HashMap::new();
+    let mut scratch = BTreeSet::new();
+    let mut copies = Vec::new();
     for &block_id in &cfg.order {
         let Some(block) = function.blocks.get(block_id.0) else {
             continue;
         };
-        for (reg, inst) in &block.instructions {
+        for (index, (reg, inst)) in block.instructions.iter().enumerate() {
             match inst {
                 Instruction::Integer(bytes) => {
                     if let Ok(text) = std::str::from_utf8(bytes)
@@ -377,11 +502,41 @@ fn promote_pass(function: &mut Function, shapes: &[Vec<(String, bool)>]) -> bool
                 Instruction::BitcastF64ToU64(src) => {
                     bitcast_f64_src.insert(*reg, *src);
                 }
+                Instruction::StackCompositeInit {
+                    kind: crate::StackCompositeKind::Tuple,
+                    len,
+                    ptr_mask: 0,
+                    ..
+                } => {
+                    flat_tuples.insert(*reg, *len);
+                }
+                Instruction::StackSretBuf(_) => {
+                    scratch.insert(*reg);
+                }
+                Instruction::RuntimeCall {
+                    op: RuntimeOp::SretCopy,
+                    arguments,
+                } => {
+                    if let [buffer, source] = arguments.as_slice()
+                        && scratch.contains(buffer)
+                        && let Some(&len) = flat_tuples.get(source)
+                    {
+                        copies.push(TupleCopy {
+                            block: block_id,
+                            instruction: index,
+                            source: *source,
+                            buffer: *buffer,
+                            result: *reg,
+                            len,
+                        });
+                    }
+                }
                 _ => {}
             }
         }
     }
 
+    let forwarded = forward_tuple_returns(function, &cfg, &const_int, copies);
     let mut candidates = Vec::new();
     let mut alloc_reg_to_candidate = HashMap::new();
     let resolve_record = |shape_reg: &Register, raw_inits: &[Register]| -> Option<AllocKind> {
@@ -941,7 +1096,7 @@ fn promote_pass(function: &mut Function, shapes: &[Vec<(String, bool)>]) -> bool
         }
     }
 
-    let mut promoted_any = false;
+    let mut promoted_any = forwarded;
     let mut alloc_splices: HashMap<BlockId, BTreeMap<usize, Vec<(Register, Instruction)>>> =
         HashMap::new();
     for cand in candidates {

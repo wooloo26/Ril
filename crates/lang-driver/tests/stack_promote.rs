@@ -219,3 +219,110 @@ fn stack_promotion_preserves_compile_diagnostics_identically() {
         assert_eq!(base_diags, opt_diags);
     }
 }
+
+#[test]
+fn immediate_tuple_destructuring_elides_the_inlined_return_buffer() {
+    let source = r#"
+pub fn parts(value: U8) @no(alloc) -> (U8, U8) {
+    (value / 16, value % 16)
+}
+pub fn rotate(value: U8) @no(alloc) -> int {
+    let (high, low) = parts(value)
+    low * 16 + high
+}
+"#;
+    let mut package = VirtualPackage::new(Unit::Lib);
+    package.insert(package.entry.clone(), source.as_bytes().to_vec());
+    package.target = lang_source::target::CompileTarget::C;
+    package.no = lang_source::target::NoProfile::NOGC;
+    let (typed, analysis) = Driver.analyze(&package).unwrap();
+    let mir = lang_mir::lower_library_with_options(
+        &typed,
+        lang_mir::LowerOptions {
+            stack_promote: true,
+            no: package.no,
+            lowering_plan: Some(&analysis.lowering_plan),
+        },
+    )
+    .unwrap();
+    use lang_mir::{Instruction, RuntimeOp, Target, Terminator};
+    let caller = mir
+        .functions
+        .iter()
+        .find(|f| f.symbol.contains("_rotate_"))
+        .unwrap();
+    for block in &caller.blocks {
+        for (_, instruction) in &block.instructions {
+            assert!(
+                !matches!(
+                    instruction,
+                    Instruction::StackCompositeInit { .. }
+                        | Instruction::StackSretBuf(_)
+                        | Instruction::RuntimeCall {
+                            op: RuntimeOp::SretCopy,
+                            ..
+                        }
+                ),
+                "{}",
+                mir.format_pretty()
+            );
+        }
+        assert!(
+            !matches!(
+                block.terminator,
+                Some(Terminator::Invoke {
+                    target: Target::Runtime(RuntimeOp::Load | RuntimeOp::Store),
+                    ..
+                })
+            ),
+            "{}",
+            mir.format_pretty()
+        );
+    }
+    // The out-of-line definition still has to copy into its caller's buffer.
+    let parts = mir
+        .functions
+        .iter()
+        .find(|f| f.symbol.contains("_parts_"))
+        .unwrap();
+    assert!(
+        parts
+            .blocks
+            .iter()
+            .flat_map(|block| &block.instructions)
+            .any(|(_, instruction)| {
+                matches!(
+                    instruction,
+                    Instruction::RuntimeCall {
+                        op: RuntimeOp::SretCopy,
+                        ..
+                    }
+                )
+            })
+    );
+}
+
+#[test]
+fn tuple_return_keeps_call_order_and_single_evaluation() {
+    let source = r#"
+use std/io
+type Counter = .{ var visits: U8 }
+mut fn pair(mut counter: Counter) @no(alloc) -> (U8, U8) {
+    let previous = counter.visits
+    if previous < 255 { counter.visits += 1 }
+    (previous, counter.visits)
+}
+mut fn read(mut counter: Counter) @no(alloc) -> int {
+    let (first, second) = pair(mut counter)
+    let (third, fourth) = pair(mut counter)
+    1000 * first + 100 * second + 10 * third + fourth
+}
+fn main() @io -> () {
+    with Io::output_host()
+    let mut counter = Counter.{ var visits: 1 }
+    let result = read(mut counter)
+    Io::println("{result} {counter.visits}")
+}
+"#;
+    check_aot_equivalence(source, "1223 3\n").unwrap();
+}
