@@ -9,6 +9,10 @@ use lang_syntax::{
     macro_syntax::{MacroExpression, TokenGroup, TokenTree},
     syntax::{Expr, Mode, StmtKind},
 };
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex},
+};
 
 #[derive(Clone, Debug)]
 pub(super) struct Input {
@@ -446,6 +450,23 @@ fn integer_type(
     Ok(())
 }
 
+/// A successful fixed-width plan can recur as a prefix of several probes.
+/// Store only the pure plan. Every expansion emits fresh bindings and checks
+/// their widths again in the caller. Integer plans can retain literal spans.
+pub(crate) type ReadyPlans = Mutex<BTreeMap<Invocation, ReadyPlan>>;
+
+#[derive(Debug)]
+pub(crate) struct ReadyPlan {
+    target: CompileTarget,
+    budget: u64,
+    default: crate::domain::Planner,
+    planner: Option<crate::domain::LayoutPlanner>,
+    inputs: Vec<Argument>,
+    body: TokenGroup,
+    text: Box<str>,
+    plan: Arc<Plan>,
+}
+
 impl Site<'_> {
     fn identity(&self, file: &File) -> Invocation {
         let source = file.origin(self.path.span);
@@ -454,6 +475,65 @@ impl Site<'_> {
             reference: source.authored,
             context: source.context,
         }
+    }
+
+    fn ready_plan(
+        &self,
+        file: &File,
+        body: &TokenGroup,
+        inputs: Vec<Argument>,
+        fixed: Option<(crate::domain::Planner, CompileTarget)>,
+        probing: bool,
+    ) -> Result<Arc<Plan>, Diagnostic> {
+        let (Some(plans), Some((default, target))) = (&file.layout_plans, fixed) else {
+            return self.plan(file, body, inputs, fixed).map(Arc::new);
+        };
+        let key = self.identity(file);
+        let budget = file.expansion_budget;
+        let span = body.span();
+        let Some(text) = file.source_text().get(span.start..span.end) else {
+            return self.plan(file, body, inputs, fixed).map(Arc::new);
+        };
+        if let Ok(ready) = plans.lock()
+            && let Some(entry) = ready.get(&key)
+            && entry.target == target
+            && entry.budget == budget
+            && std::ptr::fn_addr_eq(entry.default, default)
+            && match (&entry.planner, self.planner) {
+                (Some(previous), Some(current)) => Arc::ptr_eq(&previous.0, &current.0),
+                (None, None) => true,
+                _ => false,
+            }
+            && entry.inputs == inputs
+            && &entry.body == body
+            && &*entry.text == text
+        {
+            return Ok(Arc::clone(&entry.plan));
+        }
+        // Never run a planner while the table is locked. Each invocation
+        // must have succeeded with its own budget before it can be reused.
+        if !probing {
+            return self.plan(file, body, inputs, fixed).map(Arc::new);
+        }
+        let plan = Arc::new(self.plan(file, body, inputs.clone(), fixed)?);
+        if plan.results.iter().all(|(_, limit)| limit.is_some())
+            && let Ok(mut ready) = plans.lock()
+        {
+            ready.insert(
+                key,
+                ReadyPlan {
+                    target,
+                    budget,
+                    default,
+                    planner: self.planner.cloned(),
+                    inputs,
+                    body: body.clone(),
+                    text: text.into(),
+                    plan: Arc::clone(&plan),
+                },
+            );
+        }
+        Ok(plan)
     }
 
     fn plan(
@@ -538,7 +618,7 @@ pub(crate) fn plan_independent_inputs(
                     "repeated input planning",
                 ));
             };
-            emit(writer, file, site, generated, plan)
+            emit(writer, file, site, generated, &plan)
         });
         let Ok(output) = updated else { return };
         *file = output;
@@ -634,7 +714,7 @@ fn emit(
     file: &File,
     site: &Site<'_>,
     generated: Origin,
-    plan: Plan,
+    plan: &Plan,
 ) -> Result<(), Diagnostic> {
     if plan.inputs.len() != site.inputs.len() || plan.results.is_empty() {
         return Err(Diagnostic::error(
@@ -780,14 +860,93 @@ fn expand_with(
                     && let Ok(plan) = site.plan(file, body, inputs, fixed)
                     && matches!(plan.results.as_slice(), [(_, None)])
                 {
-                    return emit(writer, file, site, generated, plan);
+                    return emit(writer, file, site, generated, &plan);
                 }
                 emit_probe(writer, file, site, generated, pending);
                 return Ok(());
             }
-            let plan = site.plan(file, body, inputs, fixed)?;
-            emit(writer, file, site, generated, plan)
+            let plan = site.ready_plan(file, body, inputs, fixed, pending.is_some())?;
+            emit(writer, file, site, generated, &plan)
         })?;
         *file = result;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lang_source::span::{FileId, SourceFile};
+    use lang_syntax::{lexer, parser};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    fn sample() -> Result<File, Diagnostic> {
+        let source = SourceFile::from_bytes(
+            FileId(42),
+            "pkg/width.ril".into(),
+            b"fn project(byte: U8) -> U8 { macro(bits(byte) { byte }) }",
+        )?;
+        let tokens = lexer::lex(&source)?;
+        let syntax = parser::parse(&source, &tokens, parser::FileKind::Module)?;
+        Ok(File::new(source, parser::FileKind::Module, syntax, tokens))
+    }
+
+    #[test]
+    fn fixed_plan_reuse_stays_local_to_the_call_and_its_proofs() -> Result<(), Diagnostic> {
+        static CALLS: AtomicUsize = AtomicUsize::new(0);
+        fn plan(
+            _: &SourceFile,
+            span: Span,
+            _: CompileTarget,
+            budget: u64,
+            _: Vec<Argument>,
+            _: &[TokenTree],
+        ) -> Result<Plan, Diagnostic> {
+            CALLS.fetch_add(1, Ordering::Relaxed);
+            if budget < 10 {
+                return Err(Diagnostic::error(
+                    Code::E0811,
+                    span,
+                    "static budget exhausted",
+                ));
+            }
+            Ok(Plan {
+                inputs: vec![Some("256".into())],
+                results: vec![(Expression::Input(0), Some("256".into()))],
+            })
+        }
+        fn probe(file: &File, target: CompileTarget) -> Result<(), Diagnostic> {
+            let mut temporary = file.clone();
+            temporary.begin_layout_probe(plan);
+            expand(&mut temporary, target)
+        }
+        let mut file = sample()?;
+        let sites = sites(&file)?;
+        let site = sites
+            .first()
+            .ok_or_else(|| Diagnostic::unsupported("missing layout"))?;
+        let invocation = site.identity(&file);
+        file.set_input_widths(invocation, 0, Some(8), Some(8));
+        file.layout_plans = Some(Arc::default());
+        probe(&file, CompileTarget::Native)?;
+        probe(&file, CompileTarget::Native)?;
+        let mut final_file = file.clone();
+        final_file.set_domain_planner(plan);
+        expand(&mut final_file, CompileTarget::Native)?;
+        assert_eq!(CALLS.load(Ordering::Relaxed), 1);
+        file.set_input_widths(invocation, 0, Some(8), Some(4));
+        probe(&file, CompileTarget::Native)?;
+        probe(&file, CompileTarget::C)?;
+        assert_eq!(CALLS.load(Ordering::Relaxed), 3);
+        file.set_expansion_budget(Some(1));
+        for _ in 0..2 {
+            assert_eq!(
+                probe(&file, CompileTarget::C)
+                    .err()
+                    .and_then(|error| error.code),
+                Some(Code::E0811)
+            );
+        }
+        assert_eq!(CALLS.load(Ordering::Relaxed), 5);
+        Ok(())
     }
 }

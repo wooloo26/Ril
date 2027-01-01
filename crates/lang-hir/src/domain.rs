@@ -73,6 +73,8 @@ pub fn plan_independent_inputs(
     planner: Planner,
 ) {
     crate::expansion::domain::plan_independent_inputs(file, target, planner);
+    // Each resolution gets a private table shared with its speculative clones.
+    file.layout_plans = file.may_request_widths().then(Default::default);
 }
 
 impl File {
@@ -138,6 +140,7 @@ pub enum Expression {
     Binary(Operator, Box<Self>, Box<Self>),
 }
 
+#[derive(Debug)]
 pub struct Plan {
     pub inputs: Vec<Option<String>>,
     pub results: Vec<(Expression, Option<String>)>,
