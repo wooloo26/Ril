@@ -115,6 +115,26 @@ pub fn describe<T>(x: T) -> str {
 }
 ```
 
+## Templates and bit layouts
+
+A macro takes a piece of the program and generates ordinary Ril. Its arguments run once in source order. The template can reuse a value without repeating a call or its effects. The result goes through the same type, access and effect checks as a handwritten expression.
+
+```ril
+macro fn twice(value: int) -> (int, int) {
+    macro { (value, value) }
+}
+
+macro(bits) fn header(byte: U8) @no(gc) -> (0..2, 0..8, 0..16) {
+    byte -> 1 | 3 | 4
+}
+
+let _: (int, int) = macro(twice(21 + 21))
+let _: bool = header(0xb5) == (1, 3, 5)
+let _: int = macro(bits { integer shift_right {-3} 1 })
+```
+
+The `header` declaration creates an ordinary function. Its result types express exactly how much each field can hold. In a layout, `|` separates fields in wire order. The `integer` form works with arbitrary-precision signed integers. See [macro inputs and templates](doc/SPEC.md#macro-syntax-boundaries) and [the language guide](doc/PARADIGMS.md).
+
 ## Joining independent work
 
 Both joins take one tuple, record or array of functions. The result keeps the same positions, names or length. Choose `Parallel::join` for nonblocking branches with disjoint writes. `Task::join` starts every job in one task scope before waiting for results.

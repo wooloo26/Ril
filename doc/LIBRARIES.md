@@ -31,6 +31,14 @@ A package named `p` starts at `src/p.ril`. Omit `[package].entry` for libraries.
 - Pass a single tuple, record or array of zero-argument functions to `Task::join` or `Parallel::join`. Keep callback construction separate from execution when a factory has effects. Wrap a parameterized function in a closure to fix its inputs.
 - Use ordinary sums for dynamic data, `meta` for known schemas and [GADTs](SPEC.md#type-indexed-sums-pure-gadt) when a request determines its result type.
 
+## Macro APIs
+
+Publish a precise result for each macro. A template that generates match arms names both the subject and the arm result, for example `Macro::Arms<Event, str>`. Use `Template::each` when a static collection supplies members. For a regular callable with a layout body, `macro(bits) fn` keeps the signature available to callers and tools.
+
+Keep a domain parser's data separate from its executable inputs. Preserve strict input order even for omitted or reordered fields. Use `quote` only to observe syntax without executing it. Accept a `Macro::Block<T>` when branch-local execution is necessary. A macro that logs source text should make that behavior obvious to its users.
+
+Test the generated API from source and from a compiled interface. Include a caller whose local names conflict with names in the implementation, a failing input, and an empty sequence where the position permits one. For a binary layout, compare its output to an independent numerical reference. Check `@no(gc)` explicitly on allocation-sensitive paths.
+
 ## Bounds and allocation
 
 Validate input once and keep the proof in a sealed field, a refined result or a `where` clause. `InBounds<xs>` permits reading an element. `WithinLen<xs>` also permits the end. Use `SameLen<xs>` for a second container and `LenEquals<n>` for a number.

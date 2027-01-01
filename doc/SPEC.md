@@ -393,7 +393,30 @@ MacroBody        ::= "{" BalancedContent "}"
 
 **Input evaluation.** Strict arguments are evaluated once in written order, including unused arguments. Parameter names determine binding. Strict inputs in a domain body follow the ordinary arguments. A failed propagation leaves the enclosing computation before any later input. A quoted argument is checked in isolation. A trailing `Macro::Block<T>` grants conditional execution at an explicit insertion. Two mutually exclusive branches can each insert it once. Repetition and escape through a closure are invalid. Expansion does not introduce a function boundary for control transfers.
 
-**Composition.** A public expression macro declares its result type. Sequence results use `Macro::Statements`, `Macro::Arms<Source, Result>`, `Macro::Variants`, `Macro::ForeignFunctions` or `Macro::Declarations` at the corresponding insertion point. Each element must be complete. `macro {}` can seed an empty sequence in a position that admits one. `macro { () }` is a unit expression. Declarations can introduce functions and types but cannot introduce imports. A template's free names resolve at its definition, while caller expressions and callbacks keep their lexical bindings. `Macro::fresh()` links a generated binding to its references. `Macro::identifier(name)` requires one canonical identifier and does not accept a path or code.
+**Domain input.** A trailing `Macro::Text` parameter receives the source between the braces. A `Macro::Body` parameter exposes `.text`, `.span` and `.view`. The view is a sequence of grouped terms with `kind`, `text`, `span` and `children`. Indexing, iteration and `len` use the current group. Strings and nested delimiters each occupy a single position. Use a raw string as a carrier for text that cannot be balanced as a group.
+
+A `macro { ... }` pattern in a macro computation compares the group structure and literal spellings. A name introduced by `let` captures one term, and `..rest` captures the remaining terms. A typed brace pattern requests a strict input. An explicit `{quote expression}` matches `{quote let name: T}`. An inline `macro[expression]` matches `macro[let name: T]`. A failed structural match or false guard commits no inputs. Type errors in a selected arm do not restart matching.
+
+```ril
+macro fn cached(body: Macro::Body) -> int {
+    match body {
+        macro { {let hit: ?int} else macro[let miss: int] } ->
+            macro { hit ?? macro[miss] }
+        _ -> Meta::compile_error("expected a value and a fallback")
+    }
+}
+
+fn read(hit: ?int, fallback: ?int) -> ?int {
+    Some(macro(cached { {hit} else macro[^fallback] }))
+}
+
+let _: bool = read(Some(7), None) == Some(7)
+let _: bool = read(None, None) == None
+```
+
+**Syntax observations.** In macro computations, `Meta::source(value)` yields the original spelling of a supplied expression. `Meta::span(value)` gives its half-open byte offsets `start` and `end`, and its one-based starting `line` and `column`. `Meta::shape(value)` gives the expression's `kind`, `operator` and observable `children`. A child can be inspected but carries no execution permission. A path observation stops at the name. Calls to ordinary static helpers carry data only. Binding identities, input slots and templates cannot be passed to those helpers.
+
+**Composition.** A public expression macro declares its result type. Sequence results use `Macro::Statements`, `Macro::Arms<Source, Result>`, `Macro::Variants`, `Macro::ForeignFunctions` or `Macro::Declarations` at the corresponding insertion point. Record fields and tuple elements use `Macro::RecordFields`, `Macro::RecordValues`, `Macro::TupleTypes` and `Macro::TupleValues`. A single type or pattern uses `Macro::Type` or `Macro::Pattern`. A macro before a match guard or arm arrow occupies the pattern position. A tuple member generator needs a comma boundary. Grouping a single expression preserves its value. Each element must be complete. `macro {}` can seed an empty sequence in a position that admits one. `macro { () }` is a unit expression. Declarations can introduce functions and types but cannot introduce imports. A template's free names resolve at its definition, while caller expressions and callbacks keep their lexical bindings. `Macro::fresh()` links a generated binding to its references. `Macro::identifier(name)` requires one canonical identifier and does not accept a path or code.
 
 **Sequence constraints.** The standard library's `Template::each` folds static data with a `macro fn(meta Element) -> Fragment` callback. The host position constrains `Fragment` through the fold and into the callback. The bound `Fragment |> Macro::Sequence` proves that an empty sequence is allowed and that two sequences of the same shape can be appended. The callback signature is checked even for empty input. A dependent reflection is specialized for each concrete argument. Exhaustiveness, generated names, effects, refinements and linear obligations are checked on the resulting program.
 
