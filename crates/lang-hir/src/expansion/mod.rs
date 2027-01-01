@@ -20,7 +20,7 @@ use lang_syntax::{
         InputKind, MacroArgument, MacroCall, MacroDefinition, MacroExpression, MacroParameter,
         MacroParameterType, MacroPosition, TokenGroup, TokenTree,
     },
-    syntax::{Expr, ExprId, Mode, TypeId},
+    syntax::{Expr, ExprId, Mode, StmtId, StmtKind, TypeId},
 };
 use origins::{Origin, Writer};
 use std::collections::{BTreeMap, BTreeSet};
@@ -232,7 +232,7 @@ fn expand_call(
         invocation: Some(invocation),
         probe: false,
     };
-    if position.is_some() {
+    if position.is_some_and(|position| position != MacroPosition::Statements) {
         return templates::expand(
             writer,
             file,
@@ -332,6 +332,25 @@ fn expand_call(
     for observation in observations {
         observation.bind(writer, file, &bindings, generated)?;
     }
+    if position == Some(MacroPosition::Statements) {
+        templates::expand(
+            writer,
+            file,
+            call,
+            definition,
+            position,
+            generated,
+            remaining,
+            next_context,
+        )?;
+        // Keep generated locals within this invocation. A statement sequence
+        // cannot supply an accidental tail value to the surrounding block.
+        writer.punctuation(Kind::Semi, generated);
+        writer.punctuation(Kind::LParen, generated);
+        writer.punctuation(Kind::RParen, generated);
+        writer.punctuation(Kind::RBrace, generated);
+        return Ok(());
+    }
     // Isolate the result binding from formal parameters, including a
     // parameter named macro_result. The ordinary checker verifies both
     // directions of the signature, also for unused inputs.
@@ -414,12 +433,35 @@ pub(super) fn expand(file: &mut File, program: &crate::Program) -> Result<(), Di
     loop {
         let mut definitions = BTreeMap::new();
         libraries::definitions(file, &file.ast.items, "", &mut definitions)?;
-        let positions: BTreeMap<_, _> = file
+        let mut positions: BTreeMap<_, _> = file
             .ast
             .macro_insertions()
             .iter()
             .map(|insertion| (file.ast.expr(insertion.expression).span, insertion.position))
             .collect();
+        // Whole expression statements stay ordinary expressions unless the
+        // resolved signature explicitly requests statement insertion.
+        let mut record = |items: &[StmtId], position| {
+            for &id in items {
+                if let StmtKind::Expr(expression) = file.ast.stmt(id).value.kind
+                    && !file.ast.is_grouped(expression)
+                    && matches!(file.ast.expr(expression).value, Expr::Macro(_))
+                {
+                    positions.insert(file.ast.expr(expression).span, position);
+                }
+            }
+        };
+        record(&file.ast.items, MacroPosition::Declarations);
+        for statement in file.ast.statements() {
+            if let StmtKind::Sub { items, .. } = &statement.value.kind {
+                record(items, MacroPosition::Declarations);
+            }
+        }
+        for expression in file.ast.expressions() {
+            if let Expr::Block { statements, .. } = &expression.value {
+                record(statements, MacroPosition::Statements);
+            }
+        }
         let mut calls = Vec::new();
         for node in file.ast.expressions() {
             if let Expr::Macro(expression) = &node.value
@@ -493,9 +535,23 @@ pub(super) fn expand(file: &mut File, program: &crate::Program) -> Result<(), Di
                 ));
             };
             *budget = rest;
+            let result = templates::result_position(&file.ast, definition.result);
+            let position = positions.get(&span).copied().filter(|&position| {
+                !matches!(
+                    position,
+                    MacroPosition::Statements | MacroPosition::Declarations
+                ) || result == Some(position)
+            });
+            if result.is_some() && result != position {
+                return Err(Diagnostic::error(
+                    Code::E0301,
+                    span,
+                    "macro output does not match the insertion position",
+                ));
+            }
             let site = CallSite {
                 span,
-                position: positions.get(&span).copied(),
+                position,
                 call,
                 definition,
             };

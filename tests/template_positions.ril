@@ -1,0 +1,75 @@
+-- @suite template_positions
+-- @default_stage access
+
+-- @prelude
+use std/test::assert
+
+-- @case statement_sequence_has_scoped_bindings_and_one_input_evaluation run-pass backend=both
+macro fn check_value(value: int) -> Macro::Statements {
+    macro {
+        let next = value + 1
+        if next != 8 { panic("bad input") }
+    }
+}
+
+mut fn read(mut seen: []int) -> int {
+    Array::push(mut seen, 7)
+    7
+}
+
+fn main() -> () {
+    let next = 42
+    let mut seen: []int = []
+    macro(check_value(read(mut seen)))
+    assert(next == 42 && len(ref seen) == 1)
+}
+
+-- @case statement_sequence_does_not_replace_an_expression compile-fail E0301
+macro fn initialize() -> Macro::Statements { macro { let value = 2 } }
+fn bad() -> () {
+    let value = macro(initialize())
+}
+
+-- @case ordinary_expression_macro_may_be_the_block_tail run-pass backend=both
+macro fn answer() -> int { macro { 42 } }
+fn answer_value() -> int { macro(answer()) }
+fn main() -> () { assert(answer_value() == 42) }
+
+-- @case generated_declarations_use_explicit_names_and_normal_resolution run-pass backend=both
+macro fn factory(meta type_name: str, meta function_name: str) -> Macro::Declarations {
+    let record = Macro::identifier(type_name)
+    let make = Macro::identifier(function_name)
+    macro {
+        type macro[record] = .{ count: int }
+        fn macro[make](value: int) -> macro[record] {
+            macro[record].{ count: value }
+        }
+    }
+}
+
+macro(factory("Counter", "counter"))
+
+fn main() -> () {
+    let value: Counter = counter(42)
+    assert(value.count == 42)
+}
+
+-- @case generated_declarations_cannot_change_dependencies compile-fail E0810
+macro fn extra() -> Macro::Declarations {
+    macro { use std/io }
+}
+macro(extra())
+
+-- @case generated_declarations_do_not_publish_an_implicit_name compile-fail E0810
+macro fn extra() -> Macro::Declarations {
+    macro { fn helper() -> int { 42 } }
+}
+macro(extra())
+
+-- @case generated_declarations_reject_duplicate_names compile-fail E0203
+macro fn make(meta name: str) -> Macro::Declarations {
+    let identifier = Macro::identifier(name)
+    macro { fn macro[identifier]() -> int { 1 } }
+}
+macro(make("answer"))
+macro(make("answer"))

@@ -616,7 +616,8 @@ pub struct File {
     trivia: Option<Arc<Vec<Trivia>>>,
     original: Option<Arc<File>>,
     expansion_budget: u64,
-    pub(crate) template_constraints: Arc<BTreeMap<Span, [bool; 5]>>,
+    pub(crate) template_constraints:
+        Arc<BTreeMap<Span, lang_syntax::macro_syntax::TemplateConstraint>>,
     domain_planner: Option<domain::Planner>,
     input_widths: Arc<domain::InputWidths>,
     quote_checks: Arc<expansion::QuoteChecks>,
@@ -648,9 +649,12 @@ impl File {
         self.original.as_deref().unwrap_or(self)
     }
 
-    /// Admissibility of expression, statement, match arm, variant and
-    /// foreign declaration fragments at a resolved static constraint.
-    pub fn set_template_constraint(&mut self, guard: Span, accepted: [bool; 5]) {
+    /// Admissible template positions at a resolved static constraint.
+    pub fn set_template_constraint(
+        &mut self,
+        guard: Span,
+        accepted: lang_syntax::macro_syntax::TemplateConstraint,
+    ) {
         Arc::make_mut(&mut self.template_constraints).insert(guard, accepted);
     }
 

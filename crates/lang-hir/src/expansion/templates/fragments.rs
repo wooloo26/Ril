@@ -121,6 +121,7 @@ impl Evaluator<'_> {
                         context,
                     } => {
                         let origin = self.origin(marker.span, context);
+                        self.explicit_names.insert(origin.authored);
                         output.push(Piece::Inserted(
                             kind,
                             spelling.to_string(),
@@ -247,6 +248,75 @@ impl Evaluator<'_> {
             token.tight_left,
             self.origin(token.span, context),
         ));
+        Ok(())
+    }
+
+    // Validate a complete declaration or statement sequence independently
+    // before joining it to a caller. A partial last item cannot take syntax
+    // from its neighbor, and expansions cannot change module dependencies.
+    pub(super) fn write_items(
+        &mut self,
+        writer: &mut Writer,
+        fragment: usize,
+        call: Span,
+    ) -> Result<()> {
+        use lang_syntax::{macro_syntax::MacroPosition, parser::FileKind, syntax::StmtKind};
+
+        let declarations = self.position == Some(MacroPosition::Declarations);
+        let mut pending = Writer::default();
+        self.write(&mut pending, fragment)?;
+        pending.push(Kind::Eof, "", false, self.generated);
+        let mut temporary = self.file.clone();
+        temporary.kind = if declarations {
+            FileKind::Module
+        } else {
+            FileKind::Snippet
+        };
+        pending.finish(&mut temporary).map_err(|mut diagnostic| {
+            diagnostic.project_spans(|_| call);
+            diagnostic
+        })?;
+        for &statement in &temporary.ast.items {
+            let node = temporary.ast.stmt(statement);
+            if declarations {
+                let name = match &node.value.kind {
+                    StmtKind::Function(function) if function.body.is_some() => &function.name,
+                    StmtKind::Type(declaration) => &declaration.name,
+                    _ => {
+                        return Err(error(
+                            call,
+                            "expected a complete function or type declaration",
+                        ));
+                    }
+                };
+                if !self
+                    .explicit_names
+                    .contains(&temporary.origin(name.span).authored)
+                {
+                    return Err(error(
+                        call,
+                        "a generated declaration requires an explicit identifier",
+                    ));
+                }
+            } else if !matches!(
+                node.value.kind,
+                StmtKind::Expr(_)
+                    | StmtKind::Binding(_)
+                    | StmtKind::Defer { .. }
+                    | StmtKind::With(_)
+                    | StmtKind::WithCall { .. }
+            ) {
+                return Err(error(call, "expected a complete block statement"));
+            }
+        }
+        for &token in temporary.tokens() {
+            if token.kind == Kind::Keyword(Kw::Use) {
+                return Err(error(call, "a template cannot generate an import"));
+            }
+            if token.kind != Kind::Eof {
+                writer.copy(&temporary, token);
+            }
+        }
         Ok(())
     }
 

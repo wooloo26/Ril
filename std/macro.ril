@@ -7,6 +7,7 @@ pub type sum ShapeKind {
     MatchArms
     Variants
     ForeignFunctions
+    Declarations
 }
 
 -- Read-only structural information about an insertion position.

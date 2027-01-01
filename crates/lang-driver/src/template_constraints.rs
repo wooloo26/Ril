@@ -5,20 +5,16 @@
 use lang_hir::File;
 use lang_session::VirtualPackage;
 use lang_source::span::FileId;
-use lang_syntax::syntax::{Expr, StmtKind};
+use lang_syntax::{
+    macro_syntax::TEMPLATE_SHAPES,
+    syntax::{Expr, StmtKind},
+};
 use lang_ty::Value;
 
 use super::{build_imported_tables, build_resource_context, domain_inputs::Context};
 
-fn descriptors() -> [Value; 5] {
-    [
-        ("Expression", 1, false),
-        ("Statements", 0, true),
-        ("MatchArms", 0, true),
-        ("Variants", 0, true),
-        ("ForeignFunctions", 0, true),
-    ]
-    .map(|(kind, minimum, can_append)| {
+fn descriptors() -> [Value; TEMPLATE_SHAPES.len()] {
+    TEMPLATE_SHAPES.map(|(kind, minimum, can_append)| {
         Value::Record(
             [
                 ("kind".into(), Value::Tag(kind.into(), Vec::new())),

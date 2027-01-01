@@ -316,6 +316,8 @@ pub type sum MacroPosition {
     MatchArms
     Variants
     ForeignFunctions
+    Statements
+    Declarations
 }
 
 pub type MacroInsertion = .{

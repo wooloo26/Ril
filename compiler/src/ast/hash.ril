@@ -1437,6 +1437,8 @@ pub fn hash_ast(via ast: Ast, source: SourceFile, tokens: []Token) -> str {
             MacroPosition::MatchArms -> 1
             MacroPosition::Variants -> 2
             MacroPosition::ForeignFunctions -> 3
+            MacroPosition::Statements -> 4
+            MacroPosition::Declarations -> 5
         })
         mix_span(mut h, insertion.opening)
         mix(mut h, insertion.index)

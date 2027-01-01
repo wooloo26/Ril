@@ -17,7 +17,21 @@ pub enum MacroPosition {
     MatchArms,
     Variants,
     ForeignFunctions,
+    Statements,
+    Declarations,
 }
+
+/// This order is shared by the static predicate bridge and the HIR shape solver.
+pub const TEMPLATE_SHAPES: [(&str, usize, bool); 6] = [
+    ("Expression", 1, false),
+    ("Statements", 0, true),
+    ("MatchArms", 0, true),
+    ("Variants", 0, true),
+    ("ForeignFunctions", 0, true),
+    ("Declarations", 0, true),
+];
+
+pub type TemplateConstraint = [bool; TEMPLATE_SHAPES.len()];
 
 /// A call in a list awaiting expansion. The opening delimiter identifies
 /// the owner. The index counts preceding ordinary members, so adjacent

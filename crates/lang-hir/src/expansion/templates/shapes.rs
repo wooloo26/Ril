@@ -21,12 +21,15 @@ const STATEMENTS: usize = 1;
 const MATCH_ARMS: usize = 2;
 const VARIANTS: usize = 3;
 const FOREIGN_FUNCTIONS: usize = 4;
+const DECLARATIONS: usize = 5;
 
 fn category(position: MacroPosition) -> usize {
     match position {
         MacroPosition::MatchArms => MATCH_ARMS,
         MacroPosition::Variants => VARIANTS,
         MacroPosition::ForeignFunctions => FOREIGN_FUNCTIONS,
+        MacroPosition::Statements => STATEMENTS,
+        MacroPosition::Declarations => DECLARATIONS,
     }
 }
 
@@ -44,7 +47,7 @@ enum Binding {
 type Scope = BTreeMap<String, Binding>;
 
 struct Shape {
-    allowed: [bool; 5],
+    allowed: lang_syntax::macro_syntax::TemplateConstraint,
     // The definition-site guard must prove the operation independently
     // of which actual arguments happen to be supplied at this invocation.
     parameter: Option<(Span, bool)>,
@@ -55,7 +58,7 @@ struct Shape {
 impl Shape {
     fn any() -> Self {
         Self {
-            allowed: [true; 5],
+            allowed: [true; lang_syntax::macro_syntax::TEMPLATE_SHAPES.len()],
             parameter: None,
             needs_sequence: false,
             arm_contract: None,
@@ -71,7 +74,8 @@ impl Shape {
 
     fn sequence() -> Self {
         Self {
-            allowed: [false, true, true, true, true],
+            allowed: lang_syntax::macro_syntax::TEMPLATE_SHAPES
+                .map(|(_, minimum, append)| minimum == 0 && append),
             needs_sequence: true,
             ..Self::any()
         }
@@ -271,7 +275,12 @@ impl Check<'_, '_> {
                 ));
             }
             if rigid {
-                shape.parameter = Some((parameter.name.span, !shape.allowed[EXPRESSION]));
+                let closed = shape
+                    .allowed
+                    .iter()
+                    .zip(Shape::sequence().allowed)
+                    .all(|(admitted, sequence)| !admitted || sequence);
+                shape.parameter = Some((parameter.name.span, closed));
             }
             let variable = self.constraints.variable(shape);
             generics.insert(parameter.name.value.as_str(), variable);
@@ -319,11 +328,6 @@ impl Check<'_, '_> {
                             .collect(),
                     );
                 }
-            } else if let [namespace, name] = path.segments.as_slice()
-                && namespace.name.value == "Macro"
-                && name.name.value == "Statements"
-            {
-                shape = Shape::single(STATEMENTS);
             }
         }
         self.constraints.variable(shape)
@@ -612,7 +616,9 @@ impl Check<'_, '_> {
             return Ok(combined);
         }
         let shape = if declaration {
-            Shape::single(FOREIGN_FUNCTIONS)
+            let mut shape = Shape::single(FOREIGN_FUNCTIONS);
+            shape.allowed[DECLARATIONS] = true;
+            shape
         } else if arrow && first != Some(Kind::Backslash) {
             Shape::single(MATCH_ARMS)
         } else if first == Some(Kind::Keyword(Kw::Let)) {

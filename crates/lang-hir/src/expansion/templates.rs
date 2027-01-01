@@ -75,6 +75,7 @@ struct Evaluator<'a> {
     active: Vec<Span>,
     fragments: Vec<Vec<fragments::Piece>>,
     reserved_names: Option<BTreeSet<&'a str>>,
+    explicit_names: BTreeSet<Span>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -98,6 +99,7 @@ pub(super) fn expand(
         active: Vec::new(),
         fragments: Vec::new(),
         reserved_names: None,
+        explicit_names: BTreeSet::new(),
     };
     if let Some(body) = &call.body {
         return Err(error(body.span(), "this template takes no domain body"));
@@ -120,7 +122,7 @@ pub(super) fn expand(
         }
         let mut value = match &parameter.ty {
             MacroParameterType::Input(ty) if ty.kind == InputKind::Value => {
-                if position.is_some() {
+                if position.is_some_and(|position| position != MacroPosition::Statements) {
                     return Err(error(span, "a list generator requires static inputs"));
                 }
                 Value::Slot {
@@ -164,14 +166,21 @@ pub(super) fn expand(
     if position.is_none() {
         writer.punctuation(Kind::LBrace, generated);
     }
-    evaluator.write(writer, fragment)?;
+    if matches!(
+        position,
+        Some(MacroPosition::Declarations | MacroPosition::Statements)
+    ) {
+        evaluator.write_items(writer, fragment, call.path.span)?;
+    } else {
+        evaluator.write(writer, fragment)?;
+    }
     if position.is_none() {
         writer.punctuation(Kind::RBrace, generated);
     }
     Ok(())
 }
 
-fn result_position(tree: &Ast, result: TypeId) -> Option<MacroPosition> {
+pub(super) fn result_position(tree: &Ast, result: TypeId) -> Option<MacroPosition> {
     let Type::Named(path) = &tree.ty(result).value else {
         return None;
     };
@@ -185,6 +194,8 @@ fn result_position(tree: &Ast, result: TypeId) -> Option<MacroPosition> {
         "Arms" => Some(MacroPosition::MatchArms),
         "Variants" => Some(MacroPosition::Variants),
         "ForeignFunctions" => Some(MacroPosition::ForeignFunctions),
+        "Statements" => Some(MacroPosition::Statements),
+        "Declarations" => Some(MacroPosition::Declarations),
         _ => None,
     }
 }

@@ -255,6 +255,8 @@ impl<'source> AstHasher<'source> {
                 MacroPosition::MatchArms => 1,
                 MacroPosition::Variants => 2,
                 MacroPosition::ForeignFunctions => 3,
+                MacroPosition::Statements => 4,
+                MacroPosition::Declarations => 5,
             });
             self.mix_span(insertion.opening);
             self.mix(insertion.index);
