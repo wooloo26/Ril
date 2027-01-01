@@ -398,6 +398,11 @@ impl<'a> Evaluator<'a> {
         let Expr::Path(path) = &node.value else {
             return Err(error(node.span, "expected a macro or a generator name"));
         };
+        if let Some(operation) =
+            super::bit_operations::parse(tree, path, arguments, first.is_some())?
+        {
+            return self.bit_expression(tree, operation, environment, context, path.span);
+        }
         let mut values: Vec<_> = first.into_iter().collect();
         for argument in arguments {
             if argument.mode != Mode::Plain || argument.name.is_some() {

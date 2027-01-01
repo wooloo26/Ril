@@ -300,6 +300,24 @@ use crate::domain::{Argument, Expression, Operator, Plan};
 use lang_source::target::CompileTarget;
 use lang_syntax::lexer::Prim;
 
+impl Operator {
+    /// Both the layout planner and template builders use the same closed
+    /// set of integer operations. No source spelling comes from the macro.
+    pub(super) fn write(self, mut emit: impl FnMut(Kind, &'static str, bool)) {
+        let (kind, spelling) = match self {
+            Self::And => (Kind::Amp, "&"),
+            Self::Or => (Kind::Pipe, "|"),
+            Self::Xor => (Kind::Caret, "^"),
+            Self::ShiftLeft => (Kind::Lt, "<"),
+            Self::ShiftRight => (Kind::Gt, ">"),
+        };
+        emit(kind, spelling, false);
+        if matches!(self, Self::ShiftLeft | Self::ShiftRight) {
+            emit(kind, spelling, true);
+        }
+    }
+}
+
 fn number(writer: &mut Writer, text: &str, origin: Origin) -> Result<(), Diagnostic> {
     if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) {
         return Err(Diagnostic::error(
@@ -409,17 +427,7 @@ fn integer(
         Expression::Binary(operator, left, right) => {
             writer.punctuation(Kind::LParen, origin);
             integer(writer, file, left, slots, origin, inline)?;
-            let (kind, spelling) = match operator {
-                Operator::And => (Kind::Amp, "&"),
-                Operator::Or => (Kind::Pipe, "|"),
-                Operator::Xor => (Kind::Caret, "^"),
-                Operator::ShiftLeft => (Kind::Lt, "<"),
-                Operator::ShiftRight => (Kind::Gt, ">"),
-            };
-            writer.push(kind, spelling, false, origin);
-            if matches!(operator, Operator::ShiftLeft | Operator::ShiftRight) {
-                writer.push(kind, spelling, true, origin);
-            }
+            operator.write(|kind, spelling, tight| writer.push(kind, spelling, tight, origin));
             integer(writer, file, right, slots, origin, inline)?;
             writer.punctuation(Kind::RParen, origin);
         }

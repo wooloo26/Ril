@@ -440,6 +440,35 @@ impl Check<'_, '_> {
         let Expr::Path(path) = &tree.expr(callee).value else {
             return Ok(Binding::Data);
         };
+        if let Some(operation) =
+            super::bit_operations::parse(tree, path, arguments, first.is_some())?
+        {
+            use super::bit_operations::Operation;
+            let result = self.constraints.variable(Shape::single(EXPRESSION));
+            match operation {
+                Operation::Input(value) => {
+                    if !matches!(
+                        self.expression(tree, value, scope)?,
+                        Binding::Input(InputKind::Value, _)
+                    ) {
+                        return Err(Diagnostic::error(
+                            Code::E0301,
+                            tree.expr(value).span,
+                            "expected a strict macro input",
+                        ));
+                    }
+                }
+                Operation::Binary(_, left, right) => {
+                    for operand in [left, right] {
+                        if let Binding::Code(fragment) = self.expression(tree, operand, scope)? {
+                            self.constraints
+                                .merge(result, fragment, tree.expr(operand).span)?;
+                        }
+                    }
+                }
+            }
+            return Ok(Binding::Code(result));
+        }
         if let [segment] = path.segments.as_slice()
             && let Some(&Binding::Generator(result, declared)) = scope.get(&segment.name.value)
         {

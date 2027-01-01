@@ -1,6 +1,7 @@
 //! Template construction uses the normal Ril parser with original token
 //! coordinates. Runtime inputs are references to the strict slots established
 //! by the caller. They cannot participate in static decisions.
+mod bit_operations;
 mod deferred;
 mod evaluate;
 mod fragments;
