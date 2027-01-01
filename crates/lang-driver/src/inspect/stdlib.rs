@@ -379,7 +379,7 @@ pub fn build_stdlib_report(
                     .get(&def_id)
                     .map(Into::into)
                     .unwrap_or_default(),
-                name_span: def.name.span,
+                name_span: file.authored_span(def.name.span),
                 module: mod_key.clone(),
                 sym,
                 sig,

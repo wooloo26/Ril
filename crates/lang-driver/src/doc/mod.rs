@@ -1,8 +1,8 @@
 //! Fast AST-based API documentation generator (`ril doc`).
 //!
-//! Operates directly on parsed ASTs + leading `--` comments (~5ms across the entire
-//! embedded standard library, zero typechecking) unless `--no <profile>` filtering is
-//! requested. Filtered queries use the compiler’s behavior analysis.
+//! Ordinary API queries need only parsed ASTs and leading comments. Modules
+//! that generate declarations use the expansion tree. Filtered queries use
+//! the compiler's behavior analysis on the same declaration identities.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -320,7 +320,10 @@ pub fn build_path_doc(
         let src = dir.join("src").canonicalize().ok()?;
         root.starts_with(&src).then_some((name, src))
     });
-    let mut cache = DocAstCache::default();
+    let mut cache = DocAstCache {
+        expander: query.no_filter.is_empty().then(|| compiler.clone()),
+        ..DocAstCache::default()
+    };
     let mut names = BTreeMap::new();
     if let Some((name, _)) = &package {
         names.insert("pkg".to_owned(), name.clone());
@@ -406,14 +409,59 @@ type ParsedModule = Rc<(SourceFile, Ast)>;
 
 #[derive(Default)]
 struct DocAstCache {
+    expander: Option<Compiler>,
     files: BTreeMap<String, PathBuf>,
     parsed: BTreeMap<String, ParsedModule>,
     expanding: BTreeSet<String>,
 }
 
+// A macro in an ordinary expression does not require analysis for docs.
+// Keep the fast parser-only path for unrelated declarations.
+fn has_generated_api(ast: &Ast) -> bool {
+    use lang_syntax::{
+        macro_syntax::MacroPosition,
+        syntax::{Expr, Type},
+    };
+    let declarations = |items: &[StmtId]| {
+        items.iter().any(|&id| {
+            matches!(ast.stmt(id).value.kind, StmtKind::Expr(expr) if matches!(ast.expr(expr).value, Expr::Macro(_)))
+        })
+    };
+    declarations(&ast.items)
+        || ast.statements().any(
+            |stmt| matches!(&stmt.value.kind, StmtKind::Sub { items, .. } if declarations(items)),
+        )
+        || ast
+            .types_iter()
+            .any(|ty| matches!(ty.value, Type::Macro(_)))
+        || ast.macro_insertions().iter().any(|entry| {
+            matches!(
+                entry.position,
+                MacroPosition::Variants
+                    | MacroPosition::RecordFields
+                    | MacroPosition::ForeignFunctions
+            )
+        })
+}
+
 impl DocAstCache {
+    /// Keep the package key for re-export lookup and the compiler's file
+    /// identity for matching behavior summaries to generated signatures.
+    fn install_expanded(
+        &mut self,
+        key: &str,
+        file: &lang_hir::File,
+    ) -> Result<ParsedModule, String> {
+        let source =
+            SourceFile::from_bytes(file.id, PathBuf::from(key), file.source_text().as_bytes())
+                .map_err(|error| format!("read {key}: {error:?}"))?;
+        let module = Rc::new((source, (*file.ast).clone()));
+        self.parsed.insert(key.to_owned(), module.clone());
+        Ok(module)
+    }
+
     fn classify_local(
-        &self,
+        &mut self,
         compiler: &Compiler,
         selected: &[(String, String, String)],
         profile: NoProfile,
@@ -424,7 +472,7 @@ impl DocAstCache {
         let ids: BTreeMap<_, _> = self
             .files
             .iter()
-            .map(|(key, file)| (file.as_path(), FileId::from_path(Path::new(key))))
+            .map(|(key, file)| (file.clone(), key.clone()))
             .collect();
         let mut visited = BTreeSet::new();
         let mut needs_stdlib = false;
@@ -449,15 +497,23 @@ impl DocAstCache {
             let mut file_ids = BTreeMap::new();
             for source in typed.hir.files() {
                 if let Some(path) = paths.get(&source.path)
-                    && let Some(&id) = ids.get(path.as_path())
+                    && let Some(key) = ids.get(path)
                     && visited.insert(path.clone())
                 {
-                    file_ids.insert(source.id, id);
+                    // A behavior filter must use the same coordinates as the
+                    // AST consumed by collect_stmt_docs. Body-only expansion
+                    // can shift every later signature in an otherwise plain file.
+                    let expanded = !source.macro_expansions().is_empty()
+                        && has_generated_api(&source.original().ast);
+                    if expanded {
+                        self.install_expanded(key, source)?;
+                    }
+                    file_ids.insert(source.id, (expanded, FileId::from_path(Path::new(key))));
                     needs_stdlib |= reexports_stdlib(&source.ast, &source.ast.items);
                 }
             }
             for (def_id, def) in typed.hir.definitions() {
-                let Some(&file) = file_ids.get(&def.name.span.file) else {
+                let Some(&(expanded, file)) = file_ids.get(&def.name.span.file) else {
                     continue;
                 };
                 if !matches!(
@@ -474,11 +530,19 @@ impl DocAstCache {
                 if let Some(fact) =
                     crate::inspect::classify_function(&typed, &analysis, def_id, profile)
                 {
-                    allowed.insert(
+                    let name = if expanded {
+                        def.name.span
+                    } else {
                         Span {
                             file,
-                            ..def.name.span
-                        },
+                            ..typed
+                                .hir
+                                .file(def.name.span.file)
+                                .authored_span(def.name.span)
+                        }
+                    };
+                    allowed.insert(
+                        name,
                         FunctionMeta {
                             gc_class: fact.gc_class,
                             effects: fact.effects,
@@ -501,6 +565,24 @@ impl DocAstCache {
                 .map_err(|e| format!("read {key}: {e:?}"))?;
         let lexed = lexer::lex_with_recovery(&source);
         let parsed = parser::parse_with_recovery(&source, &lexed.tokens, FileKind::Module);
+        // Re-export lookup loads modules on demand. Only analyze a requested
+        // source module whose signatures depend on generated syntax.
+        if let Some(compiler) = &self.expander
+            && let Some(path) = self.files.get(key)
+            && has_generated_api(&parsed.ast)
+        {
+            let (package, paths) = crate::load_package_with_paths(path, crate::infer_unit(path))?;
+            let partial = compiler.analyze_partial_ephemeral(&package);
+            if let Some(typed) = partial.typed
+                && let Some(file) = typed
+                    .hir
+                    .files()
+                    .find(|source| paths.get(&source.path) == Some(path))
+                && !file.macro_expansions().is_empty()
+            {
+                return self.install_expanded(key, file);
+            }
+        }
         let module = Rc::new((source, parsed.ast));
         self.parsed.insert(key.to_owned(), module.clone());
         Ok(module)

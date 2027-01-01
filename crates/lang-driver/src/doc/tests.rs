@@ -78,3 +78,107 @@ pub use pkg/helpers::each as repeat
     assert_eq!(item.kind, "macro fn");
     Ok(())
 }
+
+#[test]
+fn generated_public_api_is_visible_in_docs_and_no_gc_queries() -> Result<(), String> {
+    let directory = tempfile::tempdir().map_err(|error| error.to_string())?;
+    let folder = directory.path().join("src");
+    fs::create_dir(&folder).map_err(|error| error.to_string())?;
+    fs::write(
+        directory.path().join("ril.toml"),
+        "[package]\nname = \"sample\"\n",
+    )
+    .map_err(|e| e.to_string())?;
+    let entry = folder.join("sample.ril");
+    let helper = folder.join("helper.ril");
+    fs::write(&entry, "pub use pkg/helper::answer as get_answer\n").map_err(|e| e.to_string())?;
+    fs::write(
+        &helper,
+        r#"pub macro fn publish(meta name: str, meta type_name: str) -> Macro::Declarations {
+    let id = Macro::identifier(name)
+    let label = Macro::identifier(type_name)
+    macro {
+        pub type macro[label] = .{ count: int }
+        pub fn macro[id]() -> int { 42 }
+    }
+}
+macro(publish("answer", "Counter"))
+-- Ordinary API after a generated declaration.
+pub fn after() -> int { answer() }
+"#,
+    )
+    .map_err(|error| error.to_string())?;
+    let compiler = Compiler::new(Default::default());
+    let direct = build_path_doc(&compiler, &helper, &DocQuery::default())?;
+    let items = &direct.modules.first().ok_or("missing module")?.items;
+    assert!(
+        items.iter().any(|item| item.name == "answer"
+            && item.kind == "fn"
+            && !item.signature.contains("42"))
+    );
+    assert!(
+        items
+            .iter()
+            .any(|item| item.name == "Counter" && item.kind == "type")
+    );
+    assert!(
+        items
+            .iter()
+            .any(|item| item.name == "publish" && item.kind == "macro fn")
+    );
+    assert!(items.iter().any(|item| item.name == "after"
+        && item.doc.as_deref() == Some("Ordinary API after a generated declaration.")));
+    for profile in [super::NoProfile::NONE, super::NoProfile::NOGC] {
+        let query = DocQuery {
+            expand: true,
+            no_filter: profile,
+            ..DocQuery::default()
+        };
+        let exported = build_path_doc(&compiler, &entry, &query)?;
+        assert!(
+            exported
+                .modules
+                .iter()
+                .flat_map(|module| &module.items)
+                .any(|item| item.qualified == "Sample::get_answer"),
+            "{exported:?}"
+        );
+        let direct = build_path_doc(&compiler, &helper, &query)?;
+        for name in ["answer", "after"] {
+            assert!(
+                direct
+                    .modules
+                    .iter()
+                    .flat_map(|module| &module.items)
+                    .any(|item| item.name == name),
+                "{direct:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn body_only_expansion_does_not_shift_filtered_documentation() -> Result<(), String> {
+    let directory = tempfile::tempdir().map_err(|error| error.to_string())?;
+    let entry = directory.path().join("simple.ril");
+    fs::write(
+        &entry,
+        r#"macro fn increment(value: int) -> int { macro { value + 1 } }
+pub fn before() -> int { macro(increment(41)) }
+pub fn after() -> int { before() }
+"#,
+    )
+    .map_err(|e| e.to_string())?;
+    let docs = build_path_doc(
+        &Compiler::new(Default::default()),
+        &entry,
+        &DocQuery {
+            no_filter: super::NoProfile::NOGC,
+            ..DocQuery::default()
+        },
+    )?;
+    let items = &docs.modules.first().ok_or("missing module")?.items;
+    assert!(items.iter().any(|item| item.name == "after"));
+    Ok(())
+}
