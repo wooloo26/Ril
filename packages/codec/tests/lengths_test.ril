@@ -63,6 +63,22 @@ fn variable_length_codecs_agree_with_their_sizing_functions() -> () {
 }
 
 meta[Test::Case]
+fn base64_complete_groups_cross_byte_boundaries() @no(alloc) -> () {
+    let plain: [6]U8 = [0xfb, 0xff, 0xbf, 0x03, 0x0f, 0xc0]
+    let expected: [8]U8 = ['+', '/', '+', '/', 'A', 'w', '/', 'A']
+    let mut encoded: [8]U8 = [per 0..8 -> 0]
+    Test::assert(Base64::encode_into(plain, mut encoded) == Ok(8))
+    let mut decoded: [6]U8 = [per 0..6 -> 0]
+    Test::assert(Base64::decode_into(expected, mut decoded) == Ok(6))
+    per 0..8 as index {
+        Test::assert(encoded[index] == expected[index])
+    }
+    per 0..6 as index {
+        Test::assert(decoded[index] == plain[index])
+    }
+}
+
+meta[Test::Case]
 fn base64_short_tail_buffers_are_unchanged() @no(alloc) -> () {
     let plain: [5]U8 = ['f', 'o', 'o', 'b', 'a']
     let mut encoded: [7]U8 = ['!', '!', '!', '!', '!', '!', '!']
