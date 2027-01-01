@@ -1,6 +1,7 @@
 //! Template construction uses the normal Ril parser with original token
 //! coordinates. Runtime inputs are references to the strict slots established
 //! by the caller. They cannot participate in static decisions.
+mod deferred;
 mod evaluate;
 mod fragments;
 mod shapes;
@@ -31,6 +32,9 @@ enum Value {
     Integer(i128),
     Boolean(bool),
     Sequence(Rc<[Value]>),
+    DeferredSequence(usize),
+    Deferred(usize),
+    DeferredIdentifier(usize),
     Variant {
         tag: Rc<str>,
         arity: usize,
@@ -323,6 +327,14 @@ impl Evaluator<'_> {
     fn matches_static(&self, ty: TypeId, value: &Value) -> bool {
         let node = self.file.ast.ty(ty);
         match (&node.value, value) {
+            (Type::Array(storage, _), Value::DeferredSequence(_)) => storage.is_plain(),
+            (Type::Named(_), Value::Deferred(_)) => {
+                self.generic_parameter(ty)
+                    || matches!(
+                        self.file.source_text().get(node.span.start..node.span.end),
+                        Some("str" | "Meta::SumCase")
+                    )
+            }
             (Type::Array(storage, element), Value::Sequence(items)) if storage.is_plain() => {
                 items.iter().all(|item| self.matches_static(*element, item))
             }

@@ -23,7 +23,12 @@ impl Value {
     }
 }
 
-fn bind(tree: &Ast, pattern: PatternId, value: Value, environment: &mut Environment) -> Result<()> {
+pub(super) fn bind(
+    tree: &Ast,
+    pattern: PatternId,
+    value: Value,
+    environment: &mut Environment,
+) -> Result<()> {
     let node = tree.pattern(pattern);
     match &node.value {
         Pattern::Binding(storage, name) if storage.is_plain() => {
@@ -165,6 +170,11 @@ impl<'a> Evaluator<'a> {
                             match self.evaluate(tree, *inner, environment, context)? {
                                 Value::String(s) => s.to_string(),
                                 Value::Integer(number) => number.to_string(),
+                                Value::Deferred(_) => {
+                                    return self
+                                        .defer_expression(span, environment, context)
+                                        .map(Value::Deferred);
+                                }
                                 Value::Boolean(b) => b.to_string(),
                                 _ => {
                                     return Err(error(
@@ -200,13 +210,21 @@ impl<'a> Evaluator<'a> {
                 base,
                 member: Member::Name(name),
                 safe: false,
-            } => self
-                .evaluate(tree, *base, environment, context)?
-                .member(&name.value, span),
+            } => match self.evaluate(tree, *base, environment, context)? {
+                Value::Deferred(_) => self
+                    .defer_expression(span, environment, context)
+                    .map(Value::Deferred),
+                value => value.member(&name.value, span),
+            },
             Expr::Binary { left, op, right } => {
                 let left = self.evaluate(tree, *left, environment, context)?;
                 let right = self.evaluate(tree, *right, environment, context)?;
                 let ordering = match (left, right) {
+                    (Value::Deferred(_), _) | (_, Value::Deferred(_)) => {
+                        return self
+                            .defer_expression(span, environment, context)
+                            .map(Value::Deferred);
+                    }
                     (Value::Integer(a), Value::Integer(b)) => a.cmp(&b),
                     (Value::String(a), Value::String(b)) => a.cmp(&b),
                     (Value::Boolean(a), Value::Boolean(b)) => a.cmp(&b),
@@ -231,7 +249,14 @@ impl<'a> Evaluator<'a> {
                 condition, yes, no, ..
             } => {
                 let test = condition.as_single_expr().ok_or_else(unsupported)?;
-                let Value::Boolean(take) = self.evaluate(tree, test, environment, context)? else {
+                let condition_value = self.evaluate(tree, test, environment, context)?;
+                if let Value::Deferred(condition) = condition_value {
+                    let yes = self.evaluate(tree, *yes, environment, context)?;
+                    let no =
+                        self.evaluate(tree, no.ok_or_else(unsupported)?, environment, context)?;
+                    return self.deferred_choice(condition, yes, no, span);
+                }
+                let Value::Boolean(take) = condition_value else {
                     return Err(error(
                         condition.span,
                         "macro control flow requires a static boolean",
@@ -257,9 +282,20 @@ impl<'a> Evaluator<'a> {
                 && spec.helpers.is_empty()
                 && spec.invariants.is_empty() =>
             {
-                let Value::Sequence(elements) =
-                    self.evaluate(tree, *source, environment, context)?
-                else {
+                let iterable = self.evaluate(tree, *source, environment, context)?;
+                if let Value::DeferredSequence(source) = iterable {
+                    let seed = self.evaluate(tree, state.value, environment, context)?;
+                    return self.deferred_fold(
+                        tree,
+                        source,
+                        *pattern,
+                        state.pattern,
+                        seed,
+                        *body,
+                        environment,
+                    );
+                }
+                let Value::Sequence(elements) = iterable else {
                     return Err(error(
                         tree.expr(*source).span,
                         "template fold requires a static sequence",
@@ -425,6 +461,9 @@ impl<'a> Evaluator<'a> {
                 member.name.value.as_str(),
                 values.as_slice(),
             ) {
+                ("Macro", "identifier", [Value::Deferred(expression)]) => {
+                    return Ok(Value::DeferredIdentifier(*expression));
+                }
                 ("Macro", "identifier", [Value::String(spelling)]) => {
                     let kind = match word_kind(spelling) {
                         Some(word @ Word::Pascal) if is_canonical_word(spelling, word) => {
@@ -473,7 +512,7 @@ impl<'a> Evaluator<'a> {
                     });
                 }
                 ("Meta", query @ ("sum_tags" | "sum_cases"), [Value::Type(ty)]) => {
-                    return self.sum_entries(*ty, query == "sum_tags");
+                    return self.sum_entries(*ty, query == "sum_tags", context);
                 }
                 _ => {}
             }
@@ -534,7 +573,7 @@ impl<'a> Evaluator<'a> {
         ))
     }
 
-    fn sum_entries(&mut self, span: Span, tags_only: bool) -> Result<Value> {
+    fn sum_entries(&mut self, span: Span, tags_only: bool, context: usize) -> Result<Value> {
         let name = self
             .file
             .source_text()
@@ -565,10 +604,7 @@ impl<'a> Evaluator<'a> {
                     })
                 })
             {
-                return Err(error(
-                    span,
-                    "sum reflection requires a concrete member list",
-                ));
+                return Ok(self.reflected_sequence(span, tags_only, context));
             }
             for variant in variants {
                 let Variant::Constructor {
@@ -578,7 +614,7 @@ impl<'a> Evaluator<'a> {
                     ..
                 } = variant
                 else {
-                    return Err(error(span, "sum reflection requires resolved variants"));
+                    return Ok(self.reflected_sequence(span, tags_only, context));
                 };
                 self.spend(name.span, 1)?;
                 let tag: Rc<str> = name.value.as_str().into();
@@ -600,10 +636,6 @@ impl<'a> Evaluator<'a> {
             }
             return Ok(Value::Sequence(entries.into_values().collect()));
         }
-        Err(Diagnostic::error(
-            Code::E0301,
-            span,
-            "expected a concrete sum type",
-        ))
+        Ok(self.reflected_sequence(span, tags_only, context))
     }
 }

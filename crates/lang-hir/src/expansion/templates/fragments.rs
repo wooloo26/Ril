@@ -100,6 +100,21 @@ impl Evaluator<'_> {
                         }
                         output.push(Piece::Nested(fragment));
                     }
+                    Value::DeferredIdentifier(expression) => {
+                        output.push(Piece::Inserted(
+                            Kind::LParen,
+                            "(".into(),
+                            false,
+                            self.generated,
+                        ));
+                        output.push(Piece::Nested(expression));
+                        output.push(Piece::Inserted(
+                            Kind::RParen,
+                            ")".into(),
+                            true,
+                            self.generated,
+                        ));
+                    }
                     Value::Identifier {
                         kind,
                         spelling,
@@ -162,7 +177,7 @@ impl Evaluator<'_> {
         Ok(())
     }
 
-    fn origin(&self, span: Span, context: usize) -> Origin {
+    pub(super) fn origin(&self, span: Span, context: usize) -> Origin {
         Origin {
             authored: self.file.origin(span).authored,
             context,
@@ -203,6 +218,10 @@ impl Evaluator<'_> {
                     token.tight_left,
                     self.origin(token.span, *context),
                 ));
+                return Ok(());
+            }
+            Value::Deferred(expression) => {
+                output.push(Piece::Nested(*expression));
                 return Ok(());
             }
             Value::Type(span) => {

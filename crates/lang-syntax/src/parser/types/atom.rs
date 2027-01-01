@@ -519,10 +519,21 @@ impl Parser<'_> {
 
     pub(super) fn sum_literal_type(&mut self) -> Result<Type> {
         self.bump();
-        self.open("{", "}", Layout::Block)?;
+        let opening = self.open("{", "}", Layout::Block)?;
         let mut items = Vec::new();
         self.separators();
         while !self.is("}") {
+            if self.is("macro") {
+                self.macro_insertion(
+                    crate::macro_syntax::MacroPosition::Variants,
+                    opening,
+                    items.len(),
+                )?;
+                if !self.separators() {
+                    break;
+                }
+                continue;
+            }
             let item = if self.is("per") {
                 let (_, _, pattern, iterable) = self.parse_per_clause(false)?;
                 self.skip_lines();

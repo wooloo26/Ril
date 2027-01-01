@@ -1320,12 +1320,15 @@ fn type_fn_nominal_and_mapped_sum_survive_separate_compilation() {
 
     let source = br#"
 use std/meta
+use std/template
 
 pub type sum Mode { Fast; Slow(int) }
 
 pub type fn TagOf<S |> Meta::Sum> -> type sum {
     <sum {
-        per Meta::sum_cases(<S>) as c -> (c.tag)
+        macro(Template::each(Meta::sum_tags(<S>), \tag -> macro {
+            macro[Macro::identifier(tag)]
+        }))
     }>
 }
 

@@ -10,6 +10,7 @@ use pkg/ast/nodes::(
     Expr,
     FieldTail,
     InTarget,
+    MacroPosition,
     RefinementPred,
     Signature,
     Storage,
@@ -22,6 +23,7 @@ use pkg/diag
 use pkg/diag::(Code, Diagnostic)
 use pkg/parser/decl
 use pkg/parser/lookahead
+use pkg/parser/macros
 use pkg/parser/parse_expr
 use pkg/parser/parse_path
 use pkg/parser/parse_stmt
@@ -1100,27 +1102,31 @@ fn parse_record_data_field(
 
 fn parse_sum_literal_type() @Parser -> new !<TypeNode, Diagnostic> {
     State::bump_span()
-    ^State::open_delim("{{", "}}", Layout::Block)
+    let opening = ^State::open_delim("{{", "}}", Layout::Block)
     let mut items: []SumLiteralItem = []
     State::separators()
     loop @diverge {
         if !State::is_text("}}") {
-            let item = if State::is_text("per") {
-                let (.., pat, iterable) = ^ParseExpr::parse_per_clause(false)
-                State::skip_lines()
-                ^State::require_text("->")
-                State::skip_lines()
-                ^State::open_delim("(", ")", Layout::List)
-                State::skip_lines()
-                let tag = ^ParseExpr::parse_expr()
-                State::skip_lines()
-                ^State::close_delim(")")
-                let payload = ^TypeDecl::parse_sum_variant_payload()
-                SumLiteralItem::MappedItem(pat, iterable, tag, payload)
+            if State::is_text("macro") {
+                ^Macros::insertion(MacroPosition::Variants, opening, len(ref items))
             } else {
-                SumLiteralItem::StaticItem(^TypeDecl::parse_sum_variant(false))
+                let item = if State::is_text("per") {
+                    let (.., pat, iterable) = ^ParseExpr::parse_per_clause(false)
+                    State::skip_lines()
+                    ^State::require_text("->")
+                    State::skip_lines()
+                    ^State::open_delim("(", ")", Layout::List)
+                    State::skip_lines()
+                    let tag = ^ParseExpr::parse_expr()
+                    State::skip_lines()
+                    ^State::close_delim(")")
+                    let payload = ^TypeDecl::parse_sum_variant_payload()
+                    SumLiteralItem::MappedItem(pat, iterable, tag, payload)
+                } else {
+                    SumLiteralItem::StaticItem(^TypeDecl::parse_sum_variant(false))
+                }
+                Array::push(mut items, item)
             }
-            Array::push(mut items, item)
             if State::separators() {
                 recur()
             }

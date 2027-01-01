@@ -598,10 +598,20 @@ impl Walk<'_> {
 
     fn resolve_name(&mut self, name: &Name) -> Option<Target> {
         let file = self.program.file(name.span.file);
-        let context = file.origin(name.span).context;
+        let origin = file.origin(name.span);
+        let context = origin.context;
+        // A template written inside an argument can close over the lexical
+        // environment of that argument. It cannot see the locals of the
+        // receiving macro, nor can a definition-site template see the caller.
+        let caller = origin.invocation.is_some_and(|site| {
+            site.file == origin.authored.file
+                && site.start <= origin.authored.start
+                && origin.authored.end <= site.end
+        });
         let visible = |id: DefinitionId| {
             let binding = self.program.definition(id);
-            file.origins.is_empty() || file.origin(binding.name.span).context == context
+            let declared = file.origin(binding.name.span).context;
+            file.origins.is_empty() || declared == context || (caller && declared == 0)
         };
         let mut uninitialized = None;
         for frame in self.frames.iter().rev() {
@@ -612,7 +622,7 @@ impl Walk<'_> {
                 self.record(name, target);
                 return Some(target);
             }
-            if context == 0
+            if (context == 0 || caller)
                 && let Some(&target) = frame.imported.get(&name.value)
             {
                 self.record(name, target);

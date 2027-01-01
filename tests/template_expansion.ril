@@ -204,7 +204,7 @@ fn test(value: int) -> int {
     macro(convert(value, \item -> macro { item }))
 }
 
--- @case template_reflection_rejects_an_unresolved_spread compile-fail E0810
+-- @case template_reflection_resolves_spread_before_enumeration run-pass backend=both
 type sum More { ..State; Finished }
 macro fn branches<Source |> Meta::Sum>() -> Macro::Arms<Source, str> {
     Meta::sum_cases(<Source>) |> Template::each(\variant -> macro {
@@ -213,6 +213,10 @@ macro fn branches<Source |> Meta::Sum>() -> Macro::Arms<Source, str> {
 }
 fn name(value: More) -> str {
     match value { macro(branches<More>()) }
+}
+fn main() -> () {
+    assert(name(More::Finished) == "Finished")
+    assert(name(State::Running(42) as More) == "Running")
 }
 
 -- @case template_callback_preserves_expression_boundary run-pass backend=both
@@ -401,3 +405,46 @@ macro fn members(meta names: []str) -> Macro::Variants {
     macro { macro[fragments] }
 }
 type sum Output { Start; macro(members([])) }
+
+-- @case template_specialized_match_captures_the_callers_bindings run-pass backend=both
+type sum Other { Initial; Final(bool) }
+fn name<Source |> Meta::Sum>(value: Source, suffix: str) -> str {
+    match value {
+        macro(Template::each(Meta::sum_cases(<Source>), \variant -> macro {
+            Source::[variant.tag](_) -> "{variant.tag}{suffix}"
+        }))
+    }
+}
+
+fn main() -> () {
+    assert(name(State::Running(42), "!") == "Running!")
+    assert(name(Other::Final(true), "?") == "Final?")
+}
+
+-- @case template_specialized_type_constructor run-pass backend=both
+type fn Event<Source |> Meta::Sum> -> type sum {
+    <sum {
+        Reset
+        macro(Template::each(Meta::sum_cases(<Source>), \variant -> {
+            let name = Macro::identifier("Enter{variant.tag}")
+            macro { macro[name](Source.[variant.tag]) }
+        }))
+    }>
+}
+type EventForState = Event<State>
+fn main() -> () {
+    let EventForState::EnterRunning(value) = EventForState::EnterRunning(42) else { panic("bad tag") }
+    assert(value == 42)
+}
+
+-- @case template_specialized_duplicate_member compile-fail E0210
+type fn Duplicate<Source |> Meta::Sum> -> type sum {
+    <sum {
+        Running
+        macro(Template::each(Meta::sum_tags(<Source>), \tag -> macro {
+            macro[Macro::identifier(tag)]
+        }))
+    }>
+}
+type Invalid = Duplicate<State>
+meta let _ = Meta::sum_cases(<Invalid>)
