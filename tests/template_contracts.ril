@@ -127,3 +127,34 @@ quote fn apply_list(meta generate: fn([]int) -> quote<int>) -> int {
 fn main() -> () {
     assert(macro(apply_pair(first)) + macro(apply_record(lookup)) + macro(apply_list(read)) == 42)
 }
+
+-- @case data_callbacks_compute_values_and_runtime_callbacks_remain_calls run-pass backend=both
+meta fn increment(value: int) -> int { value + 1 }
+quote fn adjust(meta transform: fn(int) -> int, meta value: int) -> int {
+    quote[{
+        let result = transform(value)
+        quote(result)
+    }]
+}
+quote fn invoke(transform: fn(int) -> int, value: int) -> int { transform(value) }
+fn main() -> () {
+    assert(macro(adjust(increment, 41)) == 42)
+    assert(macro(adjust(\n -> n + 2, 40)) == 42)
+    assert(macro(invoke(\n -> n + 3, 39)) == 42)
+}
+
+-- @case ordinary_static_helper_can_match_a_domain_body run-pass backend=both
+meta fn build(body: Macro::Body) -> quote<int> {
+    match body {
+        quote { {let value: ?int} else {quote(let fallback: int)} } ->
+            quote { value ?? quote[fallback] }
+        _ -> Meta::compile_error("expected a value and a fallback")
+    }
+}
+quote fn cached(body: Macro::Body) -> int { quote[build(body)] }
+fn main() -> () {
+    var count = 0
+    let hit = macro(cached { {Some(7)} else {quote { count += 1; 42 }} })
+    let miss = macro(cached { {None} else {quote { count += 1; 42 }} })
+    assert(hit == 7 && miss == 42 && count == 1)
+}

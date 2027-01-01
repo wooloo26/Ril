@@ -535,6 +535,7 @@ impl<'a> Evaluator<'a> {
                     body: *body,
                     captures: environment.clone(),
                     signature: None,
+                    returns_data: false,
                 })))
             }
             Expr::Call { callee, args } => {
@@ -635,6 +636,9 @@ impl<'a> Evaluator<'a> {
             );
             let scope = self.fresh_context(span)?;
             let result = self.evaluate(&callback.tree, callback.body, &local, scope)?;
+            if callback.returns_data {
+                return Ok(result);
+            }
             if let Some((_, ty)) = &callback.signature {
                 return self.finish_fragment(result, *ty, true);
             }
@@ -644,6 +648,9 @@ impl<'a> Evaluator<'a> {
             };
         }
         let path = match binding {
+            Some(Value::StaticFunction(path)) => {
+                return self.static_call(&self.file.ast, path, &values);
+            }
             Some(Value::NamedGenerator(path)) => path.as_ref(),
             Some(_) => return Err(error(span, "this template input is not a generator")),
             None => path,

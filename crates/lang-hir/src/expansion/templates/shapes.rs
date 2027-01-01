@@ -314,7 +314,10 @@ impl Check<'_, '_> {
         let mut scope = Scope::new();
         for parameter in &definition.parameters {
             let binding = match &parameter.ty {
-                MacroParameterType::Generator { result, inputs } => {
+                ty if super::super::contracts::data_callback(file, definition, ty).is_some() => {
+                    Binding::Data
+                }
+                MacroParameterType::Generator { result, inputs, .. } => {
                     self.inputs.insert(parameter.name.span, inputs.clone());
                     Binding::Generator(
                         self.declared(&file.ast, *result, &generics),

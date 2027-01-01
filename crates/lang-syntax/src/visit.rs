@@ -204,7 +204,7 @@ pub fn walk_stmt<'ast, V: AstVisitor<'ast> + ?Sized>(v: &mut V, ast: &'ast Ast, 
             for parameter in &definition.parameters {
                 match &parameter.ty {
                     MacroParameterType::Input(input) => v.visit_ty(ast, input.ty),
-                    MacroParameterType::Generator { inputs, result } => {
+                    MacroParameterType::Generator { inputs, result, .. } => {
                         for input in inputs {
                             v.visit_ty(ast, input.ty);
                         }

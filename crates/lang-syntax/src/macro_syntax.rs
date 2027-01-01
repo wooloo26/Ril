@@ -268,6 +268,8 @@ pub struct InputType {
 pub enum MacroParameterType {
     Input(InputType),
     Generator {
+        /// Original callable including access, effects and quotation boundaries.
+        signature: TypeId,
         inputs: Vec<InputType>,
         result: TypeId,
     },

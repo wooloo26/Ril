@@ -206,6 +206,28 @@ pub(super) fn shared_types(
     }
 }
 
+/// A static callback may compute ordinary data or generate structure.
+/// Use the retained result type rather than guessing from its argument.
+pub(super) fn data_callback(
+    file: &File,
+    definition: &MacroDefinition,
+    parameter: &MacroParameterType,
+) -> Option<TypeId> {
+    let MacroParameterType::Generator {
+        result, signature, ..
+    } = parameter
+    else {
+        return None;
+    };
+    let Type::Callable(callable) = &file.ast.ty(*signature).value else {
+        return None;
+    };
+    (callable.result == Some(*result)
+        && templates::result_position(&file.ast, *result).is_none()
+        && type_parameter(file, definition, *result).is_none())
+    .then_some(*signature)
+}
+
 /// A generator returning an expression has a result contract even if the
 /// receiver ignores it. Type-check its signature or direct expression
 /// template in isolation. Never execute a generator merely to check it.
@@ -218,9 +240,29 @@ pub(super) fn generator(
     parameter: &MacroParameter,
     input: &MacroArgument,
 ) -> Result<(), Diagnostic> {
-    let MacroParameterType::Generator { inputs, result } = &parameter.ty else {
+    let MacroParameterType::Generator { inputs, result, .. } = &parameter.ty else {
         return Ok(());
     };
+    if let Some(ty) = data_callback(file, definition, &parameter.ty)
+        && let Some(invocation) = origin.invocation
+    {
+        start_probe(writer, origin, true);
+        super::write_signature_type(
+            writer,
+            file,
+            file.ast.ty(ty).span,
+            call,
+            definition,
+            origin.context,
+            invocation,
+        )?;
+        writer.punctuation(Kind::Eq, origin);
+        for &token in file.tokens_in(file.ast.expr(input.argument.value).span) {
+            writer.copy(file, token);
+        }
+        writer.punctuation(Kind::Semi, origin);
+        return Ok(());
+    }
     if templates::result_position(&file.ast, *result).is_some() {
         return Ok(());
     }

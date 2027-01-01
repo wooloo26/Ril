@@ -91,6 +91,7 @@ enum Value {
     },
     Generator(Rc<Generator>),
     NamedGenerator(Rc<Path>),
+    StaticFunction(Rc<Path>),
     Fragment(usize),
 }
 
@@ -101,6 +102,7 @@ struct Generator {
     body: ExprId,
     captures: Environment,
     signature: Option<(Vec<InputType>, TypeId)>,
+    returns_data: bool,
 }
 
 struct Evaluator<'a> {
@@ -197,7 +199,16 @@ pub(super) fn expand(
                 "macro argument mode does not match the parameter",
             ));
         }
+        let data_callback =
+            super::contracts::data_callback(file, definition, &parameter.ty).is_some();
         let mut value = match &parameter.ty {
+            MacroParameterType::Generator { .. }
+                if data_callback
+                    && let lang_syntax::syntax::Expr::Path(path) =
+                        &file.ast.expr(input.argument.value).value =>
+            {
+                Value::StaticFunction(Rc::new(path.clone()))
+            }
             MacroParameterType::Input(ty) if ty.kind == InputKind::Value => {
                 if position.is_some_and(|position| position != MacroPosition::Statements) {
                     return Err(error(span, "a list generator requires static inputs"));
@@ -257,6 +268,9 @@ pub(super) fn expand(
                 generated.context,
             )?,
         };
+        if data_callback && let Value::Generator(closure) = &mut value {
+            Rc::make_mut(closure).returns_data = true;
+        }
         evaluator.check_input(&parameter.ty, &mut value, span)?;
         environment.insert(parameter.name.value.clone(), value);
     }
@@ -582,6 +596,9 @@ impl Evaluator<'_> {
                     "bool" => matches!(value, Value::Boolean(_)),
                     "int" => matches!(value, Value::Integer(_)),
                     "Meta::SumCase" => matches!(value, Value::Variant { .. }),
+                    "Macro::Body" => matches!(value, Value::Body(_)),
+                    "Macro::Call" => matches!(value, Value::Call(_)),
+                    "Macro::Text" => matches!(value, Value::String(..)),
                     _ => {
                         self.generic_parameter(ty)
                             && matches!(
@@ -609,7 +626,7 @@ impl Evaluator<'_> {
     ) -> Result<()> {
         let valid = match (parameter, value) {
             (MacroParameterType::Input(input), value) => self.matches_input(input, value),
-            (MacroParameterType::Generator { inputs, result }, Value::Generator(callback)) => {
+            (MacroParameterType::Generator { inputs, result, .. }, Value::Generator(callback)) => {
                 let valid = callback.parameters.len() == inputs.len()
                     && callback.signature.as_ref().is_none_or(|(previous, _)| {
                         previous
@@ -622,7 +639,8 @@ impl Evaluator<'_> {
                 }
                 valid
             }
-            (MacroParameterType::Generator { inputs, result }, Value::NamedGenerator(path)) => {
+            (MacroParameterType::Generator { .. }, Value::StaticFunction(_)) => true,
+            (MacroParameterType::Generator { inputs, result, .. }, Value::NamedGenerator(path)) => {
                 let definition = self.resolve(path)?;
                 definition.parameters.len() == inputs.len()
                     && (self.generic_parameter(*result)

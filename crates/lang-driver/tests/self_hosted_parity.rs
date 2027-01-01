@@ -598,7 +598,7 @@ impl<'source> AstHasher<'source> {
                             self.mix(0);
                             self.hash_macro_input(ast, input);
                         }
-                        MacroParameterType::Generator { inputs, result } => {
+                        MacroParameterType::Generator { inputs, result, .. } => {
                             self.mix(1);
                             self.mix(inputs.len());
                             for input in inputs {

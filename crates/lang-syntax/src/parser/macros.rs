@@ -280,6 +280,7 @@ impl Parser<'_> {
                 .result
                 .ok_or_else(|| self.unexpected("expected a callback result"))?;
             MacroParameterType::Generator {
+                signature: ty,
                 inputs,
                 result: self.quoted_type(result).unwrap_or(result),
             }
