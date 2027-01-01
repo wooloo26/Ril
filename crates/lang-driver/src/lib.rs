@@ -25,6 +25,7 @@ use lang_syntax::{
 };
 use lang_ty::{self as ty, TypedProgram};
 
+pub mod bit_layout;
 #[cfg(feature = "native")]
 pub mod c;
 pub mod doc;

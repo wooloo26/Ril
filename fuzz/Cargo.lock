@@ -634,6 +634,7 @@ dependencies = [
  "lang-source",
  "lang-syntax",
  "lang-ty",
+ "num-bigint",
  "serde",
  "serde_json",
  "sha2",
