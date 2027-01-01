@@ -1447,6 +1447,7 @@ fn declaration_source(
         blobs,
     );
     let retained = macros::preserve_static_calls(file, &mut replacements);
+    macros::retain_foreign_modules(file, hir, &mut replacements);
     let mut source = String::new();
     let mut anchors = Vec::new();
     let mut cursor = 0;

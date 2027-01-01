@@ -102,6 +102,95 @@ pub(super) fn preserve_static_calls(
     retained
 }
 
+/// An exported FFI member is replayed as a declaration, without its
+/// expansion context. Retain just the resolved module qualifications used
+/// by that declaration, even when its creator imported them elsewhere.
+pub(super) fn retain_foreign_modules(
+    file: &File,
+    hir: &lang_hir::Program,
+    replacements: &mut Vec<(Span, String)>,
+) {
+    if file.macro_expansions().is_empty() {
+        return;
+    }
+    let mut aliases = BTreeMap::new();
+    let mut imports = BTreeMap::<Span, String>::new();
+    let mut next = 0usize;
+    for statement in file.ast.statements() {
+        let StmtKind::ForeignUse { name, .. } = &statement.value.kind else {
+            continue;
+        };
+        if statement.value.visibility != Visibility::Public {
+            continue;
+        }
+        let Some(namespace) = hir.def_by_name_span(name.span) else {
+            continue;
+        };
+        let owner = hir.definition(namespace).scope;
+        let tokens = file.tokens();
+        let start = tokens.partition_point(|token| token.span.start < statement.span.start);
+        let end = tokens.partition_point(|token| token.span.start < statement.span.end);
+        for token in tokens.get(start..end).unwrap_or_default() {
+            let Some(target) = hir
+                .resolve(token.span)
+                .and_then(|resolution| resolution.module())
+            else {
+                continue;
+            };
+            if file.authored_source_span(token.span).is_some()
+                || replacements
+                    .iter()
+                    .any(|(span, _)| span.start <= token.span.start && token.span.end <= span.end)
+            {
+                continue;
+            }
+            let module = hir.scope_file(target);
+            if module == lang_source::span::FileId::BUILTIN
+                || hir.module_scope(module) != target
+                || module == file.id
+            {
+                continue;
+            }
+            let alias = aliases.entry((owner, target)).or_insert_with(|| {
+                if let Some(existing) = hir
+                    .scope_entries(owner)
+                    .into_iter()
+                    .filter_map(|(name, resolution, _)| {
+                        (resolution.module() == Some(target)).then_some(name)
+                    })
+                    .min()
+                {
+                    return existing;
+                }
+                let alias = loop {
+                    next += 1;
+                    let candidate = format!("RilInterfaceModule{next}");
+                    if !tokens
+                        .iter()
+                        .any(|token| token.text(file.source()) == candidate)
+                    {
+                        break candidate;
+                    }
+                };
+                let path = hir
+                    .module_key_for(&hir.file(module).path)
+                    .to_string_lossy()
+                    .replace(std::path::MAIN_SEPARATOR, "/");
+                let anchor = Span::new(file.id, statement.span.start, statement.span.start);
+                imports
+                    .entry(anchor)
+                    .or_default()
+                    .push_str(&format!("use {path} as {alias}\n"));
+                alias
+            });
+            if token.text(file.source()) != *alias {
+                replacements.push((token.span, alias.clone()));
+            }
+        }
+    }
+    replacements.extend(imports);
+}
+
 pub(super) fn collect(
     program: &TypedProgram,
     declarations: &mut BTreeMap<String, Declaration>,

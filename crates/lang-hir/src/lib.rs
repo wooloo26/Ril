@@ -1088,7 +1088,7 @@ impl Program {
         let origin = self.scope(def.scope).file;
         let mut chain = vec![def.name.value.as_str()];
         let mut scope = def.scope;
-        while let Some(parent) = self.scope(scope).parent {
+        while let Some(parent) = self.declaration_parent(scope) {
             if let Some(&owner) = self.namespace_owner.get(&scope) {
                 chain.push(self.definition(owner).name.value.as_str());
             }
@@ -1515,6 +1515,16 @@ impl Program {
         self.scope(id).parent
     }
 
+    /// An FFI namespace has no lexical Super link. Its owner still forms
+    /// part of every member's export name and supplies inherited contracts.
+    fn declaration_parent(&self, scope: ScopeId) -> Option<ScopeId> {
+        self.scope(scope).parent.or_else(|| {
+            self.namespace_owner
+                .get(&scope)
+                .map(|&owner| self.definition(owner).scope)
+        })
+    }
+
     /// Returns `(sub_inner_scope, file, sub_stmt)` for every enclosing `sub` of `scope`,
     /// ordered from outermost to innermost.
     pub fn enclosing_sub_stmts(&self, scope: ScopeId) -> Vec<(ScopeId, FileId, StmtId)> {
@@ -1525,14 +1535,7 @@ impl Program {
             if let Some(stmt_id) = sc.sub_stmt {
                 chain.push((s, sc.file, stmt_id));
             }
-            // An ffi namespace is non-isolated, so it has no Super link. Its
-            // declarations still inherit contracts and target gates from the
-            // scope that owns the namespace.
-            cur = sc.parent.or_else(|| {
-                self.namespace_owner
-                    .get(&s)
-                    .map(|&owner| self.definition(owner).scope)
-            });
+            cur = self.declaration_parent(s);
         }
         chain.reverse();
         chain
