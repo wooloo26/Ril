@@ -84,14 +84,18 @@ impl Parser<'_> {
             "quote" if !pattern => {
                 let token = self.bump();
                 let name = self.owned(token);
-                let arguments = self.generic_args()?;
-                if !matches!(&arguments[..], [crate::syntax::GenericArg::Type(_)]) {
+                // A quotation has a type slot even when its spelling could
+                // also denote a value, such as a tuple of integer ranges.
+                self.open("<", ">", Layout::List)?;
+                let types = self.list(">", Self::ty)?;
+                let [inner] = types.as_slice() else {
                     return Err(self.error(
                         Code::E0314,
                         start.join(self.last),
                         "quote requires one result type",
                     ));
-                }
+                };
+                let arguments = vec![crate::syntax::GenericArg::Type(*inner)];
                 Type::Named(crate::syntax::Path {
                     segments: vec![crate::syntax::Segment { name, arguments }],
                     span: start.join(self.last),

@@ -705,15 +705,15 @@ fn parse_type_atom(pattern: bool) @Parser -> !<TypeNode, Diagnostic> {
             State::next_text() == "{{" -> parse_sum_literal_type()
         tok_txt == "quote" && !pattern -> {
             let name = State::owned_name_from_span(State::bump_span())
-            let arguments = ^ParsePath::parse_generic_args()
-            let [GenericArg::TypeArg(_)] = arguments else {
+            ^State::open_delim("<", ">", Layout::List)
+            let [inner] = ^State::parse_list(">", parse_ty) else {
                 return Err(Diag::error(
                     Code::E0314,
                     State::join_last(start),
                     "quote requires one result type",
                 ))
             }
-            let segment = Nodes::make_segment(name, arguments)
+            let segment = Nodes::make_segment(name, [GenericArg::TypeArg(inner)])
             Ok(TypeNode::Named(Nodes::make_path([segment], State::join_last(start))))
         }
         tok_txt == "type" && State::next_text() == "fn" -> parse_type_fn_type(pattern)

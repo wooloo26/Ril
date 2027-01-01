@@ -46,6 +46,17 @@ type Invalid = .{ arms: Macro::Arms<int> }
 -- @case quoted_types_do_not_hide_missing_types compile-fail E0204
 type Invalid = quote<UnknownType>
 
+-- @case a_quote_always_takes_a_type_even_for_singleton_and_range_tuples compile-pass
+type Zero = quote<0>
+type Components = quote<(0..2, 0..8, 0..16)>
+type Deferred = quote<fn(0..256) -> (0..2, 0..128)>
+
+-- @case quote_requires_a_result_type compile-fail E0314 stage=parse
+type Invalid = quote<>
+
+-- @case quote_takes_only_one_result_type compile-fail E0314 stage=parse
+type Invalid = quote<int, bool>
+
 -- @case aliased_generators_can_pass_between_static_helpers compile-pass
 use std/macro as Structure
 type Generator = .{ generate: fn(str) -> Structure::Variants }

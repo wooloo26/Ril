@@ -93,8 +93,7 @@ fn invalid(value: U8) -> int { macro(too_small(value)) }
 
 -- @case builder_tuple_keeps_the_proven_range_of_each_expression run-pass backend=both
 use std/test::assert
-type Fields = (0..2, 0..8, 0..16)
-meta fn split_fields(byte: quote<U8>) -> quote<Fields> {
+meta fn split_fields(byte: quote<U8>) -> quote<(0..2, 0..8, 0..16)> {
     let flag = Macro::binary(Macro::ShiftRight, byte, 7)
     let high = Macro::binary(Macro::ShiftRight, byte, 4)
     let reserved = Macro::binary(Macro::BitAnd, high, 0x07)

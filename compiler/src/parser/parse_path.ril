@@ -518,7 +518,7 @@ fn type_only_argument(arg: GenericArg) @Parser -> bool {
     }
 }
 
-pkg fn parse_generic_args() @Parser -> new !<[]GenericArg, Diagnostic> {
+fn parse_generic_args() @Parser -> new !<[]GenericArg, Diagnostic> {
     ^State::open_delim("<", ">", Layout::List)
     State::parse_list(">", parse_generic_arg)
 }
