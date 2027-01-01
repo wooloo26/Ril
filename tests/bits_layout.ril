@@ -1,0 +1,393 @@
+-- @suite bits_layout
+-- @default_stage type
+
+-- @prelude
+use std/bit_layout::(Token, Input, Expression, Operator, View, Output, plan)
+
+meta fn make_input(name: str, width: int) -> Input {
+    Input.{ name: Some(name), width: Some(width), required_width: Some(width) }
+}
+
+meta fn make_slice(low: int, high: int) -> Token {
+    Token::Brackets([Token::Number(low), Token::Word(".."), Token::Number(high)])
+}
+
+meta let BYTE = make_input("byte", 8)
+
+meta fn check_layout(inputs: []Input, nodes: []Token) -> () {
+    let _ = plan(View.{ inputs, nodes })
+}
+
+-- @case static_bit_layout_vectors_and_output_types compile-pass
+-- Independent arithmetic oracle. The input values in this suite are unsigned.
+meta fn divisor(count: int) -> Positive {
+    per 0..count, 1 as product {
+        product * 2
+    }
+}
+
+meta fn calculate(operator: Operator, left: int, right: int) -> int {
+    match operator {
+        Operator::ShiftLeft -> left * divisor(right)
+        Operator::ShiftRight -> left / divisor(right)
+        _ -> {
+            if left == 0 && right == 0 { return 0 }
+            let low = match operator {
+                Operator::And -> left % 2 == 1 && right % 2 == 1
+                Operator::Or -> left % 2 != 0 || right % 2 != 0
+                Operator::Xor -> left % 2 != right % 2
+                _ -> Meta::compile_error("unexpected operator")
+            }
+            let high = calculate(operator, left / 2, right / 2)
+            if low { 2 * high + 1 } else { 2 * high }
+        }
+    }
+}
+
+meta fn evaluate(expression: Expression, values: []int) -> int {
+    match expression {
+        Expression::Constant(value) -> value
+        Expression::Input(index, width) -> {
+            let value = values?[index] ?? Meta::compile_error("missing test input")
+            Meta::assert(in(value, 0..divisor(width)))
+            value
+        }
+        Expression::Binary(operator, left, right) ->
+            calculate(operator, evaluate(left, values), evaluate(right, values))
+    }
+}
+
+meta fn verify(inputs: []Input, nodes: []Token, values: []int, expected: []int, limits: []int)
+    -> () {
+    let result = plan(View.{ inputs, nodes })
+    Meta::assert(result.limits == limits)
+    Meta::assert([per result.roots as root -> evaluate(root, values)] == expected)
+}
+
+meta let FIRST = make_input("first", 8)
+meta let SECOND = make_input("second", 8)
+meta let THIRD = make_input("third", 8)
+meta let HEADER = plan(View.{
+    inputs: [BYTE],
+    nodes: [
+        Token::Word("byte"),
+        Token::Word("->"),
+        Token::Number(1),
+        Token::Word("|"),
+        Token::Number(3),
+        Token::Word("|"),
+        Token::Number(4),
+    ],
+})
+
+meta(Meta::assert(<Output<{ HEADER.limits }>> == <(0..2, 0..8, 0..16)>))
+meta(Meta::assert(<Output<{ [256] }>> == <0..256>))
+meta(Meta::assert([per HEADER.roots as root -> evaluate(root, [0xb5])] == [1, 3, 5]))
+
+meta(verify(
+    [make_input("milliseconds", 64), make_input("random", 64)],
+    [
+        Token::Word("milliseconds"),
+        make_slice(0, 16),
+        Token::Word("|"),
+        Token::Number(7),
+        Token::Word(":"),
+        Token::Number(4),
+        Token::Word("|"),
+        Token::Word("random"),
+        make_slice(0, 12),
+    ],
+    [0x1234abcd, 0x3456],
+    [0xabcd7456],
+    [4294967296],
+))
+meta(verify(
+    [BYTE],
+    [
+        Token::Word("xor"),
+        Token::Parentheses([
+            Token::Input(0),
+            make_slice(0, 7),
+            Token::Word("|"),
+            Token::Number(0),
+            Token::Word(":"),
+            Token::Number(1),
+        ]),
+        Token::Number(7),
+    ],
+    [0xb5],
+    [0x6d],
+    [256],
+))
+
+meta let THREE_BYTES = [
+    Token::Word("first"),
+    Token::Word("|"),
+    Token::Word("second"),
+    Token::Word("|"),
+    Token::Word("third"),
+    Token::Word("->"),
+    Token::Number(6),
+    Token::Word("|"),
+    Token::Number(6),
+    Token::Word("|"),
+    Token::Number(6),
+    Token::Word("|"),
+    Token::Number(6),
+]
+meta(verify([FIRST, SECOND, THIRD], THREE_BYTES, [77, 97, 110], [19, 22, 5, 46], [64, 64, 64, 64]))
+meta(verify(
+    [FIRST, SECOND],
+    [
+        Token::Input(0),
+        Token::Word("|"),
+        Token::Input(1),
+        Token::Word("|"),
+        Token::Number(0),
+        Token::Word(":"),
+        Token::Number(2),
+        Token::Word("->"),
+        Token::Number(6),
+        Token::Word("|"),
+        Token::Number(6),
+        Token::Word("|"),
+        Token::Number(6),
+    ],
+    [77, 97],
+    [19, 22, 4],
+    [64, 64, 64],
+))
+meta(verify(
+    [FIRST],
+    [
+        Token::Input(0),
+        Token::Word("|"),
+        Token::Number(0),
+        Token::Word(":"),
+        Token::Number(4),
+        Token::Word("->"),
+        Token::Number(6),
+        Token::Word("|"),
+        Token::Number(6),
+    ],
+    [77],
+    [19, 16],
+    [64, 64],
+))
+
+meta(verify(
+    [FIRST, SECOND, THIRD],
+    [
+        Token::Word("xor"),
+        Token::Parentheses([Token::Input(0), Token::Word("|"), Token::Input(1)]),
+        make_slice(4, 12),
+        Token::Input(2),
+    ],
+    [0x12, 0x34, 0x2a],
+    [9],
+    [256],
+))
+meta(verify(
+    [FIRST, SECOND],
+    [
+        Token::Word("or"),
+        Token::Parentheses([Token::Word("and"), Token::Input(0), Token::Number(0xf0)]),
+        Token::Parentheses([Token::Word("xor"), Token::Input(1), Token::Number(1)]),
+        Token::Number(8),
+        Token::Word("->"),
+        Token::Number(1),
+        Token::Word("|"),
+        Token::Number(3),
+        Token::Word("|"),
+        Token::Number(4),
+    ],
+    [0xab, 4],
+    [1, 2, 13],
+    [2, 8, 16],
+))
+meta(verify([BYTE], [Token::Word("not"), Token::Input(0)], [0x80], [0x7f], [256]))
+meta(verify(
+    [BYTE],
+    [Token::Word("shift_left"), Token::Input(0), Token::Number(1)],
+    [0xe3],
+    [0xc6],
+    [256],
+))
+meta(verify(
+    [BYTE],
+    [Token::Word("shift_right"), Token::Input(0), Token::Number(1)],
+    [0xff],
+    [0x7f],
+    [256],
+))
+meta(verify(
+    [BYTE],
+    [Token::Word("shift_left"), Token::Input(0), Token::Number(8)],
+    [0xff],
+    [0],
+    [256],
+))
+meta(verify(
+    [BYTE],
+    [Token::Word("shift_right"), Token::Input(0), Token::Number(10000000000000000)],
+    [0xff],
+    [0],
+    [256],
+))
+meta(verify(
+    [BYTE],
+    [Token::Input(0), Token::Word(":"), Token::Number(16)],
+    [0xff],
+    [0xff],
+    [65536],
+))
+meta(verify(
+    [BYTE],
+    [Token::Word("byte"), Token::Word("|"), Token::Word("byte")],
+    [0xab],
+    [0xabab],
+    [65536],
+))
+
+-- The first two Base64 digits must come directly from their contributing slots.
+-- Reconstructing the entire message would produce a different tree.
+meta fn verify_direct_extraction() -> () {
+    let result = plan(View.{ inputs: [FIRST, SECOND, THIRD], nodes: THREE_BYTES })
+    let [first, second, ..] = result.roots else { Meta::compile_error("missing digits") }
+    let upper = Expression::Input(0, 8)
+    let lower = Expression::Input(1, 8)
+    Meta::assert(first == Expression::Binary(Operator::ShiftRight, upper, Expression::Constant(2)))
+    let high = Expression::Binary(Operator::And, upper, Expression::Constant(3))
+    let joined = Expression::Binary(
+        Operator::Or,
+        Expression::Binary(Operator::ShiftLeft, high, Expression::Constant(4)),
+        Expression::Binary(Operator::ShiftRight, lower, Expression::Constant(4)),
+    )
+    Meta::assert(second == joined)
+}
+meta(verify_direct_extraction())
+
+-- Flow narrowing can prove an explicit width without changing the default layout.
+meta let NARROWED = Input.{ name: None, width: Some(8), required_width: Some(3) }
+meta(verify([NARROWED], [Token::Input(0)], [5], [5], [256]))
+meta(verify([NARROWED], [Token::Input(0), Token::Word(":"), Token::Number(3)], [5], [5], [8]))
+meta(verify(
+    [make_input("wide", 64)],
+    [Token::Word("shift_left"), Token::Word("wide"), Token::Number(63)],
+    [0xffff_ffff_ffff_ffff],
+    [0x8000_0000_0000_0000],
+    [0x1_0000_0000_0000_0000],
+))
+meta(verify(
+    [BYTE],
+    [Token::Parentheses([Token::Input(0), make_slice(1, 7)]), make_slice(2, 5)],
+    [0xb5],
+    [6],
+    [8],
+))
+meta(verify(
+    [BYTE],
+    [Token::Word("xor"), Token::Number(7), Token::Input(0), Token::Number(1)],
+    [0xa0],
+    [0xa6],
+    [256],
+))
+meta(verify(
+    [],
+    [
+        Token::Number(3),
+        Token::Word(":"),
+        Token::Number(2),
+        Token::Word("|"),
+        Token::Number(7),
+        Token::Word(":"),
+        Token::Number(3),
+        Token::Word("->"),
+        Token::Number(5),
+    ],
+    [],
+    [31],
+    [32],
+))
+
+-- @case wide_layout_splits_left_shifts_without_truncation compile-pass
+meta let WIDE = plan(View.{
+    inputs: [BYTE],
+    nodes: [Token::Input(0), Token::Word("|"), Token::Number(0), Token::Word(":"), Token::Number(65537)],
+})
+meta(Meta::assert(WIDE.roots == [
+    Expression::Binary(
+        Operator::ShiftLeft,
+        Expression::Binary(Operator::ShiftLeft, Expression::Input(0, 8), Expression::Constant(65536)),
+        Expression::Constant(1),
+    ),
+]))
+
+-- @case bit_layout_rejects_empty_input compile-fail E0832
+meta(check_layout([], []))
+
+-- @case bit_layout_rejects_repeated_name compile-fail E0832
+meta(check_layout([BYTE, BYTE], [Token::Input(0)]))
+
+-- @case bit_layout_rejects_unknown_name compile-fail E0832
+meta(check_layout([BYTE], [Token::Word("other")]))
+
+-- @case bit_layout_rejects_unknown_slot compile-fail E0832
+meta(check_layout([BYTE], [Token::Input(1)]))
+
+-- @case bit_layout_rejects_missing_declared_width compile-fail E0832
+meta(check_layout([Input.{ name: None, width: None, required_width: Some(5) }], [Token::Input(0)]))
+
+-- @case bit_layout_rejects_unproved_unsigned_input compile-fail E0832
+meta(check_layout([Input.{ name: None, width: Some(8), required_width: None }], [Token::Input(0)]))
+
+-- @case bit_layout_rejects_zero_width compile-fail E0832
+meta(check_layout([BYTE], [Token::Input(0), Token::Word(":"), Token::Number(0)]))
+
+-- @case bit_layout_rejects_truncation_requires_slice compile-fail E0832
+meta(check_layout([BYTE], [Token::Input(0), Token::Word(":"), Token::Number(7)]))
+
+-- @case bit_layout_rejects_oversized_literal compile-fail E0832
+meta(check_layout([], [Token::Number(16), Token::Word(":"), Token::Number(4)]))
+
+-- @case bit_layout_rejects_unsized_literals compile-fail E0832
+meta(check_layout([], [Token::Word("xor"), Token::Number(1), Token::Number(2)]))
+
+-- @case bit_layout_rejects_operand_width_mismatch compile-fail E0832
+meta(check_layout([BYTE, make_input("word", 16)], [Token::Word("and"), Token::Input(0), Token::Input(1)]))
+
+-- @case bit_layout_rejects_empty_slice compile-fail E0832
+meta(check_layout([BYTE], [Token::Input(0), make_slice(2, 2)]))
+
+-- @case bit_layout_rejects_slice_out_of_bounds compile-fail E0832
+meta(check_layout([BYTE], [Token::Input(0), make_slice(0, 9)]))
+
+-- @case bit_layout_rejects_unknown_input_in_discarded_segment compile-fail E0832
+meta(check_layout([BYTE], [Token::Parentheses([Token::Input(1), Token::Word("|"), Token::Input(0)]), make_slice(0, 8)]))
+
+-- @case bit_layout_rejects_negative_shift compile-fail E0832
+meta(check_layout([BYTE], [Token::Word("shift_left"), Token::Input(0), Token::Number(-1)]))
+
+-- @case bit_layout_rejects_variable_shift compile-fail E0832
+meta(check_layout([BYTE], [Token::Word("shift_right"), Token::Input(0), Token::Input(0)]))
+
+-- @case bit_layout_rejects_missing_operand compile-fail E0832
+meta(check_layout([BYTE], [Token::Word("xor"), Token::Input(0)]))
+
+-- @case bit_layout_rejects_empty_field compile-fail E0832
+meta(check_layout([BYTE], [Token::Input(0), Token::Word("|")]))
+
+-- @case bit_layout_rejects_short_output compile-fail E0832
+meta(check_layout([BYTE], [Token::Input(0), Token::Word("->"), Token::Number(7)]))
+
+-- @case bit_layout_rejects_long_output compile-fail E0832
+meta(check_layout([BYTE], [Token::Input(0), Token::Word("->"), Token::Number(9)]))
+
+-- @case bit_layout_rejects_nested_output compile-fail E0832
+meta(check_layout([BYTE], [Token::Parentheses([Token::Input(0), Token::Word("->"), Token::Number(8)])]))
+
+-- @case bit_layout_rejects_repeated_output_arrow compile-fail E0832
+meta(check_layout([BYTE], [Token::Input(0), Token::Word("->"), Token::Number(8), Token::Word("->"), Token::Number(8)]))
+
+-- @case bit_layout_huge_mask_hits_static_budget_before_allocation compile-fail E0811
+meta(check_layout([], [Token::Number(0), Token::Word(":"), Token::Number(1000000000000000000000000)]))

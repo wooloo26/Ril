@@ -248,4 +248,13 @@ pub const STD_SOURCES: &[(&str, &str, &str, &str)] = &[
         "std/test.ril",
         include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../std/test.ril")),
     ),
+    (
+        "BitLayout",
+        "std/bit_layout",
+        "std/bit_layout.ril",
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../std/bit_layout.ril"
+        )),
+    ),
 ];
