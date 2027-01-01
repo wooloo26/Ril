@@ -104,7 +104,7 @@ pub mut fn retain<T>(mut xs: [via]T, pred: fn(via T) @& -> bool) -> ()
 where -> Len<xs> <= Len<Pre<xs>> {
     let n = len(ref xs)
     loop 0..n as read_idx, 0 as w
-    where 0 <= w && w <= read_idx {
+    where in(w, 0..=read_idx) {
         let next_w = if pred(xs[read_idx]) {
             if w != read_idx {
                 swap(mut xs, w, read_idx)
@@ -127,7 +127,7 @@ where -> Len<xs> <= Len<Pre<xs>> {
         return
     }
     loop 1..n as read_idx, 1 as w
-    where 1 <= w && w <= read_idx {
+    where in(w, 1..=read_idx) {
         let next_w = if !same_bucket(xs[w - 1], xs[read_idx]) {
             if w != read_idx {
                 swap(mut xs, w, read_idx)
@@ -562,7 +562,7 @@ pub ref fn find_map<T, U>(ref xs: [via]T, f: fn(via T) @& -> via ?U) -> via(f) ?
 -- Counts elements of `xs` satisfying `pred`.
 pub ref fn count<T>(ref xs: [via]T, pred: fn(via T) @& -> bool) -> Nat {
     loop 0..len(ref xs) as i, 0 as n
-    where 0 <= n && n <= i {
+    where in(n, 0..=i) {
         let next = if pred(xs[i]) { n + 1 } else { n }
         recur(i + 1, next)
     } else {

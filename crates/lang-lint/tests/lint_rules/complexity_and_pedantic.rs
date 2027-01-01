@@ -701,3 +701,74 @@ fn too_many_arguments_exempts_record_constructors_and_tailors_live_state_help() 
     );
     Ok(())
 }
+
+#[test]
+fn prefer_in_range_covers_contracts_and_preserves_endpoints() -> Result<(), String> {
+    let source = r#"
+pub fn prefix(data: []int, start: Nat, end: Nat) -> int
+where start <= end && end <= Len<data> {
+    end - start
+}
+
+pub fn read(data: []int, index: int) -> int
+where 0 <= index && index < Len<data> {
+    data[index]
+}
+
+pub fn outside(value: int, low: int, high: int) -> bool {
+    high < value || value < low
+}
+"#;
+    let report = run(source, &LintConfig::default())?;
+    let ranges = report
+        .diagnostics
+        .iter()
+        .filter(|entry| entry.rule == "prefer_in_range");
+    assert_eq!(ranges.count(), 3, "{:?}", report.diagnostics);
+    let fixed = apply_safe_fixes(source, &report);
+    assert!(
+        fixed.contains("where in(end, start..=Len<data>)"),
+        "{fixed}"
+    );
+    assert!(fixed.contains("where in(index, 0..Len<data>)"), "{fixed}");
+    assert!(fixed.contains("!in(value, low..=high)"), "{fixed}");
+    let repeated = run(&fixed, &LintConfig::default())?;
+    assert_eq!(apply_safe_fixes(&fixed, &repeated), fixed);
+    Ok(())
+}
+
+#[test]
+fn prefer_in_range_avoids_observable_or_unordered_comparisons() -> Result<(), String> {
+    let source = r#"
+type Counter = .{ var value: int }
+pub fn rejects_unknown_bound(value: int, high: fn() -> int) -> bool {
+    value >= 0 && value < high()
+}
+pub fn rejects_repeated_calls(read: fn() -> int) -> bool {
+    read() >= 0 && read() < 10
+}
+pub ref fn observes_live_field(ref counter: Counter) -> bool {
+    counter.value >= 0 && counter.value < 10
+}
+pub fn keeps_comment(value: int) -> bool {
+    value >= 0 && -- preserve the upper edge
+        value < 10
+}
+pub fn unordered(value: f64) -> bool {
+    value < 0.0 || value >= 1.0
+}
+pub fn preserves_groups(enabled: bool, value: int) -> bool {
+    (enabled && value >= 0) && value < 10
+}
+"#;
+    let report = run(source, &LintConfig::default())?;
+    assert!(
+        !report
+            .diagnostics
+            .iter()
+            .any(|entry| entry.rule == "prefer_in_range"),
+        "{:?}",
+        report.diagnostics,
+    );
+    Ok(())
+}

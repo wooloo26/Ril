@@ -564,7 +564,7 @@ pub sub File {
         let take = if count < avail { count } else { avail }
         let end = offset + take
         loop offset as pos
-        where 0 <= pos && pos <= end {
+        where in(pos, 0..=end) {
             if pos == end {
                 return Ok()
             }
@@ -617,7 +617,7 @@ pub sub File {
         let take = if count < avail { count } else { avail }
         let end = offset + take
         loop offset as pos, file_offset as fpos
-        where 0 <= pos && pos <= end {
+        where in(pos, 0..=end) {
             if pos == end {
                 return Ok()
             }

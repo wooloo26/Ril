@@ -85,7 +85,7 @@ type sum ParseStep {
 }
 
 fn parse_segment(data: bytes, start: U62, end: U62) -> !<str, Error>
-where start <= end && end <= Len<data> {
+where in(end, start..=Len<data>) {
     Option::to_result(
         String::decode_utf8(data[start..end]),
         Error::Syntax(start, "invalid UTF-8 in JSON string"),

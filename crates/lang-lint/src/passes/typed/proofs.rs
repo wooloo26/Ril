@@ -558,7 +558,9 @@ fn is_pure_range_type_alias(
 }
 
 pub(super) fn check_type_level_proof_lints(ctx: &mut LintContext<'_>, env: TypedEnv<'_>) {
-    if !ctx.may_fire(&registry::REDUNDANT_PROOF_BASE_TYPE) {
+    if !ctx.may_fire(&registry::REDUNDANT_PROOF_BASE_TYPE)
+        && !ctx.may_fire(&registry::PREFER_IN_RANGE)
+    {
         return;
     }
 
@@ -567,6 +569,7 @@ pub(super) fn check_type_level_proof_lints(ctx: &mut LintContext<'_>, env: Typed
         env: TypedEnv<'a>,
         handled_types: std::collections::HashSet<TypeId>,
         in_type_pattern: bool,
+        in_predicate: bool,
     }
     impl<'ast> lang_syntax::visit::AstVisitor<'ast> for TypeProofVisitor<'_, '_> {
         fn visit_stmt(&mut self, ast: &'ast Ast, stmt_id: lang_syntax::syntax::StmtId) {
@@ -696,8 +699,37 @@ pub(super) fn check_type_level_proof_lints(ctx: &mut LintContext<'_>, env: Typed
             lang_syntax::visit::walk_pattern(self, ast, pat_id);
         }
 
+        fn visit_refinement_pred(&mut self, ast: &'ast Ast, predicate: &'ast RefinementPred) {
+            let previous = self.in_predicate;
+            self.in_predicate = matches!(
+                predicate,
+                RefinementPred::Expr(_) | RefinementPred::Lambda { .. }
+            );
+            lang_syntax::visit::walk_refinement_pred(self, ast, predicate);
+            self.in_predicate = previous;
+        }
+
         fn visit_expr(&mut self, ast: &'ast Ast, expr_id: ExprId) {
             let node = ast.expr(expr_id);
+            // Contracts are outside the runtime expression walk. Do not rerun
+            // the rule on type function bodies with whole-declaration fixes.
+            if self.in_predicate
+                && let Expr::Binary { op, left, right } = &node.value
+                && matches!(op.value.as_str(), "&&" | "||")
+                && self.ctx.may_fire(&registry::PREFER_IN_RANGE)
+                && !self.ctx.is_in_pruned_meta_branch(node.span)
+            {
+                let path = self
+                    .env
+                    .typed
+                    .hir
+                    .file(self.env.file_id)
+                    .path
+                    .to_string_lossy();
+                super::exprs::check_prefer_in_range(
+                    self.ctx, self.env, &op.value, *left, *right, &path,
+                );
+            }
             if !self.ctx.is_in_pruned_meta_branch(node.span)
                 && let Expr::Closure { params, .. } = &node.value
             {
@@ -717,6 +749,7 @@ pub(super) fn check_type_level_proof_lints(ctx: &mut LintContext<'_>, env: Typed
         env,
         handled_types: std::collections::HashSet::new(),
         in_type_pattern: false,
+        in_predicate: false,
     };
     lang_syntax::visit::walk_ast(&mut visitor, env.ast);
 }

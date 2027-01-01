@@ -8,12 +8,13 @@ use lang_ty::Ty;
 use crate::{LintContext, passes::util::TypedEnv, registry};
 
 use super::super::util::{
-    is_pure_syntactic, is_simple_place, needs_range_bound_parens, unwrap_refined_ty,
+    is_pure_non_panicking_cond, is_pure_syntactic, is_simple_place, needs_range_bound_parens,
+    unwrap_refined_ty,
 };
 
 fn rightmost_in_chain(ast: &lang_syntax::syntax::Ast, mut id: ExprId, chain_op: &str) -> ExprId {
     while let Expr::Binary { op, right, .. } = &ast.expr(id).value {
-        if op.value == chain_op {
+        if op.value == chain_op && !ast.is_grouped(id) {
             id = *right;
         } else {
             break;
@@ -95,7 +96,7 @@ pub(in crate::passes::typed) fn check_prefer_in_range(
             }
         } else {
             match op {
-                "<" => vec![(a, true, true, b)],
+                "<" => vec![(a, true, true, b), (b, false, true, a)],
                 ">" => vec![(b, true, true, a), (a, false, true, b)],
                 ">=" => vec![(a, false, false, b)],
                 "<=" => vec![(b, false, false, a)],
@@ -139,7 +140,17 @@ pub(in crate::passes::typed) fn check_prefer_in_range(
             if v1_txt.is_empty() || v1_txt != v2_txt {
                 continue;
             }
-            if !is_pure_range_subject(ast, var_expr) {
+            // Membership computes its subject once and both bounds eagerly.
+            // The comparison chain can skip one bound, and may read the same
+            // mutable path on opposite sides of that computation.
+            if !is_pure_range_subject(ast, var_expr)
+                || !is_pure_non_panicking_cond(typed, ast, lo_expr)
+                || !is_pure_non_panicking_cond(typed, ast, hi_expr)
+                || typed
+                    .hir
+                    .references_within(pair_span)
+                    .any(|(_, definition)| typed.live_mode_defs.contains(&definition))
+            {
                 continue;
             }
             let var_ty = typed.types.get(&v1_span).map(unwrap_refined_ty);

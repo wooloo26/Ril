@@ -2255,3 +2255,31 @@ pub fn pair(value: U8, meta masks: []U8) -> (per masks as mask -> 0..=mask) {
         ],
     )
 }
+
+#[test]
+fn inclusive_length_range_contract_preserves_all_endpoint_checks() -> Result<(), String> {
+    for condition in [
+        "start <= end && end <= Len<data>",
+        "in(end, start..=Len<data>)",
+    ] {
+        let library = format!(
+            "pub fn segment(data: []int, start: Nat, end: Nat) -> int where {condition} {{ end - start }}"
+        );
+        check_imported_cases(
+            &library,
+            &[
+                ("fn full() -> int { Lib::segment([10, 20], 0, 2) }", None),
+                ("fn empty() -> int { Lib::segment([10, 20], 2, 2) }", None),
+                (
+                    "fn reversed() -> int { Lib::segment([10, 20], 2, 1) }",
+                    Some("E0364"),
+                ),
+                (
+                    "fn past_end() -> int { Lib::segment([10, 20], 1, 3) }",
+                    Some("E0364"),
+                ),
+            ],
+        )?;
+    }
+    Ok(())
+}

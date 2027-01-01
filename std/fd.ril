@@ -250,7 +250,7 @@ sub Native {
         }
         let end = offset + count
         loop @diverge offset as pos
-        where 0 <= pos && pos <= end {
+        where in(pos, 0..=end) {
             if pos == end {
                 return Ok()
             }
@@ -277,7 +277,7 @@ sub Native {
         }
         let end = offset + count
         loop @diverge offset as pos
-        where 0 <= pos && pos <= end {
+        where in(pos, 0..=end) {
             if pos == end {
                 return Ok()
             }

@@ -320,7 +320,7 @@ pub mut fn write_flat<T |> Meta::Flat>(
         return Err(Bytes::WriteError::BufferTooSmall)
     }
     loop sz as rem, offset as pos
-    where 0 <= rem && 0 <= pos && pos <= total && rem <= total - pos {
+    where 0 <= rem && in(pos, 0..=total) && rem <= total - pos {
         if rem == 0 {
             ()
         } else {

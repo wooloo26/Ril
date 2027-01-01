@@ -87,7 +87,7 @@ pub sub Cursor {
     use Super::UnicodeScalar
 
     -- UTF-8 text cursor holding encoded bytes and a sealed scalar-aligned byte offset.
-    pub type nom Cursor(.{ data: bytes, sub var pos: int = 0 }) |> 0 <= pos && pos <= Len<data>
+    pub type nom Cursor(.{ data: bytes, sub var pos: int = 0 }) |> in(pos, 0..=Len<data>)
 
     type Decoded = .{
         scalar: U32,
@@ -347,7 +347,7 @@ pub fn split_n(text: str, separator: str, max_parts: Positive) @gc -> new []str 
     let total = len(text)
     let mut out: []str = []
     loop 0 as pos, 1 as part
-    where 0 <= pos && pos <= total && 1 <= part && part <= max_parts {
+    where in(pos, 0..=total) && in(part, 1..=max_parts) {
         if part == max_parts {
             Array::push(mut out, text[pos..])
         } else {
