@@ -51,7 +51,7 @@ mut fn skip_ws_and_comments(mut c: Bytes::Cursor) @no(gc) -> () {
     let data = c._.data
     let n = len(data)
     loop Bytes::Cursor::position(ref c) as pos
-    where 0 <= pos && pos <= n {
+    where in(pos, 0..=n) {
         if pos < n {
             match data[pos] {
                 ' ' | '\t' | '\n' | '\r' -> recur(pos + 1)
@@ -94,7 +94,7 @@ mut fn parse_basic_string(mut c: Bytes::Cursor) -> !<str, str> {
     let mut b = String::Builder::create()
     let init_cur = Bytes::Cursor::position(ref c)
     loop init_cur as cur, init_cur as seg
-    where 0 <= cur && cur <= n {
+    where in(cur, 0..=n) {
         if cur >= n {
             return Err("unterminated TOML basic string")
         }

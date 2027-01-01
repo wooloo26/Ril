@@ -55,7 +55,7 @@ fn single_char_tok(b: int) -> ?TokKind {
 fn scan_char_class(data: bytes, pos |> InBounds<data>) @no(gc) -> ?U62 {
     let n = len(data)
     loop pos + 1 as cur, false as has_meta, false as has_any
-    where 0 <= cur && cur <= n {
+    where in(cur, 0..=n) {
         if cur >= n {
             return None
         }
