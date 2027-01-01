@@ -1,0 +1,69 @@
+-- @suite generic_input_handoff
+-- @default_stage access
+
+-- @prelude
+use std/test::assert
+linear type nom Ticket(int)
+fn finish(ticket: Ticket) -> int { let Ticket::(id) = ticket; id }
+fn pass<T>(value: T, number: int) -> T { value }
+macro fn forward<R>(value: R, number: int) -> R { macro { value } }
+
+-- @case generic_call_rejects_early_propagation compile-fail E0625
+fn transfer<T>(item: T, maybe: ?int) -> ?T { Some(pass(item, ^maybe)) }
+fn run(maybe: ?int) -> ?Ticket { transfer(Ticket::(42), maybe) }
+
+-- @case generic_macro_rejects_early_propagation compile-fail E0625
+fn transfer<T>(item: T, maybe: ?int) -> ?T { Some(macro(forward<T>(item, ^maybe))) }
+fn run(maybe: ?int) -> ?Ticket { transfer(Ticket::(42), maybe) }
+
+-- @case generic_pipe_rejects_early_propagation compile-fail E0625
+fn transfer<T>(item: T, maybe: ?int) -> ?T { Some(item |> pass(^maybe)) }
+fn run(maybe: ?int) -> ?Ticket { transfer(Ticket::(42), maybe) }
+
+-- @case generic_nested_call_preserves_outer_obligation compile-fail E0625
+fn transfer<T>(item: T, maybe: ?int) -> ?T { Some(pass(item, pass(1, ^maybe))) }
+fn run(maybe: ?int) -> ?Ticket { transfer(Ticket::(42), maybe) }
+
+-- @case generic_argument_rejects_explicit_return compile-fail E0625
+fn transfer<T>(item: T, stop: bool) -> ?T { Some(pass(item, if stop { return None } else { 1 })) }
+fn run(stop: bool) -> ?Ticket { transfer(Ticket::(42), stop) }
+
+-- @case generic_handoff_finishes_before_next_propagation run-pass backend=both
+fn deliver<T>(item: T, receive: fn(T) -> int, maybe: ?int) -> ?int {
+    let value = receive(pass(item, 1))
+    Some(value + ^maybe)
+}
+fn main() -> () {
+    assert(deliver(Ticket::(40), finish, Some(2)) == Some(42))
+    assert(deliver(Ticket::(40), finish, None) == None)
+}
+
+-- @case generic_ordinary_and_macro_inputs_without_exit run-pass backend=both
+fn deliver<T>(item: T) -> T { pass(macro(forward<T>(item, 0)), 1) }
+fn main() -> () { assert(finish(deliver(Ticket::(42))) == 42) }
+
+-- @case generic_unrestricted_input_can_be_dropped run-pass backend=both
+fn transfer<T>(item: T, maybe: ?int) -> ?T { Some(pass(item, ^maybe)) }
+fn main() -> () { assert(transfer(1, None) == None) }
+
+-- @case generic_known_success_preserves_linear_input run-pass backend=both
+fn transfer<T>(item: T) -> ?T { Some(pass(item, ^(Some(1) as ?int))) }
+fn main() -> () {
+    let Some(ticket) = transfer(Ticket::(42)) else { panic("missing ticket") }
+    assert(finish(ticket) == 42)
+}
+
+-- @case generic_macro_known_success_preserves_linear_input run-pass backend=both
+fn transfer<T>(item: T) -> ?T { Some(macro(forward<T>(item, ^(Some(1) as ?int)))) }
+fn main() -> () {
+    let Some(ticket) = transfer(Ticket::(42)) else { panic("missing ticket") }
+    assert(finish(ticket) == 42)
+}
+
+-- @case generic_known_ok_keeps_linear_handoff_reachable compile-pass
+fn transfer<T>(item: T) -> !<T, str> { Ok(pass(item, ^(Ok(1) as !<int, str>))) }
+fn run() -> !<Ticket, str> { transfer(Ticket::(42)) }
+
+-- @case generic_inner_failure_is_checked_before_successful_constructor compile-fail E0625
+fn transfer<T>(item: T, maybe: ?int) -> ?T { Some(pass(item, ^(Some(^maybe) as ?int))) }
+fn run(maybe: ?int) -> ?Ticket { transfer(Ticket::(42), maybe) }

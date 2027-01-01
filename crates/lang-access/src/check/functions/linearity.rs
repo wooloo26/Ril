@@ -25,6 +25,7 @@ impl Analyzer<'_> {
             forbids_dup: BTreeSet::new(),
             tracked: BTreeMap::new(),
             guarded_counts: BTreeMap::new(),
+            pending_inputs: Vec::new(),
             loop_outer_stack: Vec::new(),
             loop_local_stack: Vec::new(),
             loop_break_lives: Vec::new(),
@@ -90,6 +91,9 @@ struct GenericLinearityWalker<'a> {
     forbids_dup: BTreeSet<usize>,
     tracked: BTreeMap<DefinitionId, BTreeSet<usize>>,
     guarded_counts: BTreeMap<DefinitionId, usize>,
+    // Generic parameters contained by evaluated arguments that have not
+    // reached the call yet. Each nested call owns only its own suffix.
+    pending_inputs: Vec<usize>,
     loop_outer_stack: Vec<BTreeSet<DefinitionId>>,
     loop_local_stack: Vec<Vec<DefinitionId>>,
     loop_break_lives: Vec<Vec<BTreeSet<DefinitionId>>>,
@@ -137,6 +141,8 @@ impl GenericLinearityWalker<'_> {
     }
 
     fn mark_unguarded_live_drops(&mut self, live: &BTreeSet<DefinitionId>) {
+        self.forbids_drop
+            .extend(self.pending_inputs.iter().copied());
         let unguarded: Vec<DefinitionId> = live
             .iter()
             .copied()
@@ -145,6 +151,61 @@ impl GenericLinearityWalker<'_> {
         for def_id in unguarded {
             self.mark_drop_def(def_id);
         }
+    }
+
+    fn known_success(&self, mut input: ExprId) -> bool {
+        // A constructor may itself evaluate fallible expressions. Walk it
+        // first, then omit only the outer, unreachable error branch.
+        while let Expr::Cast { value, .. } = self.ast.expr(input).value {
+            input = value;
+        }
+        let node = self.ast.expr(input);
+        let Expr::Call { callee, .. } = node.value else {
+            return false;
+        };
+        let Some(id) = self.analyzer.definition(self.ast.expr(callee).span) else {
+            return false;
+        };
+        let hir = &self.analyzer.program.hir;
+        let definition = hir.definition(id);
+        let ty = self.analyzer.ty(node.span);
+        matches!(definition.kind, DefinitionKind::Variant(_))
+            && ((definition.name.value == "Some" && ty.is_option(hir))
+                || (definition.name.value == "Ok" && ty.is_result(hir)))
+    }
+
+    fn reserve_input(&mut self, value: ExprId) {
+        let node = self.ast.expr(value);
+        if let Expr::Path(path) = &node.value
+            && let Some(definition) = self.analyzer.definition(path.span)
+            && self.is_guarded(definition)
+        {
+            return;
+        }
+        let indices = self.collect_generic_indices(self.analyzer.ty(node.span));
+        self.pending_inputs.extend(indices);
+    }
+
+    fn walk_call_inputs(
+        &mut self,
+        args: &[lang_syntax::syntax::Argument],
+        live: &mut BTreeSet<DefinitionId>,
+    ) -> bool {
+        let prior = self.pending_inputs.len();
+        let diverged = args.iter().enumerate().any(|(index, arg)| {
+            if matches!(arg.mode, Mode::Ref | Mode::Mut | Mode::Shared) {
+                return self.walk_borrowed_place(arg.value, live);
+            }
+            if self.walk_expr(arg.value, live) {
+                return true;
+            }
+            if index + 1 < args.len() {
+                self.reserve_input(arg.value);
+            }
+            false
+        });
+        self.pending_inputs.truncate(prior);
+        diverged
     }
 
     fn consume_def(&mut self, def_id: DefinitionId, live: &mut BTreeSet<DefinitionId>) {
@@ -439,7 +500,7 @@ impl GenericLinearityWalker<'_> {
                     self.walk_borrowed_place(*value, live)
                 } else {
                     let d = self.walk_expr(*value, live);
-                    if !d && op.value == "^" {
+                    if !d && op.value == "^" && !self.known_success(*value) {
                         self.mark_unguarded_live_drops(live);
                     }
                     d
@@ -1160,17 +1221,7 @@ impl GenericLinearityWalker<'_> {
                 if self.walk_expr(*callee, live) {
                     return true;
                 }
-                for arg in args {
-                    let arg_div = if matches!(arg.mode, Mode::Ref | Mode::Mut | Mode::Shared) {
-                        self.walk_borrowed_place(arg.value, live)
-                    } else {
-                        self.walk_expr(arg.value, live)
-                    };
-                    if arg_div {
-                        return true;
-                    }
-                }
-                false
+                self.walk_call_inputs(args, live)
             }
             Expr::Wrap { args, .. } => {
                 for arg in args {
@@ -1200,9 +1251,16 @@ impl GenericLinearityWalker<'_> {
                 if v_div {
                     return true;
                 }
-                if self.walk_expr(*target, live) {
+                let prior = self.pending_inputs.len();
+                if matches!(mode, Mode::Plain | Mode::New | Mode::Via) {
+                    self.reserve_input(*value);
+                }
+                let diverged = self.walk_expr(*target, live);
+                self.pending_inputs.truncate(prior);
+                if diverged {
                     return true;
                 }
+                // Propagation on the pipe itself happens after the call.
                 if propagate.is_some() {
                     self.mark_unguarded_live_drops(live);
                 }
@@ -1252,15 +1310,8 @@ impl GenericLinearityWalker<'_> {
                 true
             }
             Expr::TailJump { args, .. } => {
-                for arg in args {
-                    let arg_div = if matches!(arg.mode, Mode::Ref | Mode::Mut | Mode::Shared) {
-                        self.walk_borrowed_place(arg.value, live)
-                    } else {
-                        self.walk_expr(arg.value, live)
-                    };
-                    if arg_div {
-                        return true;
-                    }
+                if self.walk_call_inputs(args, live) {
+                    return true;
                 }
                 self.mark_unguarded_live_drops(live);
                 live.clear();
