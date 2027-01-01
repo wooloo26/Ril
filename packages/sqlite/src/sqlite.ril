@@ -223,7 +223,7 @@ sub Bridge {
     }
 }
 
-meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+meta[Platform::NATIVE_SYS]
 fn native_last_error() @io -> str {
     let Ok(mut buf) = Sys::Buffer::alloc<U8>(512, 0) else {
         return "out of memory"
@@ -238,7 +238,7 @@ fn native_last_error() @io -> str {
     String::decode_utf8(Bytes::from_slice(ref buf, 0, count)) ?? "SQLite error"
 }
 
-meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+meta[Platform::NATIVE_SYS]
 fn alloc_copy(data: bytes) -> !<Sys::Buffer<U8>, Error> {
     let n = len(data)
     let Ok(mut buf) = Sys::Buffer::alloc<U8>(n, 0) else {
@@ -248,7 +248,7 @@ fn alloc_copy(data: bytes) -> !<Sys::Buffer<U8>, Error> {
     Ok(buf)
 }
 
-meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+meta[Platform::NATIVE_SYS]
 fn map_sql_rc(rc: I32) @io -> Error {
     match rc {
         5 -> Error::Busy(native_last_error())
@@ -258,7 +258,7 @@ fn map_sql_rc(rc: I32) @io -> Error {
     }
 }
 
-meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+meta[Platform::NATIVE_SYS]
 fn exec_handle(handle: U64, sql: str) @io -> !<(), Error> {
     let buf = ^alloc_copy(String::encode_utf8(sql))
     defer Sys::Buffer::free(buf)
@@ -269,7 +269,7 @@ fn exec_handle(handle: U64, sql: str) @io -> !<(), Error> {
     Ok()
 }
 
-meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+meta[Platform::NATIVE_SYS]
 fn bind_one_handle(stmt_h: U64, idx: I32, val: Value) @io -> !<(), Error> {
     let rc = match val {
         Value::Null -> RilSqlite::bind_null(stmt_h, idx)
@@ -292,7 +292,7 @@ fn bind_one_handle(stmt_h: U64, idx: I32, val: Value) @io -> !<(), Error> {
     Ok()
 }
 
-meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+meta[Platform::NATIVE_SYS]
 sub Column {
     use std/sys
     use Super::(Error, RilSqlite, Row, Value, map_sql_rc)
@@ -371,7 +371,7 @@ sub Column {
     }
 }
 
-meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+meta[Platform::NATIVE_SYS]
 fn prepare_handle(db_h: U64, sql: str) @io -> !<Stmt, Error> {
     let sql_buf = ^alloc_copy(String::encode_utf8(sql))
     defer Sys::Buffer::free(sql_buf)
@@ -382,7 +382,7 @@ fn prepare_handle(db_h: U64, sql: str) @io -> !<Stmt, Error> {
     Ok(Stmt::(.{ handle }))
 }
 
-meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+meta[Platform::NATIVE_SYS]
 fn prepare_bound(db_h: U64, sql: str, params: []Value) @io -> !<Stmt, Error> {
     let stmt = ^prepare_handle(db_h, sql)
     defer? finalize(stmt)
@@ -390,7 +390,7 @@ fn prepare_bound(db_h: U64, sql: str, params: []Value) @io -> !<Stmt, Error> {
     Ok(stmt)
 }
 
-meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+meta[Platform::NATIVE_SYS]
 fn execute_raw_handle(db_h: U64, sql: str, params: []Value) @io -> !<I64, Error> {
     let stmt = ^prepare_bound(db_h, sql, params)
     defer finalize(stmt)
@@ -401,7 +401,7 @@ fn execute_raw_handle(db_h: U64, sql: str, params: []Value) @io -> !<I64, Error>
     Ok(RilSqlite::changes(db_h))
 }
 
-meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+meta[Platform::NATIVE_SYS]
 fn query_raw_handle(db_h: U64, sql: str, params: []Value) @io -> !<[]Row, Error> {
     let stmt = ^prepare_bound(db_h, sql, params)
     defer finalize(stmt)
@@ -418,7 +418,7 @@ fn query_raw_handle(db_h: U64, sql: str, params: []Value) @io -> !<[]Row, Error>
 }
 
 -- Opens a SQLite 3 database file at `path` (or `":memory:"`) with `options`.
-meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+meta[Platform::NATIVE_SYS]
 pub fn open(path: str, options: OpenOptions = OpenOptions::(.{})) @io -> !<Db, Error> {
     let path_buf = ^alloc_copy(String::encode_utf8(path))
     defer Sys::Buffer::free(path_buf)
@@ -447,13 +447,13 @@ pub fn open(path: str, options: OpenOptions = OpenOptions::(.{})) @io -> !<Db, E
 }
 
 -- Opens an isolated in-memory SQLite 3 database (`":memory:"`) with foreign keys enabled.
-meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+meta[Platform::NATIVE_SYS]
 pub fn open_memory() @io -> !<Db, Error> {
     open(":memory:", OpenOptions::(.{ wal_mode: false, foreign_keys: true }))
 }
 
 -- Closes and consumes `db`.
-meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+meta[Platform::NATIVE_SYS]
 pub fn close(db: Db) @io -> () {
     let h = match db {
         Db::(.{ handle }) -> handle
@@ -462,31 +462,31 @@ pub fn close(db: Db) @io -> () {
 }
 
 -- Executes one or more semicolon-separated SQL statements without parameters.
-meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+meta[Platform::NATIVE_SYS]
 pub ref fn exec(ref db: Db, sql: str) @io -> !<(), Error> {
     exec_handle(db._.handle, sql)
 }
 
 -- Executes a parameterized SQL statement (`INSERT`/`UPDATE`/`DELETE`) and returns affected row count.
-meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+meta[Platform::NATIVE_SYS]
 pub ref fn execute(ref db: Db, sql: str, params: []Value = []) @io -> !<I64, Error> {
     execute_raw_handle(db._.handle, sql, params)
 }
 
 -- Returns the rowid of the most recent successful `INSERT` on `db`.
-meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+meta[Platform::NATIVE_SYS]
 pub ref fn last_insert_rowid(ref db: Db) @io -> I64 {
     RilSqlite::last_insert_rowid(db._.handle)
 }
 
 -- Prepares a reusable linear `Stmt` for `sql`; release with `Sqlite::finalize`.
-meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+meta[Platform::NATIVE_SYS]
 pub ref fn prepare(ref db: Db, sql: str) @io -> !<Stmt, Error> {
     prepare_handle(db._.handle, sql)
 }
 
 -- Finalizes and consumes `stmt`.
-meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+meta[Platform::NATIVE_SYS]
 pub fn finalize(stmt: Stmt) @io -> () {
     let h = match stmt {
         Stmt::(.{ handle }) -> handle
@@ -495,7 +495,7 @@ pub fn finalize(stmt: Stmt) @io -> () {
 }
 
 -- Resets `stmt` and clears all bound parameters for reuse.
-meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+meta[Platform::NATIVE_SYS]
 pub ref fn reset(ref stmt: Stmt) @io -> !<(), Error> {
     let rc = RilSqlite::reset(stmt._.handle)
     if rc != 0 {
@@ -505,7 +505,7 @@ pub ref fn reset(ref stmt: Stmt) @io -> !<(), Error> {
 }
 
 -- Binds 1-based positional parameters `params` onto `stmt`.
-meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+meta[Platform::NATIVE_SYS]
 pub ref fn bind_all(ref stmt: Stmt, params: []Value) @io -> !<(), Error> {
     if len(params) > I32_MAX {
         return Err(Error::SqlError(25, "too many bind parameters"))
@@ -517,7 +517,7 @@ pub ref fn bind_all(ref stmt: Stmt, params: []Value) @io -> !<(), Error> {
 }
 
 -- Steps `stmt` once, returning `Ok(Some(row))` on `SQLITE_ROW` or `Ok(None)` on `SQLITE_DONE`.
-meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+meta[Platform::NATIVE_SYS]
 pub ref fn step_row(ref stmt: Stmt) @io -> !<?Row, Error> {
     let rc = RilSqlite::step(stmt._.handle)
     match rc {
@@ -528,13 +528,13 @@ pub ref fn step_row(ref stmt: Stmt) @io -> !<?Row, Error> {
 }
 
 -- Runs a parameterized SQL query and returns all materialized `Row`s.
-meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+meta[Platform::NATIVE_SYS]
 pub ref fn query(ref db: Db, sql: str, params: []Value = []) @io -> !<[]Row, Error> {
     query_raw_handle(db._.handle, sql, params)
 }
 
 -- Runs a parameterized SQL query and decodes every row into `T` via `Meta` reflection.
-meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+meta[Platform::NATIVE_SYS]
 pub ref fn query_as<T>(ref db: Db, sql: str, params: []Value = []) @io -> new !<[]T, Error> {
     let rows = ^query(ref db, sql, params)
     Ok([per rows as row -> ^from_row<T>(row)])
@@ -542,7 +542,7 @@ pub ref fn query_as<T>(ref db: Db, sql: str, params: []Value = []) @io -> new !<
 
 -- Runs `action` inside a `BEGIN IMMEDIATE` transaction with `defer`-guaranteed automatic `ROLLBACK`
 -- on error, early exit, or panic.
-meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+meta[Platform::NATIVE_SYS]
 pub ref fn transaction<T, @E>(
     ref db: Db,
     action: fn() @io @E &.. -> !<T, Error>,
@@ -560,7 +560,7 @@ pub ref fn transaction<T, @E>(
 
 -- Offloads a parameterized statement onto `Task::blocking` without starving cooperative fibers.
 -- lint: allow(mixed_ambient_io_and_capability) -- SQLite FFI bridges native @io onto @Task::blocking
-meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+meta[Platform::NATIVE_SYS]
 pub ref fn blocking_execute(ref db: Db, sql: str, params: []Value = []) @Task @io -> !<I64, Error> {
     let h = db._.handle
     Task::blocking(\-> execute_raw_handle(h, sql, params))
@@ -568,7 +568,7 @@ pub ref fn blocking_execute(ref db: Db, sql: str, params: []Value = []) @Task @i
 
 -- Offloads a parameterized query onto `Task::blocking` without starving cooperative fibers.
 -- lint: allow(mixed_ambient_io_and_capability) -- SQLite FFI bridges native @io onto @Task::blocking
-meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+meta[Platform::NATIVE_SYS]
 pub ref fn blocking_query(ref db: Db, sql: str, params: []Value = []) @Task @io -> !<[]Row, Error> {
     let h = db._.handle
     Task::blocking(\-> query_raw_handle(h, sql, params))

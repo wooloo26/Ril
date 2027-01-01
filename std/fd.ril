@@ -145,7 +145,7 @@ pub use Native::(
 )
 
 -- Gate the entire descriptor interface, including its bodyless host primitives.
-meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+meta[Platform::NATIVE_SYS]
 sub Native {
     use std/core::U62_MAX
     use Super::(Error, Fd, PollFd, decode_error)

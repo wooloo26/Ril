@@ -252,7 +252,7 @@ fn main() @io -> () {
     let nested = r#"
 use std/fd
 use std/platform
-meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+meta[Platform::NATIVE_SYS]
 fn output() @io -> () { invoke()
 where
     fn invoke() @io -> () { write()
@@ -263,7 +263,10 @@ where
 fn main() -> () { () }
 "#;
     assert!(compile_ril_to_js(nested, CompileTarget::JsBrowser, Unit::Bin, "gate.ril").is_ok());
-    let active = nested.replace("Platform::NATIVE_SYS_TARGETS", "[\"js/browser\"]");
+    let active = nested.replace(
+        "Platform::NATIVE_SYS",
+        "Platform::Targets::([\"js/browser\"])",
+    );
     let err = compile_ril_to_js(&active, CompileTarget::JsBrowser, Unit::Bin, "gate.ril")
         .expect_err("active helpers still require the descriptor capability");
     assert!(err.iter().any(|d| d.code == Some(Code::E0911)));

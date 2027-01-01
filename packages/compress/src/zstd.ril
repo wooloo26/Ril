@@ -45,7 +45,7 @@ ffi(c) Input {
     fn write(handle: U64, data: bytes) @io @no(ctl, panic) -> I32
 }
 
-meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+meta[Platform::NATIVE_SYS]
 fn native_last_error() @io -> str {
     let Ok(mut buf) = Sys::Buffer::alloc<U8>(256, 0) else {
         return "out of memory"
@@ -60,7 +60,7 @@ fn native_last_error() @io -> str {
     String::decode_utf8(Bytes::from_slice(ref buf, 0, count)) ?? "zstd error"
 }
 
-meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+meta[Platform::NATIVE_SYS]
 fn collect_output(handle: U64, status: I32) @io -> !<bytes, Compress::Error> {
     Compress::Output::collect(
         handle,
@@ -71,7 +71,7 @@ fn collect_output(handle: U64, status: I32) @io -> !<bytes, Compress::Error> {
 }
 
 -- Creates a streaming Zstd `Encoder` (`level` in `-7..=22`, default `3`).
-meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+meta[Platform::NATIVE_SYS]
 pub fn encoder_create(level: I32 = 3) @io -> !<Encoder, Compress::Error> {
     let min_lvl: I32 = -7
     let max_lvl: I32 = 22
@@ -86,14 +86,14 @@ pub fn encoder_create(level: I32 = 3) @io -> !<Encoder, Compress::Error> {
 }
 
 -- Feeds `chunk` into `enc` and returns compressed bytes emitted so far.
-meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+meta[Platform::NATIVE_SYS]
 pub ref fn encoder_write(ref enc: Encoder, chunk: bytes) @io -> !<bytes, Compress::Error> {
     let handle = enc._.handle
     collect_output(handle, Input::write(handle, chunk))
 }
 
 -- Finalizes and closes `enc`, returning the trailing Zstd frame bytes.
-meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+meta[Platform::NATIVE_SYS]
 pub fn encoder_finish(enc: Encoder) @io -> !<bytes, Compress::Error> {
     defer encoder_close(enc)
     let handle = enc._.handle
@@ -101,7 +101,7 @@ pub fn encoder_finish(enc: Encoder) @io -> !<bytes, Compress::Error> {
 }
 
 -- Destroys `enc` without finishing (for `defer` cleanup).
-meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+meta[Platform::NATIVE_SYS]
 pub fn encoder_close(enc: Encoder) @io -> () {
     let handle = match enc {
         Encoder::(.{ handle }) -> handle
@@ -110,7 +110,7 @@ pub fn encoder_close(enc: Encoder) @io -> () {
 }
 
 -- Creates a streaming Zstd `Decoder`.
-meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+meta[Platform::NATIVE_SYS]
 pub fn decoder_create() @io -> !<Decoder, Compress::Error> {
     let h = RilZstd::create_decoder()
     if h == 0 {
@@ -120,14 +120,14 @@ pub fn decoder_create() @io -> !<Decoder, Compress::Error> {
 }
 
 -- Feeds compressed `chunk` into `dec` and returns decompressed bytes produced so far.
-meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+meta[Platform::NATIVE_SYS]
 pub ref fn decoder_write(ref dec: Decoder, chunk: bytes) @io -> !<bytes, Compress::Error> {
     let handle = dec._.handle
     collect_output(handle, Input::write(handle, chunk))
 }
 
 -- Verifies Zstd frame completion, closes `dec`, and returns trailing decompressed bytes.
-meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+meta[Platform::NATIVE_SYS]
 pub fn decoder_finish(dec: Decoder) @io -> !<bytes, Compress::Error> {
     defer decoder_close(dec)
     let handle = dec._.handle
@@ -135,7 +135,7 @@ pub fn decoder_finish(dec: Decoder) @io -> !<bytes, Compress::Error> {
 }
 
 -- Destroys `dec` without verifying completion (for `defer` cleanup).
-meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+meta[Platform::NATIVE_SYS]
 pub fn decoder_close(dec: Decoder) @io -> () {
     let handle = match dec {
         Decoder::(.{ handle }) -> handle
@@ -144,7 +144,7 @@ pub fn decoder_close(dec: Decoder) @io -> () {
 }
 
 -- One-shot Zstd compression of `data`.
-meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+meta[Platform::NATIVE_SYS]
 pub fn compress(data: bytes, level: I32 = 3) @io -> !<bytes, Compress::Error> {
     let enc = ^encoder_create(level)
     defer? encoder_close(enc)
@@ -157,7 +157,7 @@ pub fn compress(data: bytes, level: I32 = 3) @io -> !<bytes, Compress::Error> {
 }
 
 -- One-shot Zstd decompression of `data`.
-meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+meta[Platform::NATIVE_SYS]
 pub fn decompress(data: bytes) @io -> !<bytes, Compress::Error> {
     let dec = ^decoder_create()
     defer? decoder_close(dec)

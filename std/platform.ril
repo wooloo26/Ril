@@ -19,6 +19,9 @@ pub meta let OS_HOST_TARGETS: []str = ["native", "js/node", "py"]
 -- Target prefixes providing native system capabilities.
 pub meta let NATIVE_SYS_TARGETS: []str = ["native", "c"]
 
+-- Restricts a function or `sub` to the native and C targets.
+pub meta let NATIVE_SYS: Targets = Targets::(NATIVE_SYS_TARGETS)
+
 -- Canonical compilation target path (for example `"native"`, `"c"`, `"js/node"`, or `"js/browser"`).
 pub meta let TARGET: str = target_name()
 

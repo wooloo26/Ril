@@ -260,7 +260,7 @@ pub fn read_entry(target_path: str) @Archive::Source -> !<bytes, Archive::Error>
 }
 
 -- Reads a Stored (method 0) or Deflate (method 8) Zip entry on native targets via `compress/deflate`.
-meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+meta[Platform::NATIVE_SYS]
 pub fn read_entry_deflate(target_path: str) @io @Archive::Source -> !<bytes, Archive::Error> {
     let clean_target = ^Archive::validate_entry_path(target_path)
     let info = ^find_entry_info(clean_target)
@@ -398,7 +398,7 @@ pub fn write_zip(entries: []Entry) -> !<bytes, Archive::Error> {
 }
 
 -- Writes a standard PKZIP archive honoring `Method::Stored` and `Method::Deflate` on native targets.
-meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+meta[Platform::NATIVE_SYS]
 pub fn write_zip_deflate(entries: []Entry, level: I32 = 6) @io -> !<bytes, Archive::Error> {
     let mut b = Bytes::Builder::create()
     let mut records: []BuiltRecord = []

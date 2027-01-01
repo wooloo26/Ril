@@ -381,7 +381,7 @@ fn sys_atomic_runs_under_nogc() @io -> () {
     Test::assert(nogc_atomic_kernel())
 }
 
-meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+meta[Platform::NATIVE_SYS]
 fn nogc_fd_random_access_kernel() @io @no(gc) -> U32 {
     let path = bytes"/tmp/ril_sys_io_seek_pread_pwrite_test.bin"
     let flags = Fd::O_RDWR | Fd::O_CREAT | Fd::O_TRUNC | Fd::O_CLOEXEC
@@ -440,7 +440,7 @@ fn nogc_fd_random_access_kernel() @io @no(gc) -> U32 {
     }
 }
 
-meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+meta[Platform::NATIVE_SYS]
 meta[Test::Case, Test::tag("io")]
 fn fd_seek_read_at_write_at_truncate_and_size_on_c11() @io @no(gc) -> () {
     Test::assert(nogc_fd_random_access_kernel() == 0, "fd_random_access")

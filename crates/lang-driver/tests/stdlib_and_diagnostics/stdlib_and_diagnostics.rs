@@ -1,8 +1,95 @@
 use lang_driver::Driver;
 use lang_source::diag::Code;
+use lang_source::target::CompileTarget;
 use lang_test::{Stage, Unit, VirtualPackage};
 
 use super::run_aot;
+
+#[test]
+fn native_system_attribute_survives_interface_import() -> Result<(), String> {
+    let source = br#"
+use std/platform
+
+meta(Meta::assert(Platform::NATIVE_SYS == Platform::Targets::(Platform::NATIVE_SYS_TARGETS)))
+
+meta[Platform::NATIVE_SYS]
+pub fn read_value() -> U32 { 42 }
+
+meta[Platform::NATIVE_SYS]
+pub sub Host {
+    pub fn read_value() -> U32 { 7 }
+}
+"#;
+    for target in [
+        CompileTarget::Native,
+        CompileTarget::C,
+        CompileTarget::JsNode,
+        CompileTarget::JsBrowser,
+        CompileTarget::Py,
+    ] {
+        let mut library = VirtualPackage::new(Unit::Lib);
+        library.target = target;
+        library.entry = "pkg/bridge.ril".into();
+        library.insert(library.entry.clone(), source.to_vec());
+        let interface = Driver
+            .interface(&library)
+            .map_err(|diagnostics| format!("interface on {target}: {diagnostics:?}"))?
+            .encode()
+            .map_err(|error| error.to_string())?;
+        for function in ["Bridge::read_value", "Bridge::Host::read_value"] {
+            let mut consumer = VirtualPackage::new(Unit::Lib);
+            consumer.target = target;
+            consumer.insert("dep/bridge.rili".into(), interface.clone());
+            consumer.insert(
+                consumer.entry.clone(),
+                format!("use dep/bridge\npub fn read() -> U32 {{ {function}() }}\n").into_bytes(),
+            );
+            let diagnostics = Driver.check(&consumer, Stage::Access).result.diagnostics;
+            if matches!(target, CompileTarget::Native | CompileTarget::C) {
+                assert!(
+                    diagnostics.is_empty(),
+                    "{target} {function}: {diagnostics:?}"
+                );
+            } else {
+                assert!(
+                    diagnostics
+                        .iter()
+                        .any(|diagnostic| diagnostic.code == Some(Code::E0911)),
+                    "{target} {function}: {diagnostics:?}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn native_system_attribute_respects_target_kind_uniqueness_and_visibility() {
+    for (source, expected) in [
+        ("meta[Platform::NATIVE_SYS]\ntype nom Invalid", Code::E0708),
+        (
+            "meta[Platform::NATIVE_SYS]\nmeta[Platform::Targets::([\"native\"])]\nfn duplicate() -> () {}",
+            Code::E0708,
+        ),
+        (
+            "meta let PRIVATE_GATE = Platform::NATIVE_SYS\nmeta[PRIVATE_GATE]\npub fn exposed() -> () {}",
+            Code::E0910,
+        ),
+    ] {
+        let mut package = VirtualPackage::new(Unit::Lib);
+        package.insert(
+            package.entry.clone(),
+            format!("use std/platform\n{source}\n").into_bytes(),
+        );
+        let diagnostics = Driver.check(&package, Stage::Access).result.diagnostics;
+        assert!(
+            diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.code == Some(expected)),
+            "{source}: {diagnostics:?}"
+        );
+    }
+}
 
 #[test]
 fn self_hosted_stdlib_combinators_execute_under_gc_stress() -> Result<(), String> {

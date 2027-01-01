@@ -398,7 +398,7 @@ mut fn fill_ascii(mut buf: Sys::Buffer<U8>, text: bytes) -> () {
     }
 }
 
-meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+meta[Platform::NATIVE_SYS]
 fn open_path(text: bytes, flags: I32, mode: U32) @io -> !<Fd, Fd::Error> {
     let n = len(text)
     let Ok(mut path) = Sys::Buffer::alloc<U8>(n, 0) else {
@@ -409,7 +409,7 @@ fn open_path(text: bytes, flags: I32, mode: U32) @io -> !<Fd, Fd::Error> {
     Fd::open(ref path, flags, mode)
 }
 
-meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+meta[Platform::NATIVE_SYS]
 meta[Test::Case, Test::tag("io")]
 fn test_ring_with_sim_normal_and_timeout_cancel_zero_leak() @io -> () {
     with Time::simulate(0)
@@ -483,7 +483,7 @@ fn test_ring_with_sim_normal_and_timeout_cancel_zero_leak() @io -> () {
     Test::assert_eq(Time::now_ms(), 60)
 }
 
-meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+meta[Platform::NATIVE_SYS]
 meta[Test::Case, Test::tag("io")]
 fn test_ring_with_host_real_file_write_and_read() @io -> () {
     let flags = meta(Fd::O_RDWR + Fd::O_CREAT + Fd::O_TRUNC)
@@ -636,7 +636,7 @@ fn test_deep_par_join_thread_cap_and_inline_fallback() -> () {
     Test::assert_eq(par_tree_sum(9), 512)
 }
 
-meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+meta[Platform::NATIVE_SYS]
 meta[Test::Case, Test::tag("io")]
 fn test_ring_with_host_cooperative_in_conc() @io -> () {
     Task::host(\-> {
@@ -1321,7 +1321,7 @@ fn test_task_spawn_and_join_linear_move_and_prestart_cancel_zero_leak() -> () {
     })
 }
 
-meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+meta[Platform::NATIVE_SYS]
 meta[Test::Case, Test::tag("io")]
 fn test_ring_with_independent_simulated_completions() @io -> () {
     with Time::simulate(0)

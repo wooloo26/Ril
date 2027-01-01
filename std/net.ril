@@ -269,7 +269,7 @@ pub eff Network = Dns + Tcp + Udp
 pub use Dns::resolve
 
 -- Transfers a host `TcpStream` into a linear `Fd`; fails with `Error::Unsupported` on simulated streams.
-meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+meta[Platform::NATIVE_SYS]
 pub fn tcp_into_fd(
     stream: TcpStream,
     nonblocking: bool = false,
@@ -287,7 +287,7 @@ pub fn tcp_into_fd(
 }
 
 -- Transfers a host `UnixStream` into a linear `Fd`; fails with `Error::Unsupported` on simulated streams.
-meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+meta[Platform::NATIVE_SYS]
 pub fn unix_into_fd(
     stream: UnixStream,
     nonblocking: bool = false,

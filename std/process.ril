@@ -221,7 +221,7 @@ pub sub Child {
     }
 
     -- Spawns `command` with selectable streaming `Fd` pipe endpoints.
-    meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+    meta[Platform::NATIVE_SYS]
     pub fn spawn_piped(
         command: Super::Command,
         pipe_stdin: bool = false,

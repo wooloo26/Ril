@@ -714,7 +714,7 @@ sub Bridge {
     }
 }
 
-meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+meta[Platform::NATIVE_SYS]
 fn native_last_error() @io -> str {
     let Ok(mut buf) = Sys::Buffer::alloc<U8>(256, 0) else {
         return "out of memory"
@@ -729,7 +729,7 @@ fn native_last_error() @io -> str {
     String::decode_utf8(Bytes::from_slice(ref buf, 0, count)) ?? "OpenSSL error"
 }
 
-meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+meta[Platform::NATIVE_SYS]
 fn drain_ciphertext(handle: U64) @io -> !<bytes, Error> {
     let Ok(mut tmp) = Sys::Buffer::alloc<U8>(16384, 0) else {
         return Err(Error::OutOfMemory)
@@ -753,7 +753,7 @@ fn drain_ciphertext(handle: U64) @io -> !<bytes, Error> {
     Ok(Bytes::Builder::finish(ref b))
 }
 
-meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+meta[Platform::NATIVE_SYS]
 fn drain_plaintext(handle: U64) @io -> !<(bytes, bool), Error> {
     let Ok(mut tmp) = Sys::Buffer::alloc<U8>(16384, 0) else {
         return Err(Error::OutOfMemory)
@@ -782,7 +782,7 @@ fn drain_plaintext(handle: U64) @io -> !<(bytes, bool), Error> {
     Ok(Bytes::Builder::finish(ref b), peer_closed)
 }
 
-meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+meta[Platform::NATIVE_SYS]
 fn alloc_copy_bytes(data: bytes) -> !<Sys::Buffer<U8>, Error> {
     let n = len(data)
     let Ok(mut buf) = Sys::Buffer::alloc<U8>(n, 0) else {
@@ -792,7 +792,7 @@ fn alloc_copy_bytes(data: bytes) -> !<Sys::Buffer<U8>, Error> {
     Ok(buf)
 }
 
-meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+meta[Platform::NATIVE_SYS]
 fn native_step(handle: U64) @io -> !<StepResult, Error> {
     let rc = RilTls::handshake_step(handle)
     if rc < 0 {
@@ -815,7 +815,7 @@ fn native_step(handle: U64) @io -> !<StepResult, Error> {
 }
 
 -- Installs the native host TLS engine backed by memory-BIO OpenSSL (`[[ffi.c]]`).
-meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+meta[Platform::NATIVE_SYS]
 pub with fn host() @io @with(Engine) -> () {
     with Engine::create_client = \config -> {
         let alpn_wire = ^encode_alpn_wire(config._.alpn)

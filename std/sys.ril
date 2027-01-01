@@ -26,7 +26,7 @@ meta[Meta::NonPortable]
 pub linear type(pkg) nom RegionToken(I64)
 
 -- Terminates the process immediately with exit status `code` without running `defer` cleanups or touching the GC runtime.
-meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+meta[Platform::NATIVE_SYS]
 pub fn exit_immediate(code: I32) @io -> never
 
 -- Manual zero-GC heap buffer operations.
@@ -404,7 +404,7 @@ pub sub Arena {
 pub use Arena::Arena
 
 -- Zero-allocation memory-mapped file and device regions.
-meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+meta[Platform::NATIVE_SYS]
 pub sub Mmap {
     use std/core::I32_MIN
     use std/fd
@@ -665,7 +665,7 @@ pub sub Atomic {
 pub use Atomic::Atomic
 
 -- Volatile memory-mapped peripheral register access with static alignment proofs.
-meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+meta[Platform::NATIVE_SYS]
 pub sub Mmio {
     -- Register widths supported by volatile MMIO (`U8`, `U16`, `U32`).
     pub type fn Target<T> -> bool {
@@ -688,7 +688,7 @@ pub sub Mmio {
 }
 
 -- Controlled `.bss` static storage slots and IRQ-safe byte rings.
-meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+meta[Platform::NATIVE_SYS]
 pub sub Static {
     use std/core::Sync
 

@@ -144,7 +144,7 @@ pub fn timeout<T |> Meta::Portable, @E>(
 
 -- Suspends the current fiber until OS file descriptor `fd` is ready for `events`.
 -- lint: allow(mixed_ambient_io_and_capability) -- bridges OS fd polling onto the `@Task` reactor
-meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+meta[Platform::NATIVE_SYS]
 pub ref fn wait_fd(ref fd: Fd, events: I32) @Task @io @gc -> !<U32, Fd::Error> {
     let raw = wait_fd_raw(Fd::raw(ref fd), events)
     if raw >= 0 { Ok(raw) } else { Err(Fd::decode_error(raw)) }
