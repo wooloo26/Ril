@@ -191,12 +191,6 @@ pub(super) struct Writer {
 }
 
 impl Writer {
-    pub(super) fn last_span(&self) -> Span {
-        self.tokens
-            .last()
-            .map(|token| token.span)
-            .unwrap_or_default()
-    }
     pub(super) fn push(&mut self, kind: Kind, spelling: &str, tight: bool, origin: Origin) {
         if !tight && !self.text.is_empty() && !self.text.ends_with('\n') && kind != Kind::Newline {
             self.text.push(' ');

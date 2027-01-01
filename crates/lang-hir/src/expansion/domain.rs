@@ -49,6 +49,22 @@ fn inline_inputs(group: &TokenGroup, inputs: &mut Vec<Input>) -> Result<(), Diag
     Ok(())
 }
 
+/// Parentheses belonging to the caller are part of the expression span,
+/// but not part of a nested invocation. In a probe they may even originate
+/// from a different macro's binding.
+fn invocation_span(file: &File, expression: Span) -> Span {
+    let mut tokens = file
+        .tokens_in(expression)
+        .iter()
+        .filter(|token| token.kind != Kind::Newline);
+    while let (Some(first), Some(last)) = (tokens.next(), tokens.next_back()) {
+        if first.kind != Kind::LParen || last.kind != Kind::RParen {
+            return first.span.join(last.span);
+        }
+    }
+    expression
+}
+
 pub(super) fn sites(file: &File) -> Result<Vec<Site<'_>>, Diagnostic> {
     if !file.tokens().iter().any(|token|token.kind==Kind::Keyword(Kw::Macro))
         || file.ast.items.iter().any(|&item|matches!(&file.ast.stmt(item).value.kind,StmtKind::Macro(definition) if definition.name.value=="bits")) {
@@ -59,7 +75,7 @@ pub(super) fn sites(file: &File) -> Result<Vec<Site<'_>>, Diagnostic> {
         let Expr::Macro(node) = &expression.value else {
             continue;
         };
-        let invocation = expression.span;
+        let invocation = invocation_span(file, expression.span);
         let mut inputs = Vec::new();
         let (body, prefix) = match node.as_ref() {
             MacroExpression::Call(call) if matches!(call.path.segments.as_slice(),[segment] if segment.name.value=="bits") =>
@@ -237,42 +253,47 @@ pub(super) fn replace(
     Ok(output)
 }
 
-pub(crate) fn probe(file: &File) -> Result<Option<(File, Vec<ProbeInput>)>, Diagnostic> {
-    let mut sites = sites(file)?;
-    sites.retain(|site| !site.integer_mode(file));
-    if sites.is_empty() {
-        return Ok(None);
-    }
+pub(crate) fn probe(
+    file: &File,
+    target: CompileTarget,
+    planner: crate::domain::Planner,
+) -> Result<Option<(File, Vec<ProbeInput>)>, Diagnostic> {
+    let mut output = file.clone();
     let mut inputs = Vec::new();
-    let output = replace(file, &sites, |writer, site, generated| {
-        writer.punctuation(Kind::LBrace, generated);
-        for (index, input) in site.inputs.iter().enumerate() {
-            writer.punctuation(Kind::Keyword(Kw::Let), generated);
-            writer.binding(&format!("input_{index}"), generated);
-            writer.punctuation(Kind::Eq, generated);
-            writer.punctuation(Kind::LParen, generated);
-            let start = writer.last_span().start;
-            for &token in file.tokens_in(input.span) {
-                writer.copy(file, token);
-            }
-            writer.punctuation(Kind::RParen, generated);
-            let expression = Span::new(file.id, start, writer.last_span().end);
-            inputs.push(ProbeInput {
-                invocation: site.invocation,
-                index,
-                expression,
-            });
-            writer.punctuation(Kind::Semi, generated);
+    expand_with(&mut output, Some((planner, target)), Some(&mut inputs))?;
+    Ok((!inputs.is_empty()).then_some((output, inputs)))
+}
+
+fn emit_probe(
+    writer: &mut Writer,
+    file: &File,
+    site: &Site<'_>,
+    generated: Origin,
+    inputs: &mut Vec<ProbeInput>,
+) {
+    writer.punctuation(Kind::LBrace, generated);
+    for (index, input) in site.inputs.iter().enumerate() {
+        writer.punctuation(Kind::Keyword(Kw::Let), generated);
+        writer.binding(&format!("input_{index}"), generated);
+        writer.punctuation(Kind::Eq, generated);
+        writer.punctuation(Kind::LParen, generated);
+        for &token in file.tokens_in(input.span) {
+            writer.copy(file, token);
         }
-        // An unexpanded template has unknown type during partial analysis.
-        // Unlike a hole, it does not cut off subsequent control flow.
-        writer.push(Kind::Keyword(Kw::Macro), "macro", false, generated);
-        writer.punctuation(Kind::LBrace, generated);
-        writer.punctuation(Kind::RBrace, generated);
-        writer.punctuation(Kind::RBrace, generated);
-        Ok(())
-    })?;
-    Ok(Some((output, inputs)))
+        writer.punctuation(Kind::RParen, generated);
+        inputs.push(ProbeInput {
+            invocation: generated.authored,
+            index,
+            expression: file.authored_span(input.span),
+        });
+        writer.punctuation(Kind::Semi, generated);
+    }
+    // An unexpanded template has unknown type during partial analysis.
+    // Unlike a hole, it does not cut off subsequent control flow.
+    writer.push(Kind::Keyword(Kw::Macro), "macro", false, generated);
+    writer.punctuation(Kind::LBrace, generated);
+    writer.punctuation(Kind::RBrace, generated);
+    writer.punctuation(Kind::RBrace, generated);
 }
 
 use crate::domain::{Argument, Expression, Operator, Plan};
@@ -471,25 +492,59 @@ fn emit(
 }
 
 pub(crate) fn expand(file: &mut File, target: CompileTarget) -> Result<(), Diagnostic> {
-    expand_with(file, file.domain_planner.map(|planner| (planner, target)))
+    expand_with(
+        file,
+        file.domain_planner.map(|planner| (planner, target)),
+        None,
+    )
 }
 
 /// The embedded graph must load before its own static functions can be called.
 /// Integer mode only needs lexical slots, so it has no dependency on that graph.
 pub(crate) fn expand_embedded(file: &mut File) -> Result<(), Diagnostic> {
-    expand_with(file, None)
+    expand_with(file, None, None)
 }
 
 fn expand_with(
     file: &mut File,
     fixed: Option<(crate::domain::Planner, CompileTarget)>,
+    mut pending: Option<&mut Vec<ProbeInput>>,
 ) -> Result<(), Diagnostic> {
+    let mut consumed = std::collections::BTreeSet::new();
     loop {
         let sites = sites(file)?;
         if sites.is_empty() {
             return Ok(());
         }
+        // Probe only files containing dependent fixed-width operands. A
+        // lexical integer-only file and a file of constant layouts need no
+        // speculative program unless another layout consumes their results.
+        if pending.is_some()
+            && consumed.is_empty()
+            && sites
+                .iter()
+                .all(|site| site.inputs.is_empty() || site.integer_mode(file))
+            && sites.iter().all(|site| {
+                site.inputs.iter().all(|input| {
+                    !file
+                        .tokens_in(input.span)
+                        .iter()
+                        .any(|token| token.kind == Kind::Keyword(Kw::Macro))
+                })
+            })
+        {
+            return Ok(());
+        }
         let result = replace(file, &sites, |writer, site, generated| {
+            // Rewriting a domain can expose nested calls in its interpolations.
+            // Each round must consume a previously unseen source invocation.
+            if !consumed.insert(generated.authored) {
+                return Err(Diagnostic::error(
+                    Code::E0811,
+                    site.invocation,
+                    "cyclic bit layout expansion",
+                ));
+            }
             let inputs: Vec<_> = site
                 .inputs
                 .iter()
@@ -497,13 +552,27 @@ fn expand_with(
                 .map(|(index, input)| {
                     let key = (file.authored_span(site.invocation), index);
                     let width = file.input_widths.get(&key).copied().unwrap_or_default();
-                    Argument {
+                    if width.uninitialized && pending.is_none() {
+                        return Err(Diagnostic::error(
+                            Code::E0207,
+                            input.span,
+                            "bit layout depends on a value used before initialization",
+                        ));
+                    }
+                    Ok(Argument {
                         name: input.name.clone(),
                         width: width.width,
                         required_width: width.required_width,
-                    }
+                    })
                 })
-                .collect();
+                .collect::<Result<_, Diagnostic>>()?;
+            if let Some(pending) = pending.as_deref_mut()
+                && !site.integer_mode(file)
+                && inputs.iter().any(|input| input.required_width.is_none())
+            {
+                emit_probe(writer, file, site, generated, pending);
+                return Ok(());
+            }
             let plan = if site.integer_mode(file) {
                 if file.tokens_in(site.body.span()).len() as u64 > file.expansion_budget {
                     return Err(Diagnostic::error(

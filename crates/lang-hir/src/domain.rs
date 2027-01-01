@@ -12,6 +12,7 @@ use std::collections::BTreeMap;
 pub struct ProbeInput {
     pub invocation: Span,
     pub index: usize,
+    /// Span of the original input, independent of intermediate expansion positions.
     pub expression: Span,
 }
 
@@ -19,6 +20,7 @@ pub struct ProbeInput {
 pub(crate) struct Width {
     pub width: Option<usize>,
     pub required_width: Option<usize>,
+    pub uninitialized: bool,
 }
 
 pub(crate) type InputWidths = BTreeMap<(Span, usize), Width>;
@@ -36,13 +38,25 @@ impl File {
             Width {
                 width,
                 required_width,
+                uninitialized: false,
             },
         );
     }
+
+    pub fn mark_uninitialized_input(&mut self, invocation: Span, index: usize) {
+        std::sync::Arc::make_mut(&mut self.input_widths)
+            .entry((invocation, index))
+            .or_default()
+            .uninitialized = true;
+    }
 }
 
-pub fn probe(file: &File) -> Result<Option<(File, Vec<ProbeInput>)>, Diagnostic> {
-    crate::expansion::domain::probe(file)
+pub fn probe(
+    file: &File,
+    target: lang_source::target::CompileTarget,
+    planner: Planner,
+) -> Result<Option<(File, Vec<ProbeInput>)>, Diagnostic> {
+    crate::expansion::domain::probe(file, target, planner)
 }
 
 /// A compiler client can supply a planner without making name resolution

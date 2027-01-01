@@ -104,6 +104,13 @@ struct Site {
     expressions: Vec<ExprId>,
 }
 
+struct Observation {
+    position: usize,
+    input: ProbeInput,
+    value: ValueType,
+    uninitialized: bool,
+}
+
 pub(super) fn resolve(
     package: &VirtualPackage,
     entry: FileId,
@@ -111,18 +118,44 @@ pub(super) fn resolve(
     context: Context<'_>,
 ) {
     super::template_constraints::prepare(package, entry, files, &context);
-    for (position, input, value) in observe(package, entry, files, context) {
-        if let Some(file) = files.get_mut(position) {
-            file.set_input_widths(
-                input.invocation,
-                input.index,
-                value.width,
-                value.required_width,
-            );
+    // A completed layout can determine the type of another input. Rebuild
+    // the probe only after learning a new source slot, never on a blind retry.
+    let mut known = BTreeSet::new();
+    loop {
+        let mut progress = false;
+        let mut pending = false;
+        for observation in observe(package, entry, files, &context) {
+            let Observation {
+                position,
+                input,
+                value,
+                uninitialized,
+            } = observation;
+            let Some(file) = files.get_mut(position) else {
+                continue;
+            };
+            if uninitialized {
+                file.mark_uninitialized_input(input.invocation, input.index);
+                continue;
+            }
+            if value.required_width.is_none() {
+                pending = true;
+                continue;
+            }
+            if known.insert((input.invocation, input.index)) {
+                file.set_input_widths(
+                    input.invocation,
+                    input.index,
+                    value.width,
+                    value.required_width,
+                );
+                progress = true;
+            }
+        }
+        if !pending || !progress {
+            break;
         }
     }
-    // A synthetic input may itself contain a domain invocation. Only the
-    // final lowering may invoke the planner, never the disposable copy.
     for file in files {
         file.set_domain_planner(crate::domain_plan::build);
     }
@@ -132,19 +165,21 @@ fn observe(
     package: &VirtualPackage,
     entry: FileId,
     files: &[File],
-    context: Context<'_>,
-) -> Vec<(usize, ProbeInput, ValueType)> {
+    context: &Context<'_>,
+) -> Vec<Observation> {
     let mut probes = Vec::new();
     let mut sites: BTreeMap<usize, BTreeMap<Span, Site>> = BTreeMap::new();
     for (position, file) in files.iter().enumerate() {
-        let Ok(Some((probe, inputs))) = lang_hir::domain::probe(file) else {
+        let Ok(Some((probe, inputs))) =
+            lang_hir::domain::probe(file, package.target, crate::domain_plan::build)
+        else {
             continue;
         };
         for input in inputs {
             sites
                 .entry(position)
                 .or_default()
-                .entry(probe.authored_span(input.expression))
+                .entry(input.invocation)
                 .or_default()
                 .inputs
                 .push(input);
@@ -162,13 +197,18 @@ fn observe(
     }
     // Call the lower layers directly. Re-entering the driver would probe
     // recursively and risk publishing a speculative program to its cache.
-    let (mut program, _) = lang_hir::lower_partial_with_packages(
+    let (mut program, diagnostics) = lang_hir::lower_partial_with_packages(
         temporary,
         entry,
         package.target,
         context.package_names.clone(),
         package.dep_mounts.clone(),
     );
+    let forward_references: Vec<_> = diagnostics
+        .iter()
+        .filter(|issue| issue.code == Some(lang_source::diag::Code::E0207))
+        .filter_map(|issue| issue.primary)
+        .collect();
     program.target_triple = package.triple.clone();
     program.set_resource_context(build_resource_context(
         package,
@@ -205,7 +245,20 @@ fn observe(
             site.expressions
                 .sort_by_key(|&value| file.ast.expr(value).span.start);
             for (input, value) in site.inputs.into_iter().zip(site.expressions) {
-                observations.push((position, input, ValueType::observed(&typed, file, value)));
+                // Forward and self references cannot gain a type in a later
+                // round. Preserve only this dependency status. Final lowering
+                // diagnoses it on the original operand.
+                let uninitialized = forward_references.iter().any(|span| {
+                    span.file == input.expression.file
+                        && input.expression.start <= span.start
+                        && span.end <= input.expression.end
+                });
+                observations.push(Observation {
+                    position,
+                    input,
+                    value: ValueType::observed(&typed, file, value),
+                    uninitialized,
+                });
             }
         }
     }
@@ -245,9 +298,9 @@ mod tests {
             file.set_expansion_budget(package.budget);
             files.push(file);
         }
-        Ok(observe(package, entry, &files, (&prepared).into())
+        Ok(observe(package, entry, &files, &(&prepared).into())
             .into_iter()
-            .map(|(_, _, value)| value)
+            .map(|observation| observation.value)
             .collect())
     }
 
