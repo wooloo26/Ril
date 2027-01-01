@@ -294,3 +294,22 @@ where
         )
     }
 }
+
+meta[Test::Case]
+fn primitive_spellings_agree_with_the_byte_scanner() -> () {
+    meta per Meta::sum_cases(<Prim>) as variant {
+        check(Prim::[variant.tag])
+    }
+    Test::assert_eq(Token::kw_parse("TypeKw"), None)
+    Test::assert_eq(Token::prim_parse("Int"), None)
+where
+    fn check(primitive: Prim) -> () {
+        let word = Token::prim_as_str(primitive)
+        Test::assert_eq(Token::prim_parse(word), Some(primitive))
+        let tokens = Test::expect_ok(Lexer::lex(make_src(1, "pkg/primitive.ril", word)))
+        Test::assert_eq(
+            Array::first(tokens) |> Option::map(\t -> t._.kind),
+            Some(Kind::Primitive(primitive)),
+        )
+    }
+}

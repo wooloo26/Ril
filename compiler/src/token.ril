@@ -18,39 +18,52 @@ pub type sum IdentKind {
     Wildcard
 }
 
+-- Each spelling and its constructor are defined together. The byte scanner
+-- has an independent allocation-free fast path checked against every entry.
+type WordEntry = .{ spelling: str, tag: str }
+
+meta fn keywords() -> []WordEntry {
+    [
+        .{ spelling: "as", tag: "As" },
+        .{ spelling: "leave", tag: "Leave" },
+        .{ spelling: "onward", tag: "Onward" },
+        .{ spelling: "defer", tag: "Defer" },
+        .{ spelling: "derive", tag: "Derive" },
+        .{ spelling: "eff", tag: "Eff" },
+        .{ spelling: "else", tag: "Else" },
+        .{ spelling: "ffi", tag: "Ffi" },
+        .{ spelling: "fn", tag: "Fn" },
+        .{ spelling: "per", tag: "Per" },
+        .{ spelling: "if", tag: "If" },
+        .{ spelling: "in", tag: "In" },
+        .{ spelling: "let", tag: "Let" },
+        .{ spelling: "loop", tag: "Loop" },
+        .{ spelling: "match", tag: "Match" },
+        .{ spelling: "macro", tag: "Macro" },
+        .{ spelling: "quote", tag: "Quote" },
+        .{ spelling: "meta", tag: "Meta" },
+        .{ spelling: "mut", tag: "Mut" },
+        .{ spelling: "new", tag: "New" },
+        .{ spelling: "pkg", tag: "Pkg" },
+        .{ spelling: "pub", tag: "Pub" },
+        .{ spelling: "recur", tag: "Recur" },
+        .{ spelling: "ref", tag: "Ref" },
+        .{ spelling: "return", tag: "Return" },
+        .{ spelling: "sub", tag: "Sub" },
+        .{ spelling: "type", tag: "TypeKw" },
+        .{ spelling: "use", tag: "Use" },
+        .{ spelling: "var", tag: "Var" },
+        .{ spelling: "via", tag: "Via" },
+        .{ spelling: "where", tag: "Where" },
+        .{ spelling: "with", tag: "With" },
+    ]
+}
+
 pub type sum Kw {
-    As
-    Leave
-    Onward
-    Defer
-    Derive
-    Eff
-    Else
-    Ffi
-    Fn
-    Per
-    If
-    In
-    Let
-    Loop
-    Match
-    Macro
-    Quote
-    Meta
-    Mut
-    New
-    Pkg
-    Pub
-    Recur
-    Ref
-    Return
-    Sub
-    TypeKw
-    Use
-    Var
-    Via
-    Where
-    With
+    macro(Macro::each(keywords(), \entry -> {
+        let name = Macro::identifier(entry.tag)
+        quote { quote[name] }
+    }))
 }
 
 pub type sum KwSemanticRole {
@@ -59,14 +72,23 @@ pub type sum KwSemanticRole {
     Keyword
 }
 
+meta fn primitives() -> []WordEntry {
+    [
+        .{ spelling: "bool", tag: "Bool" },
+        .{ spelling: "int", tag: "Int" },
+        .{ spelling: "f32", tag: "F32" },
+        .{ spelling: "f64", tag: "F64" },
+        .{ spelling: "str", tag: "Str" },
+        .{ spelling: "bytes", tag: "Bytes" },
+        .{ spelling: "never", tag: "Never" },
+    ]
+}
+
 pub type sum Prim {
-    Bool
-    Int
-    F32
-    F64
-    Str
-    Bytes
-    Never
+    macro(Macro::each(primitives(), \entry -> {
+        let name = Macro::identifier(entry.tag)
+        quote { quote[name] }
+    }))
 }
 
 meta[Meta::AttributeSpec::(.{ targets: [Meta::AttributeTarget::SumCase], unique: true })]
@@ -221,76 +243,22 @@ pub fn ident_as_word(ident: IdentKind) @no(gc) -> Word {
 
 pub fn kw_parse(word: str) @no(gc) -> ?Kw {
     match word {
-        "as" -> Some(Kw::As)
-        "leave" -> Some(Kw::Leave)
-        "onward" -> Some(Kw::Onward)
-        "defer" -> Some(Kw::Defer)
-        "derive" -> Some(Kw::Derive)
-        "eff" -> Some(Kw::Eff)
-        "else" -> Some(Kw::Else)
-        "ffi" -> Some(Kw::Ffi)
-        "fn" -> Some(Kw::Fn)
-        "per" -> Some(Kw::Per)
-        "if" -> Some(Kw::If)
-        "in" -> Some(Kw::In)
-        "let" -> Some(Kw::Let)
-        "loop" -> Some(Kw::Loop)
-        "match" -> Some(Kw::Match)
-        "macro" -> Some(Kw::Macro)
-        "quote" -> Some(Kw::Quote)
-        "meta" -> Some(Kw::Meta)
-        "mut" -> Some(Kw::Mut)
-        "new" -> Some(Kw::New)
-        "pkg" -> Some(Kw::Pkg)
-        "pub" -> Some(Kw::Pub)
-        "recur" -> Some(Kw::Recur)
-        "ref" -> Some(Kw::Ref)
-        "return" -> Some(Kw::Return)
-        "sub" -> Some(Kw::Sub)
-        "type" -> Some(Kw::TypeKw)
-        "use" -> Some(Kw::Use)
-        "var" -> Some(Kw::Var)
-        "via" -> Some(Kw::Via)
-        "where" -> Some(Kw::Where)
-        "with" -> Some(Kw::With)
+        macro(Macro::each(keywords(), \entry -> {
+            let tag = entry.tag
+            let spelling = entry.spelling
+            quote { spelling -> Some(Kw::[tag]) }
+        }))
         _ -> None
     }
 }
 
 pub fn kw_as_str(kw: Kw) @no(gc) -> str {
     match kw {
-        Kw::As -> "as"
-        Kw::Leave -> "leave"
-        Kw::Onward -> "onward"
-        Kw::Defer -> "defer"
-        Kw::Derive -> "derive"
-        Kw::Eff -> "eff"
-        Kw::Else -> "else"
-        Kw::Ffi -> "ffi"
-        Kw::Fn -> "fn"
-        Kw::Per -> "per"
-        Kw::If -> "if"
-        Kw::In -> "in"
-        Kw::Let -> "let"
-        Kw::Loop -> "loop"
-        Kw::Match -> "match"
-        Kw::Macro -> "macro"
-        Kw::Quote -> "quote"
-        Kw::Meta -> "meta"
-        Kw::Mut -> "mut"
-        Kw::New -> "new"
-        Kw::Pkg -> "pkg"
-        Kw::Pub -> "pub"
-        Kw::Recur -> "recur"
-        Kw::Ref -> "ref"
-        Kw::Return -> "return"
-        Kw::Sub -> "sub"
-        Kw::TypeKw -> "type"
-        Kw::Use -> "use"
-        Kw::Var -> "var"
-        Kw::Via -> "via"
-        Kw::Where -> "where"
-        Kw::With -> "with"
+        macro(Macro::each(keywords(), \entry -> {
+            let tag = entry.tag
+            let spelling = entry.spelling
+            quote { Kw::[tag] -> spelling }
+        }))
     }
 }
 
@@ -313,26 +281,22 @@ pub fn kw_semantic_role(kw: Kw) @no(gc) -> KwSemanticRole {
 
 pub fn prim_parse(word: str) @no(gc) -> ?Prim {
     match word {
-        "bool" -> Some(Prim::Bool)
-        "int" -> Some(Prim::Int)
-        "f32" -> Some(Prim::F32)
-        "f64" -> Some(Prim::F64)
-        "str" -> Some(Prim::Str)
-        "bytes" -> Some(Prim::Bytes)
-        "never" -> Some(Prim::Never)
+        macro(Macro::each(primitives(), \entry -> {
+            let tag = entry.tag
+            let spelling = entry.spelling
+            quote { spelling -> Some(Prim::[tag]) }
+        }))
         _ -> None
     }
 }
 
 pub fn prim_as_str(prim: Prim) @no(gc) -> str {
     match prim {
-        Prim::Bool -> "bool"
-        Prim::Int -> "int"
-        Prim::F32 -> "f32"
-        Prim::F64 -> "f64"
-        Prim::Str -> "str"
-        Prim::Bytes -> "bytes"
-        Prim::Never -> "never"
+        macro(Macro::each(primitives(), \entry -> {
+            let tag = entry.tag
+            let spelling = entry.spelling
+            quote { Prim::[tag] -> spelling }
+        }))
     }
 }
 

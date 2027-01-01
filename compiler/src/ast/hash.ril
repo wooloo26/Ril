@@ -4,6 +4,7 @@
 -- Deterministic canonical AST structural hasher (dual-lane 32-bit FNV-1a, 100% inline SmallInt).
 -- Mirrors `crates/lang-driver/tests/self_hosted_parity.rs` bit-for-bit for differential parser verification.
 
+use std/bits
 use pkg/ast/arena
 use pkg/ast/arena::Ast
 use pkg/ast/ids::(
@@ -69,10 +70,10 @@ use pkg/token::Kind
 type Hasher = .{ var h1: U32, var h2: U32, source: SourceFile, tokens: []Token }
 
 mut fn mix_u32(mut h: Hasher, v: U32) @no(gc) -> () {
-    h.h1 =
-        macro(bits { integer and {(macro(bits { integer xor {h.h1} {v} }) * 16777619)} 0xFFFFFFFF })
-    h.h2 =
-        macro(bits { integer and {(macro(bits { integer xor {h.h2} {v} }) * 33554467)} 0xFFFFFFFF })
+    let first: U32 = macro(bits { integer xor {h.h1} {v} })
+    let second: U32 = macro(bits { integer xor {h.h2} {v} })
+    h.h1 = Bits::wrapping_mul_u32(first, 16777619)
+    h.h2 = Bits::wrapping_mul_u32(second, 33554467)
 }
 
 mut fn mix_bytes(mut h: Hasher, raw: bytes) @no(gc) -> () {
