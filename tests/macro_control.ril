@@ -80,10 +80,10 @@ fn read(value: ?int) -> ?int { Some(macro(extract(value))) }
 
 -- @case own_targets_and_caller_exit run-pass backend=both
 quote fn own() -> int {
-        per 0..4 { leave }
-        let answer: fn() -> int = \-> { return 7 }
-        answer()
-    }
+    per 0..4 { leave }
+    let answer: fn() -> int = \-> { return 7 }
+    answer()
+}
 quote fn guard(ok: bool, action: quote<()>) -> () { if !ok { quote[action] } }
 fn read(ok: bool) -> int {
     macro(guard(ok, quote { return 0 }))

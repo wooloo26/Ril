@@ -45,9 +45,9 @@ fn main() -> () {
 
 -- @case nested_expansions_use_lexical_bindings run-pass backend=both
 quote fn offset(value: int) -> int {
-        let local = value + 1
-        local + amount()
-    }
+    let local = value + 1
+    local + amount()
+}
 quote fn subtract(first: int, second: int) -> int { first - second }
 quote fn twice(value: int) -> (int, int) { (value, value) }
 fn amount() -> int { 4 }
@@ -109,9 +109,9 @@ fn main() -> () { let _ = macro(first()) }
 
 -- @case inline_block_short_circuits_in_callers_frame run-pass backend=both
 quote fn cached_pair(hit: ?int, miss: quote<int>) -> (int, int) {
-        let value = hit ?? quote[miss]
-        (value, value)
-    }
+    let value = hit ?? quote[miss]
+    (value, value)
+}
 fn resolve(hit: ?int, other: ?int) -> ?(int, int) {
     Some(macro(cached_pair(hit, quote { ^other })))
 }
@@ -123,16 +123,18 @@ fn main() -> () {
 
 -- @case inline_block_caller_binding_is_not_captured run-pass backend=both
 quote fn pair(source: int, read: quote<int>) -> (int, int) {
-        let value = source + 1
-        (value, quote[read])
-    }
+    let value = source + 1
+    (value, quote[read])
+}
 fn main() -> () {
     let value = 10
     assert(macro(pair(value, quote { value })) == (11, 10))
 }
 
 -- @case inline_block_exclusive_paths run-pass backend=both
-quote fn choose(flag: bool, action: quote<int>) -> int { if flag { quote[action] } else { quote[action] + 1 } }
+quote fn choose(flag: bool, action: quote<int>) -> int {
+    if flag { quote[action] } else { quote[action] + 1 }
+}
 fn main() -> () {
     var count = 0
     let result = macro(choose(false, quote {
@@ -169,11 +171,11 @@ fn finish(ticket: Ticket) -> int {
     number
 }
 quote fn choose(flag: bool, action: quote<int>) -> int {
-        match flag {
-            true -> quote[action]
-            false -> 1 + quote[action]
-        }
+    match flag {
+        true -> quote[action]
+        false -> 1 + quote[action]
     }
+}
 fn main() -> () {
     let ticket = Ticket::(42)
     let answer = macro(choose(false, quote { finish(ticket) }))
@@ -209,17 +211,16 @@ fn main() -> () {
 }
 
 -- @case quoted_input_is_checked_without_observable_execution run-pass backend=both
-quote fn source_of(value: quote<int>) -> str {
-    quote[{
-    let text = Meta::source(value)
-    quote { text }
-}]
+meta fn source_of(value: quote<int>) -> quote<str> {
+    let text = value.view.source
+    quote(text)
+}
+meta fn describe(input: quote<int>) -> quote<(str, int)> {
+    let text = input.view.source
+    quote { (text, quote[input]) }
 }
 quote fn observe(value: int) -> (str, int) {
-    quote[{
-    let text = Meta::source(value)
-    quote { (text, value) }
-}]
+    quote[describe(quote(value))]
 }
 mut fn record(mut trace: []int, number: int) -> int {
     Array::push(mut trace, number)
@@ -240,11 +241,9 @@ fn finish(ticket: Ticket) -> int {
     let Ticket::(number) = ticket
     number
 }
-quote fn source_of(value: quote<int>) -> str {
-    quote[{
-    let text = Meta::source(value)
-    quote { text }
-}]
+meta fn source_of(value: quote<int>) -> quote<str> {
+    let text = value.view.source
+    quote(text)
 }
 fn main() -> () {
     let ticket = Ticket::(7)
@@ -254,38 +253,30 @@ fn main() -> () {
 }
 
 -- @case quote_checks_input_type compile-fail E0301
-quote fn source_of(value: quote<int>) -> str {
-    quote[{
-    let text = Meta::source(value)
-    quote { text }
-}]
+meta fn source_of(value: quote<int>) -> quote<str> {
+    let text = value.view.source
+    quote(text)
 }
 fn main() -> () { let _ = macro(source_of(quote(false))) }
 
 -- @case quote_checks_visibility compile-fail E0204
-quote fn source_of(value: quote<int>) -> str {
-    quote[{
-    let text = Meta::source(value)
-    quote { text }
-}]
+meta fn source_of(value: quote<int>) -> quote<str> {
+    let text = value.view.source
+    quote(text)
 }
 fn main() -> () { let _ = macro(source_of(quote(missing))) }
 
 -- @case quote_requires_caller_consent compile-fail E0405
-quote fn source_of(value: quote<int>) -> str {
-    quote[{
-    let text = Meta::source(value)
-    quote { text }
-}]
+meta fn source_of(value: quote<int>) -> quote<str> {
+    let text = value.view.source
+    quote(text)
 }
 fn main() -> () { let _ = macro(source_of(2)) }
 
 -- @case quote_stays_a_single_literal run-pass backend=both
-quote fn source_of(value: quote<str>) -> str {
-    quote[{
-    let text = Meta::source(value)
-    quote { text }
-}]
+meta fn source_of(value: quote<str>) -> quote<str> {
+    let text = value.view.source
+    quote(text)
 }
 fn main() -> () {
     let source = macro(source_of(quote(###"raw } "## comment"###)))
@@ -293,7 +284,9 @@ fn main() -> () {
 }
 
 -- @case inline_block_inherits_guarded_range run-pass backend=both
-quote fn checked_read(valid: bool, read: quote<int>) -> int { if valid { quote[read] } else { 0 } }
+quote fn checked_read(valid: bool, read: quote<int>) -> int {
+    if valid { quote[read] } else { 0 }
+}
 fn select(values: []int, index: int) -> int {
     macro(checked_read(in(index, 0..len(values)), quote { values[index] }))
 }

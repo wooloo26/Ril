@@ -141,7 +141,7 @@ fn main() -> () {
 quote fn description(body: Macro::Body) -> str {
     quote[match body {
         quote { describe {quote(let value: int)} } -> {
-            let label = Meta::source(value)
+            let label = value.view.source
             quote { label }
         }
         _ -> Meta::compile_error("expected a quotation")
@@ -178,14 +178,12 @@ fn main() -> () {
 
 -- @case quotation_repetition_in_higher_order_fold run-pass backend=both
 use std/macro
-quote fn duplicate(action: quote<int>) -> int {
-    quote[{
+meta fn duplicate(action: quote<int>) -> quote<int> {
     let evaluate = Macro::each([1, 2], \index -> quote { let _ = quote[action] })
     quote {
         quote[evaluate]
         42
     }
-}]
 }
 fn main() -> () {
     var count = 0

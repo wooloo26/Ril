@@ -753,11 +753,9 @@ fn combine(first: U8, second: U8) -> U8 {
 }
 
 -- @case macro_quoted_value_and_callee compile-pass stage=parse
-quote fn source_of(value: quote<int>) -> str {
-    quote[{
-    let source = Meta::source(value)
-    quote { source }
-}]
+meta fn source_of(value: quote<int>) -> quote<str> {
+    let text = value.view.source
+    quote(text)
 }
 fn show() -> str { macro(source_of(quote(read()))) }
 

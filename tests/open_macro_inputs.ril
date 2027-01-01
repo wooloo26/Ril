@@ -7,14 +7,14 @@ use std/test::assert
 -- @case open_call_evaluates_strict_inputs_before_body_in_written_order run-pass backend=both
 quote fn packet(site: Macro::Call) -> (int, int, int, int) {
     quote[{
-    let first = Macro::input(site, "first")
-    let second = Macro::input(site, 1)
-    match site.body {
-        quote { tail {let last: int} } ->
-            quote { (quote[second], quote[first], quote[second], last) }
-        _ -> Meta::compile_error("expected a final value")
-    }
-}]
+        let first = Macro::input(site, "first")
+        let second = Macro::input(site, 1)
+        match site.body {
+            quote { tail {let last: int} } ->
+                quote { (quote[second], quote[first], quote[second], last) }
+            _ -> Meta::compile_error("expected a final value")
+        }
+    }]
 }
 mut fn step(mut trace: []int, number: int) -> int {
     Array::push(mut trace, number)
@@ -34,13 +34,13 @@ fn main() -> () {
 -- @case open_call_uses_named_and_anonymous_slots run-pass backend=both
 quote fn description(site: Macro::Call) -> (str, bool, int, int) {
     quote[{
-    let terms = site.view.arguments
-    let first = terms[0].name
-    let named = terms[1].named
-    let count = len(terms)
-    let selected = Macro::input(site, terms[1].index)
-    quote { (first, named, count, quote[selected]) }
-}]
+        let terms = site.view.arguments
+        let first = terms[0].name
+        let named = terms[1].named
+        let count = len(terms)
+        let selected = Macro::input(site, terms[1].index)
+        quote { (first, named, count, quote[selected]) }
+    }]
 }
 fn main() -> () {
     let label = 5
@@ -50,14 +50,14 @@ fn main() -> () {
 -- @case function_body_uses_the_signature_and_retains_an_ordinary_function_type run-pass backend=both
 quote fn operation(site: Macro::Call) -> int {
     quote[{
-    let left = Macro::input(site, "left")
-    let right = Macro::input(site, "right")
-    match site.body {
-        quote { difference } -> quote { quote[left] - quote[right] }
-        quote { sum } -> quote { quote[left] + quote[right] }
-        _ -> Meta::compile_error("expected an operation")
-    }
-}]
+        let left = Macro::input(site, "left")
+        let right = Macro::input(site, "right")
+        match site.body {
+            quote { difference } -> quote { quote[left] - quote[right] }
+            quote { sum } -> quote { quote[left] + quote[right] }
+            _ -> Meta::compile_error("expected an operation")
+        }
+    }]
 }
 macro(operation) fn subtract(left: int, right: int) -> int { difference }
 macro(operation) fn add(left: int, right: int) -> int { sum }
@@ -110,23 +110,14 @@ fn main() -> () {
 
 -- @case open_domain_functions_keep_their_allocation_contract compile-fail E0628
 quote fn difference(site: Macro::Call) -> int {
-    quote[{
-    let left = Macro::input(site, "left")
-    let right = Macro::input(site, "right")
-    quote { quote[left] - quote[right] }
-}]
+    quote[Macro::input(site, "left")] - quote[Macro::input(site, "right")]
 }
 macro(difference) fn subtract(left: int, right: int) @no(gc) -> int {}
 
 -- @case named_input_stays_in_its_own_binding_context run-pass backend=both
 quote fn passthrough(site: Macro::Call) -> int {
-    quote[{
-    let given = Macro::input(site, 0)
-    quote {
-        let macro_input0 = 1
-        quote[given] + macro_input0
-    }
-}]
+    let macro_input0 = 1
+    quote[Macro::input(site, 0)] + macro_input0
 }
 fn main() -> () { assert(macro(passthrough(41)) == 42) }
 
@@ -150,12 +141,12 @@ fn main() -> () {
 -- @case fresh_declaration_and_expression_in_the_same_template run-pass backend=both
 quote fn keep(site: Macro::Call) -> int {
     quote[{
-    let name = Macro::fresh()
-    let value = Macro::input(site, 0)
-    quote {
-        let quote[name] = quote[value]
-        quote[name]
-    }
-}]
+        let name = Macro::fresh()
+        let value = Macro::input(site, 0)
+        quote {
+            let quote[name] = quote[value]
+            quote[name]
+        }
+    }]
 }
 fn main() -> () { assert(macro(keep(42)) == 42) }

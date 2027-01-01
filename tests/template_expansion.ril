@@ -47,17 +47,11 @@ meta fn branches<Source |> Meta::Sum>() -> Macro::Arms<Source, str> {
 }
 
 quote fn tag_name<Source |> Meta::Sum>(value: Source) -> str {
-    quote[{
-    let branches = Meta::sum_tags(<Source>)
-        |> Macro::each(\tag -> quote {
+    match value {
+        quote[Meta::sum_tags(<Source>) |> Macro::each(\tag -> quote {
             Source::[tag](_) -> tag
-        })
-    quote {
-        match value {
-            quote[branches]
-        }
+        })]
     }
-}]
 }
 
 fn name(value: State) -> str {
@@ -90,17 +84,16 @@ fn process(value: U32) -> U32 {
 }
 
 -- @case template_shared_fresh_binding run-pass backend=both
-quote fn once(value: int) -> int {
-    quote[{
+meta fn bind_once(input: quote<int>) -> quote<int> {
     let slot = Macro::fresh()
-    let declaration = quote { let quote[slot] = value }
+    let declaration = quote { let quote[slot] = quote[input] }
     let read = quote { quote[slot] }
     quote {
         quote[declaration]
         quote[read]
     }
-}]
 }
+quote fn once(value: int) -> int { quote[bind_once(quote(value))] }
 
 fn main() -> () {
     let macro_binding2 = 11
@@ -179,10 +172,7 @@ fn main() -> () {
 
 -- @case template_repeated_strict_callback_input_is_one_value run-pass backend=both
 quote fn apply(value: int, meta generate: fn(quote<int>) -> quote<int>) -> int {
-    quote[{
-    let generated = generate(quote(value))
-    quote { quote[generated] }
-}]
+    quote[generate(quote(value))]
 }
 mut fn step(mut values: []int) -> int {
     Array::push(mut values, 1)
@@ -201,10 +191,7 @@ type sum Wrong { macro(member(42)) }
 
 -- @case template_generator_cannot_observe_a_strict_slot compile-fail E0301
 quote fn convert(input: int, meta generate: fn(int) -> quote<int>) -> int {
-    quote[{
-    let output = generate(input)
-    quote { quote[output] }
-}]
+    quote[generate(input)]
 }
 fn test(value: int) -> int {
     macro(convert(value, \item -> quote { item }))
@@ -227,10 +214,7 @@ fn main() -> () {
 
 -- @case template_callback_preserves_expression_boundary run-pass backend=both
 quote fn triple(value: int, meta generate: fn(quote<int>) -> quote<int>) -> int {
-    quote[{
-    let generated = generate(quote(value))
-    quote { quote[generated] * 3 }
-}]
+    quote[generate(quote(value))] * 3
 }
 fn main() -> () {
     assert(macro(triple(4, \item -> quote { quote[item] + 2 })) == 18)
@@ -238,10 +222,7 @@ fn main() -> () {
 
 -- @case template_callback_checks_declared_result_type compile-fail E0301
 quote fn apply(value: int, meta generate: fn(quote<int>) -> quote<bool>) -> int {
-    quote[{
-    let generated = generate(quote(value))
-    quote { quote[generated] }
-}]
+    quote[generate(quote(value))]
 }
 fn test(value: int) -> int {
     macro(apply(value, \item -> quote { quote[item] }))
@@ -260,10 +241,7 @@ type sum Empty { Start; macro(gather([], wrong)) }
 
 -- @case template_strict_generator_checks_its_input_type compile-fail E0301
 quote fn convert(value: int, meta generate: fn(quote<str>) -> quote<int>) -> int {
-    quote[{
-    let output = generate(value)
-    quote { quote[output] }
-}]
+    quote[generate(value)]
 }
 fn test(value: int) -> int {
     macro(convert(value, \ignored -> quote { 0 }))

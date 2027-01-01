@@ -6,9 +6,9 @@ use std/test::assert
 
 -- @case statement_sequence_has_scoped_bindings_and_one_input_evaluation run-pass backend=both
 quote fn check_value(value: int) -> Macro::Statements {
-        let next = value + 1
-        if next != 8 { panic("bad input") }
-    }
+    let next = value + 1
+    if next != 8 { panic("bad input") }
+}
 
 mut fn read(mut seen: []int) -> int {
     Array::push(mut seen, 7)
@@ -231,7 +231,9 @@ fn main() -> () {
 
 -- @case inline_forward_can_repeat_a_quotation run-pass backend=both
 quote fn receive(action: quote<int>) -> int { quote[action] }
-quote fn relay(action: quote<int>) -> int { macro(receive(quote { quote[action] })) + quote[action] }
+quote fn relay(action: quote<int>) -> int {
+    macro(receive(quote { quote[action] })) + quote[action]
+}
 fn main() -> () { assert(macro(relay(quote { 42 })) == 84) }
 
 -- @case public_generator_cannot_export_from_a_private_call compile-fail E0201
