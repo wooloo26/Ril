@@ -18,6 +18,53 @@ impl Evaluator<'_> {
         index
     }
 
+    // A caller's static parameter can still be symbolic at the point
+    // where we collect this function. Save a lexical reference, never a
+    // spelling that could be looked up in the macro definition's scope.
+    pub(super) fn static_parameter(
+        &mut self,
+        span: Span,
+        expected: lang_syntax::syntax::TypeId,
+    ) -> Option<Value> {
+        let [token] = self.file.tokens_in(span) else {
+            return None;
+        };
+        let supplied = token.text(self.file.source());
+        let known = self.file.ast.statements().any(|node| {
+            if node.span.start > span.start || node.span.end < span.end {
+                return false;
+            }
+            let lang_syntax::syntax::StmtKind::Function(function) = &node.value.kind else {
+                return false;
+            };
+            function.signature.params.iter().any(|parameter| {
+                parameter.is_meta
+                    && parameter
+                        .name
+                        .as_ref()
+                        .is_some_and(|name| name.value == supplied)
+                    && parameter
+                        .ty
+                        .is_some_and(|ty| self.compatible_type(ty, expected))
+            })
+        });
+        if !known {
+            return None;
+        }
+        let context = self.file.origin(token.span).context;
+        let reference = self.remember(vec![Piece::Source(*token, context)]);
+        Some(
+            if matches!(
+                self.file.ast.ty(expected).value,
+                lang_syntax::syntax::Type::Array(..)
+            ) {
+                Value::DeferredSequence(reference)
+            } else {
+                Value::Deferred(reference)
+            },
+        )
+    }
+
     pub(super) fn defer_expression(
         &mut self,
         span: Span,

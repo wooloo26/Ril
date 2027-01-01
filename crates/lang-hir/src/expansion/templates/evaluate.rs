@@ -469,7 +469,11 @@ impl<'a> Evaluator<'a> {
                         Some(word @ Word::Pascal) if is_canonical_word(spelling, word) => {
                             Kind::Ident(IdentKind::Pascal)
                         }
-                        Some(word @ Word::Value) if is_canonical_word(spelling, word) => {
+                        Some(word @ Word::Value)
+                            if is_canonical_word(spelling, word)
+                                && self.position
+                                    != Some(lang_syntax::macro_syntax::MacroPosition::Variants) =>
+                        {
                             Kind::Ident(IdentKind::Value)
                         }
                         _ => {
@@ -485,6 +489,13 @@ impl<'a> Evaluator<'a> {
                         spelling: spelling.clone(),
                         context,
                     });
+                }
+                ("Macro", "identifier", [_]) => {
+                    return Err(Diagnostic::error(
+                        Code::E0341,
+                        span,
+                        "an identifier requires a static string",
+                    ));
                 }
                 ("Macro", "fresh", []) => {
                     // The context carries binding identity. Choose a spelling

@@ -1,6 +1,7 @@
 -- Pure-Ril RFC 8259 JSON parser, serializer, reflection codec, and dynamic navigation helpers.
 
 use std/float::Finite
+use std/template
 use codec
 use codec/base64
 
@@ -777,20 +778,20 @@ pub fn to_value<T>(val: T, omit_none: bool = false) -> !<Value, Error> {
         }
         <_::{ .. }> ->
             ^(match val {
-                meta per Meta::sum_cases(<T>) as c {
-                    T::[c.tag](payload) -> {
+                macro(Template::each(Meta::sum_cases(<T>), \variant -> macro {
+                    T::[variant.tag](payload) -> {
                         let wire_tag = meta(attr_rename(
-                            Meta::attributes(<T::[c.tag]>, <Attr>),
-                            c.tag,
+                            Meta::attributes(<T::[variant.tag]>, <Attr>),
+                            variant.tag,
                         ))
-                        meta if c.arity == 0 {
+                        meta if variant.arity == 0 {
                             Ok(Value::Str(wire_tag))
                         } else {
-                            to_value<T.[c.tag]>(payload, omit_none: omit_none)
+                            to_value<T.[variant.tag]>(payload, omit_none: omit_none)
                                 |> Result::map(\child -> Value::Object([wire_tag: child]))
                         }
                     }
-                }
+                }))
             })
         _ -> meta(Meta::compile_error("Json::to_value does not support this type"))
     }

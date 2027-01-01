@@ -10,6 +10,10 @@ type sum Command { Run; Stop }
 linear type nom Ticket(int)
 type sum Job { Empty; Work(Ticket) }
 
+macro fn pending(meta enabled: bool) -> Macro::Arms<State, int> {
+    if enabled { macro { State::Pending -> 2 } } else { macro {} }
+}
+
 fn consume(ticket: Ticket) -> int {
     let Ticket::(value) = ticket
     value
@@ -18,11 +22,13 @@ fn consume(ticket: Ticket) -> int {
 -- @case generic_match_rechecks_full_coverage_for_each_instance compile-fail E0303
 fn rank<Source |> Meta::Sum>(input: Source) -> int {
     match input {
-        meta per Meta::sum_cases(<Source>) as variant {
-            meta if variant.tag != "Pending" {
-                Source::[variant.tag] -> 1
+        macro(Template::each(Meta::sum_tags(<Source>), \tag -> {
+            if tag != "Pending" {
+                macro { Source::[tag] -> 1 }
+            } else {
+                macro {}
             }
-        }
+        }))
     }
 }
 fn main() -> () {
@@ -34,9 +40,7 @@ fn main() -> () {
 fn rank(input: State, meta include_pending: bool) -> int {
     match input {
         State::Ready -> 1
-        meta if include_pending {
-            State::Pending -> 2
-        }
+        macro(pending(include_pending))
     }
 }
 fn main() -> () {
@@ -48,7 +52,7 @@ fn main() -> () {
 fn rank(input: State, meta include_pending: bool) -> int {
     match input {
         State::Ready -> 1
-        meta if include_pending { State::Pending -> 2 }
+        macro(pending(include_pending))
     }
 }
 fn main() -> () {
@@ -59,9 +63,9 @@ fn main() -> () {
 -- @case generic_match_linear_payload_ignored compile-fail E0625
 fn discard<Source |> Meta::Sum>(value: Source) -> () {
     match value {
-        meta per Meta::sum_cases(<Source>) as variant {
-            Source::[variant.tag](_) -> ()
-        }
+        macro(Template::each(Meta::sum_tags(<Source>), \tag -> macro {
+            Source::[tag](_) -> ()
+        }))
     }
 }
 fn main() -> () {

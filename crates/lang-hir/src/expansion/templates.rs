@@ -131,6 +131,18 @@ pub(super) fn expand(
             MacroParameterType::Input(ty) if ty.kind == InputKind::Quote => {
                 return Err(error(span, "quoted input cannot be executed"));
             }
+            MacroParameterType::Input(ty) if ty.kind == InputKind::Static => {
+                if let Some(reference) = evaluator.static_parameter(span, ty.ty) {
+                    reference
+                } else {
+                    evaluator.evaluate(
+                        &file.ast,
+                        input.argument.value,
+                        &Environment::new(),
+                        generated.context,
+                    )?
+                }
+            }
             _ => evaluator.evaluate(
                 &file.ast,
                 input.argument.value,
@@ -332,7 +344,7 @@ impl Evaluator<'_> {
                 self.generic_parameter(ty)
                     || matches!(
                         self.file.source_text().get(node.span.start..node.span.end),
-                        Some("str" | "Meta::SumCase")
+                        Some("str" | "Meta::SumCase" | "bool" | "int")
                     )
             }
             (Type::Array(storage, element), Value::Sequence(items)) if storage.is_plain() => {

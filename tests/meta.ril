@@ -1058,6 +1058,8 @@ fn trigger() -> Port {
 }
 
 -- @case sum_dynamic_construct_sum_cases_and_match_meta_recur run-pass
+use std/template
+
 type sum Shape {
     Origin
     Circle(f64)
@@ -1076,9 +1078,7 @@ meta(Meta::assert(CASES[2].tag == "Rect" && CASES[2].arity == 2))
 
 meta fn static_describe(s: Shape) -> str {
     match s {
-        meta per Meta::sum_cases(<Shape>) as c {
-            Shape::[c.tag](_) -> "{c.tag}:{c.arity}"
-        }
+        macro(Template::each(Meta::sum_cases(<Shape>), \variant -> macro { Shape::[variant.tag](_) -> "{variant.tag}:{variant.arity}" }))
     }
 }
 
@@ -1087,46 +1087,46 @@ meta(Meta::assert(static_describe(Shape::Rect(1.0, 2.0)) == "Rect:2"))
 
 fn describe_shape(s: Shape) -> str {
     match s {
-        meta per Meta::sum_cases(<Shape>) as c {
-            meta if c.arity == 0 {
-                Shape::[c.tag] -> return "{c.tag}:unit"
+        macro(Template::each(Meta::sum_cases(<Shape>), \variant -> {
+            if variant.arity == 0 {
+                macro { Shape::[variant.tag] -> return "{variant.tag}:unit" }
             } else {
-                Shape::[c.tag](payload) ->
-                    meta if c.arity == 1 {
-                        "{c.tag}:1"
-                    } else {
-                        let (w, h) = payload
-                        "{c.tag}:{w}x{h}"
-                    }
+                macro {
+                    Shape::[variant.tag](payload) ->
+                        meta if variant.arity == 1 {
+                            "{variant.tag}:1"
+                        } else {
+                            let (w, h) = payload
+                            "{variant.tag}:{w}x{h}"
+                        }
+                }
             }
-        }
+        }))
     }
 }
 
 fn tag_of<T |> Meta::Sum>(val: T) -> str {
     match val {
-        meta per Meta::sum_cases(<T>) as c {
-            T::[c.tag](_) -> "{c.tag}({c.arity})"
-        }
+        macro(Template::each(Meta::sum_cases(<T>), \variant -> macro { T::[variant.tag](_) -> "{variant.tag}({variant.arity})" }))
     }
 }
 
 mut fn push_tag<T |> Meta::Sum>(val: T, mut out: []str) -> () {
     match val {
-        meta per Meta::sum_cases(<T>) as c {
-            T::[c.tag](_) -> Array::push(mut out, c.tag)
-        }
+        macro(Template::each(Meta::sum_cases(<T>), \variant -> macro { T::[variant.tag](_) -> Array::push(mut out, variant.tag) }))
     }
 }
 
 fn mixed_manual_and_meta_recur(s: Shape) -> str {
     match s {
         Shape::Origin -> "origin!"
-        meta per Meta::sum_cases(<Shape>) as c {
-            meta if c.tag != "Origin" {
-                Shape::[c.tag](_) -> "other:{c.tag}"
+        macro(Template::each(Meta::sum_cases(<Shape>), \variant -> {
+            if variant.tag != "Origin" {
+                macro { Shape::[variant.tag](_) -> "other:{variant.tag}" }
+            } else {
+                macro {}
             }
-        }
+        }))
     }
 }
 
@@ -1153,16 +1153,17 @@ fn main() -> () {
 }
 
 -- @case match_meta_recur_rejects_non_sum_e0301 compile-fail E0301
+use std/template
+
 fn bad(x: int) -> str {
     match x {
-        meta per Meta::sum_cases(<int>) as c {
-            --        ^ E0301
-            _ -> c.tag
-        }
+        macro(Template::each(Meta::sum_cases(<int>), \variant -> macro { _ -> variant.tag }))
     }
 }
 
 -- @case match_meta_recur_rejects_sealed_opaque_sum_e0308 compile-fail E0308
+use std/template
+
 sub Secret {
     pub type(sub) sum Hidden {
         A
@@ -1175,14 +1176,13 @@ sub Secret {
 fn bad() -> str {
     let h = Secret::make()
     match h {
-        meta per Meta::sum_cases(<Secret::Hidden>) as c {
-            --        ^ E0308
-            Secret::Hidden::[c.tag](_) -> c.tag
-        }
+        macro(Template::each(Meta::sum_cases(<Secret::Hidden>), \variant -> macro { Secret::Hidden::[variant.tag](_) -> variant.tag }))
     }
 }
 
 -- @case match_meta_recur_non_exhaustive_e0303 compile-fail E0303
+use std/template
+
 type sum Color {
     Red
     Blue
@@ -1192,11 +1192,13 @@ type sum Color {
 fn bad(c: Color) -> str {
     match c {
         -- ^ E0303
-        meta per Meta::sum_cases(<Color>) as k {
-            meta if k.tag != "Green" {
-                Color::[k.tag] -> k.tag
+        macro(Template::each(Meta::sum_cases(<Color>), \variant -> {
+            if variant.tag != "Green" {
+                macro { Color::[variant.tag] -> variant.tag }
+            } else {
+                macro {}
             }
-        }
+        }))
     }
 }
 
@@ -1820,6 +1822,8 @@ fn main() -> () {
 }
 
 -- @case match_meta_recur_linear_payload_consumed_ok run-pass
+use std/template
+
 linear type nom Ticket(int)
 
 type sum Job {
@@ -1834,13 +1838,13 @@ fn finish(t: Ticket) -> int {
 
 fn consume_job(j: Job) -> int {
     match j {
-        meta per Meta::sum_cases(<Job>) as c {
-            meta if c.arity == 0 {
-                Job::[c.tag] -> 0
+        macro(Template::each(Meta::sum_cases(<Job>), \variant -> {
+            if variant.arity == 0 {
+                macro { Job::[variant.tag] -> 0 }
             } else {
-                Job::[c.tag](t) -> finish(t)
+                macro { Job::[variant.tag](t) -> finish(t) }
             }
-        }
+        }))
     }
 }
 
@@ -1850,6 +1854,8 @@ fn main() -> () {
 }
 
 -- @case match_meta_recur_linear_payload_dropped_e0625 compile-fail E0625 stage=access
+use std/template
+
 linear type nom Ticket(int)
 
 type sum Job {
@@ -1859,14 +1865,13 @@ type sum Job {
 
 fn leak(j: Job) -> int {
     match j {
-        meta per Meta::sum_cases(<Job>) as c {
-            Job::[c.tag](_t) -> c.arity
-            --           ^ E0625
-        }
+        macro(Template::each(Meta::sum_cases(<Job>), \variant -> macro { Job::[variant.tag](_t) -> variant.arity }))
     }
 }
 
 -- @case match_meta_recur_ref_and_derive_modes run-pass
+use std/template
+
 type Boxed = .{ var n: int }
 
 type sum Cell {
@@ -1877,37 +1882,39 @@ type sum Cell {
 
 ref fn read_cell(ref c: Cell) -> int {
     match ref c {
-        meta per Meta::sum_cases(<Cell>) as k {
-            meta if k.arity == 0 {
-                Cell::[k.tag] -> 0
+        macro(Template::each(Meta::sum_cases(<Cell>), \variant -> {
+            if variant.arity == 0 {
+                macro { Cell::[variant.tag] -> 0 }
             } else {
-                meta if k.arity == 1 {
-                    Cell::[k.tag](b) -> b.n
+                if variant.arity == 1 {
+                    macro { Cell::[variant.tag](b) -> b.n }
                 } else {
-                    Cell::[k.tag]((a, b)) -> a.n + b.n
+                    macro { Cell::[variant.tag]((a, b)) -> a.n + b.n }
                 }
             }
-        }
+        }))
     }
 }
 
 fn bump_cell(c: Cell) -> Cell {
     c |> derive(d) {
         match mut d {
-            meta per Meta::sum_cases(<Cell>) as k {
-                meta if k.arity == 0 {
-                    Cell::[k.tag] -> ()
+            macro(Template::each(Meta::sum_cases(<Cell>), \variant -> {
+                if variant.arity == 0 {
+                    macro { Cell::[variant.tag] -> () }
                 } else {
-                    meta if k.arity == 1 {
-                        Cell::[k.tag](b) -> b.n = b.n + 10
+                    if variant.arity == 1 {
+                        macro { Cell::[variant.tag](b) -> b.n = b.n + 10 }
                     } else {
-                        Cell::[k.tag]((a, b)) -> {
-                            a.n = a.n + 1
-                            b.n = b.n + 2
+                        macro {
+                            Cell::[variant.tag]((a, b)) -> {
+                                a.n = a.n + 1
+                                b.n = b.n + 2
+                            }
                         }
                     }
                 }
-            }
+            }))
         }
     }
 }
@@ -2027,26 +2034,36 @@ fn main() -> () {
 }
 
 -- @case phase2_type_fn_mapped_sum_tag_of_and_lifecycle_run run-pass
+use std/template
+
 type sum QuestState { Locked; Active(int); Completed(str); Failed(str) }
 
 type fn TagOf<S |> Meta::Sum> -> type sum {
     <sum {
-        per Meta::sum_cases(<S>) as c -> (c.tag)
+        macro(Template::each(Meta::sum_tags(<S>), \tag -> macro {
+            macro[Macro::identifier(tag)]
+        }))
     }>
 }
 
 type fn LifecycleEvent<S |> Meta::Sum> -> type sum {
     <sum {
         Reset
-        per Meta::sum_cases(<S>) as c -> ("Enter{c.tag}")(S.[c.tag])
-        per Meta::sum_cases(<S>) as c -> ("Exit{c.tag}")(S.[c.tag])
+        macro(Template::each(Meta::sum_cases(<S>), \variant -> {
+            let name = Macro::identifier("Enter{variant.tag}")
+            macro { macro[name](S.[variant.tag]) }
+        }))
+        macro(Template::each(Meta::sum_cases(<S>), \variant -> {
+            let name = Macro::identifier("Exit{variant.tag}")
+            macro { macro[name](S.[variant.tag]) }
+        }))
     }>
 }
 
 type fn ZeroArgGraph -> type sum {
     <sum {
         Start
-        per ["Run", "Stop"] as name -> (name)(int)
+        macro(Template::each(["Run", "Stop"], \name -> macro { macro[Macro::identifier(name)](int) }))
     }>
 }
 
@@ -2176,22 +2193,28 @@ type fn Bad<T> -> type sum { <T> }
 type X = Bad<int>
 
 -- @case phase2_mapped_sum_non_str_tag_e0341 compile-fail E0341
+use std/template
+
 type fn Bad -> type sum {
-    <sum { per [1, 2] as n -> (n) }>
+    <sum { macro(Template::each([1, 2], \name -> macro { macro[Macro::identifier(name)] })) }>
 }
 type X = Bad
 
 -- @case phase2_mapped_sum_non_pascal_tag_e0815 compile-fail E0815
+use std/template
+
 type fn Bad -> type sum {
-    <sum { per ["bad_tag"] as s -> (s) }>
+    <sum { macro(Template::each(["bad_tag"], \name -> macro { macro[Macro::identifier(name)] })) }>
 }
 type X = Bad
 
 -- @case phase2_mapped_sum_duplicate_tag_e0210 compile-fail E0210
+use std/template
+
 type fn Bad -> type sum {
     <sum {
         Dup
-        per ["Dup"] as s -> (s)
+        macro(Template::each(["Dup"], \name -> macro { macro[Macro::identifier(name)] }))
     }>
 }
 type X = Bad
@@ -2224,6 +2247,8 @@ fn bad() -> () {
 }
 
 -- @case unified_meta_fn_zero_inner_meta_and_match_arms run-pass backend=both
+use std/template
+
 type nom Point(.{ x: int = 10, y: str = "ok" })
 type sum Shape { Origin; Circle(f64); Rect(f64, f64) }
 
@@ -2250,13 +2275,13 @@ meta fn read_default<T |> Meta::NominalRecord>(target: type<T>, key: str |> Meta
 meta fn describe_static(s: Shape) -> str {
     let sep = ":"
     match s {
-        per Meta::sum_cases(<Shape>) as c {
-            if c.arity == 0 {
-                Shape::[c.tag] -> "{c.tag}{sep}unit"
+        macro(Template::each(Meta::sum_cases(<Shape>), \variant -> {
+            if variant.arity == 0 {
+                macro { Shape::[variant.tag] -> "{variant.tag}{sep}unit" }
             } else {
-                Shape::[c.tag](_) -> "{c.tag}{sep}{c.arity}"
+                macro { Shape::[variant.tag](_) -> "{variant.tag}{sep}{variant.arity}" }
             }
-        }
+        }))
     }
 }
 
