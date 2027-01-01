@@ -756,6 +756,8 @@ pub(super) struct DeferredContainer {
 pub(super) struct ProofScratch {
     pub(super) generic_inputs: HashMap<Span, Vec<super::staging::StaticBinding>>,
     pub(super) structural_literals: HashMap<DefinitionId, lang_syntax::syntax::ExprId>,
+    pub(super) deferred_tuple_bindings:
+        HashMap<DefinitionId, (lang_syntax::syntax::ExprId, crate::narrowing::Refinements)>,
     pub(super) detachable_bindings: HashSet<DefinitionId>,
     pub(super) recur_sct: HashMap<Span, RecurTerminationTrack>,
     pub(super) loop_breaks: HashMap<Span, super::sct::LoopBreakTrack>,

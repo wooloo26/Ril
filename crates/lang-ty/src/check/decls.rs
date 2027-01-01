@@ -1646,6 +1646,13 @@ impl Checker<'_> {
                         &self.ast(local.ctx.file).expr(val_expr).value,
                         self.normalize(&pat_ty),
                     ) {
+                        (syntax::Expr::MappedTuple { .. }, Ty::Unknown) if storage.is_plain() => {
+                            // The arity is still unknown. Keep the initializer's facts so
+                            // later writes cannot justify an earlier snapshot.
+                            self.proof_scratch
+                                .deferred_tuple_bindings
+                                .insert(local_id, (val_expr, local.flow.refinements.clone()));
+                        }
                         (syntax::Expr::Array(items), Ty::Array(m))
                             if items.is_empty()
                                 && matches!(self.normalize(&m.ty), Ty::Infer(_)) =>

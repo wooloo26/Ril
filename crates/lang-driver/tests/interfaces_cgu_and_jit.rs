@@ -2196,3 +2196,32 @@ fn bad() @A -> (int, bool) { Lib::pair(\-> A::read(), \-> B::check()) }",
         ],
     )
 }
+
+#[test]
+fn mapped_tuple_bounds_survive_interface_specialization() -> Result<(), String> {
+    check_imported_cases(
+        r#"
+pub fn pair(value: U8, meta masks: []U8) -> (per masks as mask -> 0..=mask) {
+    (per masks as mask -> value & mask)
+}
+"#,
+        &[
+            (
+                "fn narrow(value: U8) -> 0..=0 { let (_, second) = Lib::pair(value, [7, 7]); second }",
+                Some("E0364"),
+            ),
+            (
+                "fn narrow(value: U8) -> 0..=0 { Lib::pair(value, [7, 7]).1 }",
+                Some("E0364"),
+            ),
+            (
+                "fn legal(value: U8) -> 0..=7 { let (_, second) = Lib::pair(value, [7, 7]); second }",
+                None,
+            ),
+            (
+                "fn legal(value: U8) -> 0..=7 { Lib::pair(value, [7, 7]).1 }",
+                None,
+            ),
+        ],
+    )
+}

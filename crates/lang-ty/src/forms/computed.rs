@@ -12,10 +12,35 @@ use crate::{
     GenericValue, Ty, Value,
     check::{Checker, Env, Phase, transform},
     eval::Signal,
-    model::ComputedType,
+    model::{ComputedType, ComputedTypeSource},
 };
 
 impl Checker<'_> {
+    pub(super) fn pending_type(&self, env: &Env, source: ComputedTypeSource) -> Option<Ty> {
+        let span = source.span(self.ast(env.ctx.file));
+        let mut inputs = BTreeMap::new();
+        let mut captured = BTreeMap::new();
+        for (_, id) in self.hir.references_within(span) {
+            if let Some(binding) = env.generics.values.get(&id) {
+                captured.entry(id).or_insert_with(|| binding.clone());
+            } else if self.staging.meta_parameters.contains(&id) {
+                inputs.insert(id, id);
+            } else if self.hir.definition(id).kind == lang_hir::DefinitionKind::Generic {
+                captured.insert(id, GenericValue::Type(Ty::Param(id)));
+            }
+        }
+        (!inputs.is_empty()).then(|| {
+            Ty::Computed(Arc::new(ComputedType {
+                file: env.ctx.file,
+                scope: env.ctx.scope,
+                source,
+                inputs,
+                application: None,
+                captured,
+            }))
+        })
+    }
+
     pub(super) fn type_block(&mut self, env: &Env, expr: ExprId) -> Option<Ty> {
         let node = self.ast(env.ctx.file).expr(expr);
         let span = node.span;
@@ -31,32 +56,14 @@ impl Checker<'_> {
             }
             Ok(_) => None,
             Err(Signal::Dependent(_)) => {
-                let mut inputs = BTreeMap::new();
-                let mut captured = BTreeMap::new();
-                for (_, id) in self.hir.references_within(span) {
-                    if let Some(binding) = env.generics.values.get(&id) {
-                        captured.entry(id).or_insert_with(|| binding.clone());
-                    } else if self.staging.meta_parameters.contains(&id) {
-                        inputs.insert(id, id);
-                    } else if self.hir.definition(id).kind == lang_hir::DefinitionKind::Generic {
-                        captured.insert(id, GenericValue::Type(Ty::Param(id)));
-                    }
-                }
-                if inputs.is_empty() {
+                let Some(pending) = self.pending_type(env, ComputedTypeSource::Block(expr)) else {
                     // Erased indices may refine a known layout, but may not
                     // select between different underlying types.
                     return Some(self.eval_type_fn_symbolic(&mut local, expr, span));
-                }
+                };
                 local.flags.static_boundary = Some(span);
                 self.expect(&mut local, expr, &Ty::TypeValue(None));
-                Some(Ty::Computed(Arc::new(ComputedType {
-                    file: env.ctx.file,
-                    scope: env.ctx.scope,
-                    expr,
-                    inputs,
-                    application: None,
-                    captured,
-                })))
+                Some(pending)
             }
             failure => {
                 self.finish_eval_unrecorded(span, failure, true);
@@ -110,7 +117,11 @@ impl Checker<'_> {
             }));
         }
         local.flags.require_concrete_types = true;
-        match self.evaluate_static(&local, block.expr) {
+        let expression = match block.source {
+            ComputedTypeSource::Block(expression) => expression,
+            ComputedTypeSource::MappedTuple(ty) => return self.type_expr(&mut local, ty),
+        };
+        match self.evaluate_static(&local, expression) {
             Ok(Value::Type(ty)) => *ty,
             Ok(_) => {
                 self.error(Code::E0306, span, "static argument must evaluate to a type");

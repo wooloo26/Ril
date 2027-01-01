@@ -921,6 +921,91 @@ fn main() -> () {
     assert(e == ())
 }
 
+-- @case mapped_tuple_result_specializes_each_slot run-pass
+fn pair(value: U8, meta masks: []U8) -> (per masks as mask -> 0..=mask) {
+    (per masks as mask -> value & mask)
+}
+
+fn forward(value: U8, meta limits: []U8) -> (per limits as limit -> 0..=limit) {
+    pair(value, limits)
+}
+
+fn snapshot(value: U8, meta masks: []U8) -> (per masks as mask -> 0..=mask) {
+    let result = (per masks as mask -> value & mask)
+    result
+}
+
+fn project(value: U8) -> 0..=7 {
+    pair(value, [1, 7]).1
+}
+
+fn direct(value: U8) -> (0..=7, 0..=1) {
+    pair(value, [7, 1])
+}
+
+fn extract(value: U8) -> (0..=1, 0..=7, 0..=7) {
+    let (first, second) = pair(value, [1, 7])
+    let named = pair(value, [7, 1])
+    let projected: 0..=7 = named.0
+    let (upper, lower) = named
+    let nested = (pair(value, [1, 7]), forward(value, [7, 1]))
+    let from_nested: 0..=1 = nested.1.1
+    let _: 0..=7 = upper
+    let _: 0..=1 = lower
+    assert(from_nested == first)
+    (first, second, projected)
+}
+
+fn main() -> () {
+    assert(project(255) == 7)
+    assert(direct(255) == (7, 1))
+    assert(extract(255) == (1, 7, 7))
+    assert(snapshot(255, [1, 7]) == (1, 7))
+    assert(snapshot(255, [7, 1]) == (7, 1))
+}
+
+-- @case mapped_tuple_result_rejects_narrowed_slots compile-fail E0364
+fn pair(value: U8, meta masks: []U8) -> (per masks as mask -> 0..=mask) {
+    (per masks as mask -> value & mask)
+}
+
+fn reject(value: U8) -> () {
+    let (_, second) = pair(value, [7, 7])
+    let _: 0..=0 = second
+    --             ^ E0364
+    let named = pair(value, [7, 1])
+    let _: 0..=1 = named.0
+    --             ^ E0364
+    let _: 0..=0 = pair(value, [1, 7]).0
+    --             ^ E0364
+    let nested = (pair(value, [1, 7]), pair(value, [7, 1]))
+    let _: 0..=1 = nested.1.0
+    --             ^ E0364
+}
+
+-- @case mapped_tuple_result_checks_each_generator_bound compile-fail E0364
+fn broken(value: U8, meta limits: []U8) -> (per limits as limit -> 0..=limit) {
+    (per limits as limit -> value)
+    --                      ^ E0364
+}
+
+fn main() -> () {
+    let _ = broken(7, [1, 255])
+}
+
+-- @case mapped_tuple_snapshot_uses_initializer_proofs compile-fail E0364
+fn broken(value: U8, meta limits: []U8) -> (per limits as limit -> 0..=limit) {
+    var current: U8 = value
+    let result = (per limits as limit -> current)
+    --                                   ^ E0364
+    current = 0
+    result
+}
+
+fn main() -> () {
+    let _ = broken(7, [1, 255])
+}
+
 -- @case mapped_tuple_single_element_type_rejected_e0312 compile-fail E0312
 type Bad = (per 0..1 as _ -> int)
 --         ^ E0312

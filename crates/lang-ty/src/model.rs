@@ -172,12 +172,27 @@ pub enum TypeRefinement {
     Pred(lang_solver::ProofPred<RefinementAtom>),
 }
 
-/// An anonymous type-valued block waiting for its lexical meta inputs.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum ComputedTypeSource {
+    Block(lang_syntax::syntax::ExprId),
+    MappedTuple(lang_syntax::syntax::TypeId),
+}
+
+impl ComputedTypeSource {
+    pub(crate) fn span(self, ast: &lang_syntax::syntax::Ast) -> Span {
+        match self {
+            Self::Block(expression) => ast.expr(expression).span,
+            Self::MappedTuple(ty) => ast.ty(ty).span,
+        }
+    }
+}
+
+/// A type computation waiting for its lexical meta inputs.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ComputedType {
     pub(crate) file: lang_source::span::FileId,
     pub(crate) scope: ScopeId,
-    pub(crate) expr: lang_syntax::syntax::ExprId,
+    pub(crate) source: ComputedTypeSource,
     pub(crate) inputs: BTreeMap<DefinitionId, DefinitionId>,
     pub(crate) application: Option<Span>,
     pub(crate) captured: BTreeMap<DefinitionId, GenericValue>,

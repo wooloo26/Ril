@@ -474,7 +474,7 @@ impl Checker<'_> {
                 pattern,
                 iterable,
                 elem,
-            } => self.mapped_tuple(env, storage, *pattern, *iterable, *elem, node.span),
+            } => self.mapped_tuple(env, storage, *pattern, *iterable, *elem, id),
             Type::SumLiteral(items) => self.sum_literal(env, items, node.span),
             Type::PatternBinding(name) if env.flags.reify_pattern_bindings => {
                 self.resolve(name.span).map_or(Ty::Unknown, Ty::Param)
@@ -779,11 +779,16 @@ impl Checker<'_> {
         pattern: syntax::PatternId,
         iterable: syntax::ExprId,
         elem: TypeId,
-        span: Span,
+        source: TypeId,
     ) -> Ty {
+        let span = self.ast(env.ctx.file).ty(source).span;
         let items = match self.eval_static_iterable_raw(env, iterable, span) {
             Ok(items) => items,
-            Err(super::super::eval::Signal::Dependent(_)) => return Ty::Unknown,
+            Err(super::super::eval::Signal::Dependent(_)) => {
+                return self
+                    .pending_type(env, crate::model::ComputedTypeSource::MappedTuple(source))
+                    .unwrap_or(Ty::Unknown);
+            }
             Err(failure) => {
                 if !env.flags.checking_type_template {
                     self.diagnostics.push(failure.diagnostic(span));

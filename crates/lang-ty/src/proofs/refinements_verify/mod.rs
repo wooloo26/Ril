@@ -124,6 +124,23 @@ impl Checker<'_> {
             return;
         }
         let norm = self.normalize(expected_ty);
+        if matches!(norm, Ty::Tuple(_) | Ty::Unit | Ty::Computed(_))
+            && let Expr::Path(path) = &self.ast(env.ctx.file).expr(expr).value
+            && let Some(binding) = self.resolve(path.span)
+            && let Some((initializer, facts)) =
+                self.proof_scratch.deferred_tuple_bindings.get(&binding)
+        {
+            let mut initial = env.clone();
+            initial.flow.refinements = facts.clone();
+            return self.verify_ty_refinements_with_code(
+                &mut initial,
+                *initializer,
+                &norm,
+                report_span,
+                msg_prefix,
+                failure_code,
+            );
+        }
         match &norm {
             Ty::Computed(_) if env.frame.staging_owner.is_some() && !env.flags.require_concrete_types => {
                 self.stage_type_check(env, report_span, crate::staging::StaticObligation::Refined {
@@ -835,6 +852,62 @@ impl Checker<'_> {
                                 failure_code,
                             );
                         }
+                    }
+                }
+            }
+            Ty::Tuple(_) | Ty::Unit
+                if let Expr::MappedTuple { pattern, iterable, value } =
+                    self.ast(env.ctx.file).expr(expr).value =>
+            {
+                let tuple_span = self.ast(env.ctx.file).expr(expr).span;
+                let items = match self.eval_static_iterable_raw(env, iterable, tuple_span) {
+                    Ok(items) => items,
+                    Err(crate::eval::Signal::Dependent(_))
+                        if env.frame.staging_owner.is_some() && !env.flags.require_concrete_types =>
+                    {
+                        self.stage_type_check(env, report_span, crate::staging::StaticObligation::Refined {
+                            expr, expected: norm,
+                        });
+                        return;
+                    }
+                    Err(failure) => {
+                        self.diagnostics.push(failure.diagnostic(tuple_span));
+                        return;
+                    }
+                };
+                let members = match &norm {
+                    Ty::Tuple(members) => members.as_slice(),
+                    _ => &[],
+                };
+                if items.len() != members.len() {
+                    self.error(Code::E0301, tuple_span, "mapped tuple has the wrong arity");
+                    return;
+                }
+                // All iterations share a body span. Check each slot under its own
+                // lexical inputs, never the type recorded for the last iteration.
+                let bindings = self.pattern_binding_defs(env.ctx.file, pattern);
+                let body_span = self.ast(env.ctx.file).expr(value).span;
+                for (item, member) in items.iter().zip(members) {
+                    let mut local = env.clone();
+                    self.map_static_bindings(&mut local, pattern, item);
+                    for &binding in &bindings {
+                        if let Some(crate::GenericValue::Data(data)) = local.generics.values.get(&binding) {
+                            let literal = Ty::Literal(data.clone());
+                            self.seed_ty_refinements(&mut local, &crate::solver::Place::local(binding), &literal);
+                        }
+                    }
+                    if env.flags.require_concrete_types {
+                        self.expect(&mut local, value, &member.ty);
+                    }
+                    if Self::ty_contains_refinement(&member.ty) {
+                        self.verify_ty_refinements_with_code(
+                            &mut local,
+                            value,
+                            &member.ty,
+                            body_span,
+                            msg_prefix,
+                            failure_code,
+                        );
                     }
                 }
             }

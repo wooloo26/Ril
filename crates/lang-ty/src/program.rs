@@ -709,7 +709,7 @@ impl TypedProgram {
                             .map(|(id, value)| (id, crate::GenericValue::Data(value))),
                     );
                 }
-                let span = checker.ast(block.file).expr(block.expr).span;
+                let span = block.source.span(checker.ast(block.file));
                 Some(checker.reduce_computed_type(block, &inputs, &BTreeMap::new(), span))
             }
             Ty::Projection(base, key_id) => {
