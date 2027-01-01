@@ -654,7 +654,11 @@ impl Checker<'_> {
         } else {
             None
         };
-        let b = self.expr(env, right, right_expected);
+        let b = if matches!(name, "=" | "??") {
+            self.value_expr(env, right, right_expected)
+        } else {
+            self.expr(env, right, right_expected)
+        };
         env.frame.staging_gates.truncate(gate_depth);
         if let Some(saved_guards) = saved_assumed_guards {
             env.generics_mut().assumed_guards = saved_guards;

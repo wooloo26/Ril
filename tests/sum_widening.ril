@@ -1,0 +1,155 @@
+-- @suite sum_widening
+-- @default_stage access
+
+-- @case expected_sum_at_value_boundaries run-pass backend=both
+use std/test::assert
+
+type sum Network { Closed; Timeout(int) }
+type sum Transport { ..Network; InvalidHeader }
+type sum Failure { ..Transport; Other }
+type Error = Failure
+
+fn early(value: Network) -> Error { return value }
+fn status(value: Error) -> int {
+    match value {
+        Network as error -> match error {
+            Network::Timeout(value) -> value
+            Network::Closed -> 1
+        }
+        _ -> 0
+    }
+}
+fn branch(flag: bool, value: Network) -> Error {
+    if flag { value } else { Transport::InvalidHeader }
+}
+fn selected(flag: bool) -> Failure {
+    match flag { true -> Network::Closed; false -> Failure::Other }
+}
+fn record(error: Network) -> .{ error: Error } { .{ error } }
+fn pair(value: Network) -> (Failure, Failure) { (value, Network::Closed) }
+fn widen_error(value: Network) -> !<int, Failure> { Err(value) }
+fn widen_success(value: Network) -> !<Failure, str> { Ok(value) }
+fn propagate(input: !<int, Network>) -> !<int, Failure> { Ok(^input) }
+
+fn main() -> () {
+    let value = Network::Timeout(42)
+    let typed: Error = value
+    var current: Failure = Failure::Other
+    current = value
+    assert(status(current) == 42 && status(typed) == 42)
+    assert(status(value) == 42 && (value |> status) == 42)
+    assert(status(early(value)) == 42)
+    assert(status(branch(false, value)) == 0 && status(branch(true, value)) == 42)
+    assert(status(selected(true)) == 1 && status(selected(false)) == 0)
+    assert(status(record(value).error) == 42)
+    let (first, second) = pair(value)
+    assert(status(first) == 42 && status(second) == 1)
+    assert(widen_error(value) == Err(typed))
+    assert(widen_success(value) == Ok(typed))
+    assert(propagate(Err(value)) == Err(typed))
+    let receive: fn(Network) -> Failure = \error -> error
+    assert(status(receive(value)) == 42)
+    let inferred = value
+    let original: Network = inferred
+    assert(original == value)
+}
+
+-- @case identical_spread_arguments run-pass backend=both
+use std/test::assert
+type sum Smaller<T> { Value(T); Empty }
+type sum Larger<T> { ..Smaller<T>; Absent }
+fn widen<T>(value: Smaller<T>) -> Larger<T> { value }
+fn main() -> () {
+    let value: Smaller<int> = Smaller::Value(42)
+    let empty: Larger<int> = Smaller::Empty
+    assert(match empty { Smaller<int> -> true; _ -> false })
+    assert(match widen(value) { Smaller<int> as inner -> inner == value; _ -> false })
+}
+
+-- @case distinct_spread_arguments compile-fail E0301
+type sum Smaller<T> { Value(T) }
+type sum Larger<T> { ..Smaller<T>; Absent }
+fn invalid(value: Smaller<int>) -> Larger<str> { value }
+
+-- @case type_ascription_does_not_widen compile-fail E0301
+type sum Small { A }
+type sum Large { ..Small; B }
+type Alias = Large
+fn invalid(value: Small) -> Large { (value) as Alias }
+
+-- @case direct_narrowing_is_rejected compile-fail E0301
+type sum Small { A }
+type sum Large { ..Small; B }
+fn invalid(value: Large) -> Small { value }
+
+-- @case explicit_type_stays_required_for_a_shared_target compile-fail E0301
+type sum Left { A }
+type sum Right { B }
+type sum Both { ..Left; ..Right }
+fn invalid(flag: bool) -> () {
+    let value = if flag { Left::A } else { Right::B }
+    let _ = value
+}
+
+-- @case unrelated_same_spelling_is_rejected compile-fail E0301
+type sum Small { A }
+type sum Large { A; B }
+fn invalid(value: Small) -> !<int, Large> { Err(value) }
+
+-- @case sealed_target_checks_callers_scope compile-fail E0301 unit=bin
+-- @file pkg/main.ril
+use pkg/other
+fn invalid(value: Other::Small) -> Other::Large { value }
+fn main() -> () {}
+-- @file pkg/other.ril
+pub type sum Small { A }
+pub type(sub) sum Large { ..Small; B }
+pub fn widen(value: Small) -> Large { value }
+
+-- @case writable_slots_remain_invariant compile-fail E0301
+type sum Small { A }
+type sum Large { ..Small; Missing }
+type Narrow = .{ var error: Small }
+type Wide = .{ var error: Large }
+mut fn change(mut value: Wide) -> () { value.error = Large::Missing }
+mut fn invalid(mut value: Narrow) -> () { change(mut value) }
+
+-- @case subset_cannot_hide_a_linear_obligation compile-fail E0301
+linear type sum Small { A }
+type sum Large { ..Small; B }
+fn invalid(value: Small) -> Large { value }
+
+-- @case ascription_does_not_widen_a_conditional compile-fail E0301
+type sum Small { A; B }
+type sum Large { ..Small; C }
+fn invalid(flag: bool) -> Large { (if flag { Small::A } else { Small::B }) as Large }
+
+-- @case sum_refinement_requires_a_proof compile-fail E0364
+type sum Small { A }
+type sum Large { ..Small; B }
+type fn Reject<value: Large> -> bool { false }
+fn invalid(value: Small) -> Large |> Reject { value }
+
+-- @case linear_payload_is_consumed_across_a_sum_boundary run-pass backend=both
+linear type nom Ticket(int)
+type sum Small { Found(Ticket) }
+type sum Large { ..Small; Missing }
+fn receive(value: Large) -> int {
+    match value {
+        Small as one -> match one { Small::Found(ticket) -> ticket._ }
+        Large::Missing -> 0
+    }
+}
+fn main() -> () {
+    if receive(Small::Found(Ticket::(42))) != 42 { panic("invalid ticket") }
+}
+
+-- @case inferred_closure_uses_its_final_result_as_propagation_target compile-pass
+type sum Low { First }
+type sum High { ..Low; Second }
+fn low() -> !<int, Low> { Ok(2) }
+fn high(value: int) -> !<int, High> { Ok(value) }
+fn combine() -> !<int, High> {
+    let run = \-> high(^low())
+    run()
+}

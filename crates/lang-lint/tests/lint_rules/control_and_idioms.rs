@@ -2205,12 +2205,12 @@ fn propagation_fixes_direct_error_widening_but_keeps_user_code() -> Result<(), S
     let source = r#"
 pub type sum Network { Closed }
 pub type sum Failure { ..Network; Context(str) }
-fn preserve(error: Network) -> !<int, Failure> { Err(error as Failure) }
+fn preserve(error: Network) -> !<int, Failure> { Err(error) }
 
 pub fn widen(result: !<int, Network>) -> !<int, Failure> {
     let number = match result {
         Ok(value) -> value
-        Err(error) -> return Err(error as Failure)
+        Err(error) -> return Err(error)
     }
     Ok(number)
 }

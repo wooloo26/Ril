@@ -295,12 +295,12 @@ impl Checker<'_> {
         } else {
             None
         };
-        let mut yes = self.expr(&mut yes_env, yes, yes_expected_owned.as_ref().or(expected));
+        let mut yes = self.value_expr(&mut yes_env, yes, yes_expected_owned.as_ref().or(expected));
         if has_yes_gadt && let Some(exp) = expected {
             yes = self.reabstract_refined_ty(env, &yes_env, &yes, exp);
         }
         let no = if let Some(no) = no {
-            self.expr(&mut no_env, no, expected)
+            self.value_expr(&mut no_env, no, expected)
         } else if implicit_else_unsat {
             Ty::Never
         } else {
@@ -351,14 +351,14 @@ impl Checker<'_> {
                     self.staging.record_meta_if(span, taken);
                     return if taken {
                         self.assumption(&mut yes_env, condition, true);
-                        let ty = self.expr(&mut yes_env, yes, expected);
+                        let ty = self.value_expr(&mut yes_env, yes, expected);
                         env.merge_effects_from(&yes_env);
                         env.flow.refinements = yes_env.flow.refinements;
                         ty
                     } else {
                         self.assumption(&mut no_env, condition, false);
                         let ty = no
-                            .map(|no| self.expr(&mut no_env, no, expected))
+                            .map(|no| self.value_expr(&mut no_env, no, expected))
                             .unwrap_or(Ty::Unit);
                         env.merge_effects_from(&no_env);
                         env.flow.refinements = no_env.flow.refinements;
@@ -428,13 +428,13 @@ impl Checker<'_> {
                     }
                     self.staging.record_meta_if(span, taken);
                     return if taken {
-                        let ty = self.expr(&mut yes_env, yes, expected);
+                        let ty = self.value_expr(&mut yes_env, yes, expected);
                         env.merge_effects_from(&yes_env);
                         env.flow.refinements = yes_env.flow.refinements;
                         ty
                     } else {
                         let ty = no
-                            .map(|no| self.expr(&mut no_env, no, expected))
+                            .map(|no| self.value_expr(&mut no_env, no, expected))
                             .unwrap_or(Ty::Unit);
                         env.merge_effects_from(&no_env);
                         env.flow.refinements = no_env.flow.refinements;
@@ -468,9 +468,9 @@ impl Checker<'_> {
             no_env.flags.checking_fn_tail = true;
             *tail_checked_inside = true;
         }
-        let mut yes = self.expr(&mut yes_env, yes, expected);
+        let mut yes = self.value_expr(&mut yes_env, yes, expected);
         let mut no = if let Some(no) = no {
-            self.expr(&mut no_env, no, expected)
+            self.value_expr(&mut no_env, no, expected)
         } else if implicit_else_unsat {
             Ty::Never
         } else {
@@ -523,7 +523,7 @@ impl Checker<'_> {
                         self.staging.record_meta_match(span, idx);
                         let mut arm_env = remaining;
                         arm_env.flags.checking_fn_tail = check_tail;
-                        let ty = self.expr(&mut arm_env, *body, expected);
+                        let ty = self.value_expr(&mut arm_env, *body, expected);
                         env.merge_effects_from(&arm_env);
                         env.flow.refinements = arm_env.flow.refinements;
                         return ty;
@@ -559,7 +559,7 @@ impl Checker<'_> {
                                 arm_env.generics_mut().values = concrete.generics.values.clone();
                                 arm_env.flow.refinements = cond_env.flow.refinements;
                                 arm_env.flags.checking_fn_tail = check_tail;
-                                let ty = self.expr(&mut arm_env, *body, expected);
+                                let ty = self.value_expr(&mut arm_env, *body, expected);
                                 env.merge_effects_from(&arm_env);
                                 env.flow.refinements = arm_env.flow.refinements;
                                 return ty;
@@ -609,7 +609,7 @@ impl Checker<'_> {
                         &arm_env.flow.refinements.dbm,
                         self.ast(env.ctx.file).expr(*body).span,
                     );
-                    let mut ty = self.expr(&mut arm_env, *body, expected);
+                    let mut ty = self.value_expr(&mut arm_env, *body, expected);
                     if static_meta {
                         if let Some(exp) = expected {
                             ty = self.reabstract_refined_ty(env, &arm_env, &ty, exp);
@@ -675,7 +675,7 @@ impl Checker<'_> {
                         self.ast(env.ctx.file).expr(*body).span,
                     );
                     arm_env.flags.checking_fn_tail = check_tail;
-                    let mut ty = self.expr(&mut arm_env, *body, expected);
+                    let mut ty = self.value_expr(&mut arm_env, *body, expected);
                     if static_meta {
                         if let Some(exp) = expected {
                             ty = self.reabstract_refined_ty(env, &arm_env, &ty, exp);

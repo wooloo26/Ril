@@ -975,7 +975,7 @@ impl Checker<'_> {
                 self.error(Code::E0406, arg_span, "tuple payload must be plain");
             }
             let elem_expected = expected_elems.as_ref().and_then(|e| e.get(i));
-            let ty = self.expr(env, arg.value, elem_expected.map(|m| &m.ty));
+            let ty = self.value_expr(env, arg.value, elem_expected.map(|m| &m.ty));
             if !env.flags.shadow
                 && let Some(m) = elem_expected
                 && Self::ty_contains_refinement(&self.normalize(&m.ty))

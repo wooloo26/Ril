@@ -33,7 +33,7 @@ pub(crate) struct ExprCheckCtx<'a> {
 
 impl Checker<'_> {
     pub(super) fn expect(&mut self, env: &mut Env, expr: ExprId, expected: &Ty) -> Ty {
-        let found = self.expr(env, expr, Some(expected));
+        let found = self.value_expr(env, expr, Some(expected));
         self.require(
             env,
             self.ast(env.ctx.file).expr(expr).span,
@@ -151,13 +151,15 @@ impl Checker<'_> {
             Expr::Cast { value, target } => {
                 let target = self.type_expr(env, *target);
                 let relied = self.expr_may_rely_on_expected(env, *value);
-                let actual = self.expr(env, *value, Some(&target));
+                // An ascription checks an existing sum. Let the operand
+                // establish its own sum before checking a spread target,
+                // including when the operand contains conditional branches.
+                let hint = (!self.has_sum_spread(&target)).then_some(&target);
+                let actual = self.expr(env, *value, hint);
                 if relied && !env.flags.shadow {
                     self.proofs.cast_relied_on_expected.insert(span);
                 }
-                if !self.sum_subset(env, &actual, &target) {
-                    self.require(env, span, &actual, &target);
-                }
+                self.require(env, span, &actual, &target);
                 if !env.flags.shadow
                     && matches!(self.normalize(&target), Ty::Refined(..) | Ty::Literal(_))
                 {
@@ -463,7 +465,7 @@ impl Checker<'_> {
                         Some(Ty::Tuple(known)) => known.get(position),
                         _ => None,
                     };
-                    let ty = self.expr(env, item, member.map(|m| &m.ty));
+                    let ty = self.value_expr(env, item, member.map(|m| &m.ty));
                     if !env.flags.shadow
                         && let Some(m) = member
                         && matches!(self.normalize(&m.ty), Ty::Refined(..) | Ty::Literal(_))

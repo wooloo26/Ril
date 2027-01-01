@@ -173,7 +173,9 @@ impl Checker<'_> {
             .expected_return
             .as_ref()
             .map(|t| crate::subst::substitute(t, &env.generics.values));
-        let actual = value.map_or(Ty::Unit, |value| self.expr(env, value, target.as_ref()));
+        let actual = value.map_or(Ty::Unit, |value| {
+            self.value_expr(env, value, target.as_ref())
+        });
         if env.fn_ctx.return_scope.is_some_and(|scope| {
             self.exposes_type(&actual, |id| {
                 let name = self.hir.definition(id).name.span;

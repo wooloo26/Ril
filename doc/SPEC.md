@@ -824,20 +824,20 @@ fn handle_err(err: ApiErr) -> (int, str) {
     }
 }
 
-fn widen_demo(e: DbErr) -> ApiErr { e as ApiErr } -- OK: DbErr <= ApiErr
+fn widen_demo(e: DbErr) -> ApiErr { e }
 ```
 
 - **Spread checks**: Fails `E0306` on non-sum, `E0308` on sealed/open sum, `E0313` on cycles, and `E0210` on conflicting payload shapes for the same tag (including unit `Ping` vs unit-payload `Ping()`); identical tags with equivalent payloads deduplicate cleanly.
 - **Three inclusion operations** (when $Sub \preceq_{\text{sum}} Sup$):
   1. **Prefix `^` widening**: `^sub_res` widens `Err(sub_err)` to `Sup` in a function returning `!<T, Sup>`.
-  2. **Explicit widening (`e as Sup`)**: Re-wraps `Sub` into `Sup` (`E0301` otherwise).
+  2. **Contextual widening** applies at value boundaries with a known target sum. Typed bindings, assignment right-hand sides, arguments, return values, branches, tuple and record members, and constructor payloads such as `Err(e)` can receive a visible subset. Without a target the value retains its source type. An explicit `as` cannot widen a sum. Mutable aliases remain invariant. Unrelated sums, even with identical variants, are incompatible (`E0301`).
   3. **Pattern subset matching (`Sub as binder`, `Sub`)**: Matches any variant belonging to `Sub` (with or without re-wrapping into `binder`).
 
-| Source authority of `e` | Subset re-wrap (`Sub as x` / `e as Sup`) provenance rule |
+| Source authority of `e` | Subset pattern or contextual widening provenance rule |
 | :--- | :--- |
 | Deeply immutable `e` (or immutable-only payloads) | Produces an ordinary deeply immutable value |
 | `new`-qualified | Preserves unbound `new` qualification on the target sum |
-| Shared writable `^mut` (with mutable payload members) | Requires `^mut` marker (`Sub as ^mut x` / `(^mut e) as Sup`, `E0510`); returning records `-> new(^mut src)` |
+| Shared writable `^mut` (with mutable payload members) | Requires a `^mut` marker (`Sub as ^mut x` or `^mut e`, `E0510`). Returning records `-> new(^mut src)` |
 | `ref` / `mut` access (with live/mutable payload members) | Scoped access bounded by source's valid scope; forbids persistent `let ref` (`E0531`) and root `-> ref(src)` (`E0545`); contained return records `-> new(ref src)` |
 
 ### Nominal Types, Type Aliases, and Representation Visibility

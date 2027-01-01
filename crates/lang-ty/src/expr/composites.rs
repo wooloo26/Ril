@@ -605,7 +605,7 @@ impl Checker<'_> {
                 provided.insert(field.name.value.clone());
                 continue;
             }
-            let ty = self.expr(env, field.expression, found.as_ref().map(|m| &m.ty));
+            let ty = self.value_expr(env, field.expression, found.as_ref().map(|m| &m.ty));
             if let Some(val_expr) = field.explicit_value() {
                 if let Some(p) = self.resolve_place(env, val_expr) {
                     val_bounds.insert(
@@ -1091,7 +1091,7 @@ impl Checker<'_> {
             } else {
                 None
             };
-            let ty = self.expr(&mut local, value, field_expected.as_ref());
+            let ty = self.value_expr(&mut local, value, field_expected.as_ref());
             env.merge_effects_from(&local);
             if has_schema {
                 if let Some(found) = required.get_mut(&key) {
@@ -1194,7 +1194,7 @@ impl Checker<'_> {
                 Some(Ty::Tuple(known)) => known.get(position),
                 _ => None,
             };
-            let ty = self.expr(&mut local, value, member.map(|m| &m.ty));
+            let ty = self.value_expr(&mut local, value, member.map(|m| &m.ty));
             env.merge_effects_from(&local);
             let mode = member.map_or(MemberMode::PLAIN, |m| {
                 self.literal_element(env, Some(value), m).mode

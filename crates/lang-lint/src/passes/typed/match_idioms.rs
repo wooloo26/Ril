@@ -90,21 +90,17 @@ fn is_err_return_arm(
     else {
         return false;
     };
-    let expression = ast.expr(argument.value);
-    if let Expr::Cast { value, .. } = expression.value {
-        // A checked cast between different sums witnesses the same inclusion
-        // used by propagation. A helper call or a new payload has no such proof.
-        let (Ty::Adt(source), Ty::Adt(target)) = (source_error, target_error) else {
-            return false;
-        };
-        return source.kind == lang_ty::AdtKind::Sum
-            && target.kind == lang_ty::AdtKind::Sum
-            && source.definition != target.definition
-            && typed.types.get(&expression.span) == Some(target_error)
-            && typed.types.get(&ast.expr(value).span) == Some(source_error)
-            && is_path_name(ast, value, &err_name);
+    if !is_path_name(ast, argument.value, &err_name) {
+        return false;
     }
-    source_error == target_error && is_path_name(ast, argument.value, &err_name)
+    // A checked, unchanged error binding can reach the other sum only
+    // through the same inclusion relation used by propagation.
+    source_error == target_error
+        || matches!((source_error, target_error), (Ty::Adt(source), Ty::Adt(target))
+            if source.kind == lang_ty::AdtKind::Sum
+                && target.kind == lang_ty::AdtKind::Sum
+                && source.definition != target.definition
+                && typed.types.get(&ast.expr(argument.value).span) == Some(source_error))
 }
 
 fn is_none_return_arm(ast: &Ast, pat_id: lang_syntax::syntax::PatternId, body_id: ExprId) -> bool {

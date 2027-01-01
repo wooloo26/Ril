@@ -1074,8 +1074,8 @@ fn status(value: Failure) -> int {
     }
 }
 fn main() -> () {
-    assert(status(Network::Timeout(17) as Failure) == 17)
-    assert(status(Account::Invalid as Failure) == 2)
+    assert(status(Network::Timeout(17)) == 17)
+    assert(status(Account::Invalid) == 2)
     assert(status(Failure::Other) == 3)
 }
 

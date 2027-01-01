@@ -5,7 +5,6 @@
 -- (`http/wire`, `http/mime`, `http/sse`, `http/client`, `http/server`, `http/ws`) are imported
 -- directly on demand.
 
-use std/net
 use std/number_text
 use tls
 
@@ -191,11 +190,6 @@ pub fn message(error: Error) -> str {
         Error::UnsupportedFeature(msg) -> "unsupported HTTP feature: {msg}"
         Tls::Error as tls_err -> Tls::message(tls_err)
     }
-}
-
--- Widens a `Net::Error` into an `Http::Error` result.
-pub fn fail_net<T>(err: Net::Error) -> !<T, Error> {
-    Err(err as Error)
 }
 
 -- ASCII lowercase conversion for HTTP header names and schemes.

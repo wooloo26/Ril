@@ -40,18 +40,22 @@ impl Checker<'_> {
                 .iter()
                 .map(|ty| self.normalize(ty))
                 .collect::<Vec<_>>();
+            // A concrete tail Result also supplies an error target. All
+            // propagated errors must fit it, even when none has that type.
+            if let Some((_, error)) = result.as_result(self.hir)
+                && matches!(error, Ty::Adt(_))
+                && !self.contains_infer(error)
+            {
+                errors.push(error.clone());
+            }
             let mut greatest = None;
-            // A candidate must dominate every error originating at a propagation site.
-            // Distinct nominal types with equal tag sets are still separate candidates.
-            while let Some(candidate) = errors.pop() {
-                if exits.errors.iter().all(|ty| {
-                    let ty = self.normalize(ty);
-                    ty == candidate || self.sum_subset(env, &ty, &candidate)
-                }) {
-                    if greatest
-                        .as_ref()
-                        .is_some_and(|previous| previous != &candidate)
-                    {
+            // Distinct nominal types with equal tag sets are separate candidates.
+            for candidate in &errors {
+                if errors
+                    .iter()
+                    .all(|ty| ty == candidate || self.sum_subset(env, ty, candidate))
+                {
+                    if greatest.is_some_and(|previous| previous != candidate) {
                         greatest = None;
                         break;
                     }
@@ -60,7 +64,7 @@ impl Checker<'_> {
             }
             if let Some(error) = greatest {
                 let fresh = self.fresh();
-                let target = self.make_result(fresh, error);
+                let target = self.make_result(fresh, error.clone());
                 if self.fits(env, &result, &target) {
                     return self.normalize(&target);
                 }
@@ -468,7 +472,7 @@ impl Checker<'_> {
                 .as_ref()
                 .is_some_and(|t| Self::ty_contains_refinement(&self.normalize(t)));
         local.flags.checking_fn_tail = result_has_refinement;
-        let result = self.expr(&mut local, body, target.as_ref());
+        let result = self.value_expr(&mut local, body, target.as_ref());
         local.flags.checking_fn_tail = false;
         // Pack/Unpack: verify all unpacked mutable-invariant objects (closure params and captured
         // outer mutable bindings) before exiting the closure body.

@@ -190,10 +190,7 @@ fn http_server_range_etag_sse_and_https_client_over_simulated_net() -> () {
                         defer Net::Tcp::close_listener(listener)
                         -- Handle 4 sequential client connections: Range 206, Range 416, ETag 304, SSE stream.
                         per 0..4 {
-                            let (conn, _) = match Net::Tcp::accept(ref listener) {
-                                Ok(pair) -> pair
-                                Err(e) -> return Http::fail_net<()>(e)
-                            }
+                            let (conn, _) = ^Net::Tcp::accept(ref listener)
                             ^Server::serve_connection(
                                 conn,
                                 \req, ref tcp, mut w ->
@@ -340,10 +337,7 @@ fn http_ws_rfc6455_vectors_and_full_duplex_wss_over_simulated_net() -> () {
                 let (srv_res, cli_res) = Task::join((
                     \-> {
                         defer Net::Tcp::close_listener(listener)
-                        let (conn, _) = match Net::Tcp::accept(ref listener) {
-                            Ok(pair) -> pair
-                            Err(e) -> return Http::fail_net<[]str>(e)
-                        }
+                        let (conn, _) = ^Net::Tcp::accept(ref listener)
                         Ws::accept(
                             conn,
                             \req_head, tx, rx -> {
@@ -438,10 +432,7 @@ fn http_https_staged_client_with_timeout_over_simulated_net() -> () {
                 let (srv_res, cli_res) = Task::join((
                     \-> {
                         defer Net::Tcp::close_listener(listener)
-                        let (conn, _) = match Net::Tcp::accept(ref listener) {
-                            Ok(pair) -> pair
-                            Err(e) -> return Http::fail_net<()>(e)
-                        }
+                        let (conn, _) = ^Net::Tcp::accept(ref listener)
                         let mut stream = ^Tls::Stream::accept(
                             conn,
                             Tls::ServerConfig::(.{
@@ -529,9 +520,7 @@ fn http_response_framing_at_peer_eof() -> () {
                         per 0..2 {
                             let (_, truncated) = Test::expect_ok(Client::send_request(url))
                             let error = Test::expect_err(Client::StreamBody::read_all(truncated))
-                            let expected = Test::expect_err(Http::fail_net<bytes>(
-                                Net::Error::UnexpectedEof
-                            ))
+                            let expected: Http::Error = Net::Error::UnexpectedEof
                             Test::assert_eq(error, expected)
                         }
                     },

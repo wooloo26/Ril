@@ -216,7 +216,7 @@ fn name(value: More) -> str {
 }
 fn main() -> () {
     assert(name(More::Finished) == "Finished")
-    assert(name(State::Running(42) as More) == "Running")
+    assert(name(State::Running(42)) == "Running")
 }
 
 -- @case template_callback_preserves_expression_boundary run-pass backend=both

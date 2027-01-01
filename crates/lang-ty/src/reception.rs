@@ -19,8 +19,38 @@ pub struct Adjustment {
 }
 
 impl Checker<'_> {
+    /// At a value boundary a known, visible enclosing sum may receive one
+    /// of its subsets. Keep the expression's own type and provenance in
+    /// the typed tree. The receiver sees the enclosing sum, with its outer
+    /// refinement still to be proved. Storage and signature compatibility
+    /// continue to use ordinary type equality and subtyping.
+    pub(super) fn value_expr(
+        &mut self,
+        env: &mut Env,
+        expression: ExprId,
+        expected: Option<&Ty>,
+    ) -> Ty {
+        let actual = self.expr(env, expression, expected);
+        if let Some(expected) = expected
+            && matches!(actual.base_ty(), Ty::Adt(_) | Ty::Infer(_))
+            && matches!(expected.base_ty(), Ty::Adt(_) | Ty::Infer(_))
+        {
+            let from = self.normalize(&actual);
+            let to = self.normalize(expected);
+            if let (Ty::Adt(source), Ty::Adt(target)) = (from.base_ty(), to.base_ty())
+                && source.definition != target.definition
+                && (self.sum_subset(env, from.base_ty(), to.base_ty())
+                    || self.infer_sum_subset(env, from.base_ty(), target))
+                && (!self.is_must_consume_ty(env, &from) || self.is_must_consume_ty(env, &to))
+            {
+                return to.base_ty().clone();
+            }
+        }
+        actual
+    }
+
     pub(super) fn receive(&mut self, env: &mut Env, expression: ExprId, expected: &Ty) -> Ty {
-        let actual = self.expr(env, expression, Some(expected));
+        let actual = self.value_expr(env, expression, Some(expected));
         if self.fits(env, &actual, expected) {
             return actual;
         }

@@ -299,6 +299,8 @@ impl Checker<'_> {
                             checker.ast(env.ctx.file).ty(*ty_id).value.clone()
                     {
                         checker.quote_field_entity(env, base, &field, arg_span)
+                    } else if matches!(effective_mode, Mode::Plain | Mode::Ref | Mode::New) {
+                        checker.value_expr(env, arg.value, Some(&param_ty))
                     } else {
                         checker.expr(env, arg.value, Some(&param_ty))
                     };

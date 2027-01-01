@@ -2425,3 +2425,37 @@ pub fn state() -> StateTags { StateTags::Running }
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
     Ok(())
 }
+
+#[test]
+fn sum_widening_checks_spreads_and_visibility_across_interfaces() -> Result<(), String> {
+    let library = lib_package(
+        r"
+pub type sum Network { Closed }
+pub type sum Transport { ..Network; Disconnected }
+pub type sum Error { ..Transport; Other }
+pub type(sub) sum Hidden { ..Network; Additional }
+pub type sum Unrelated { Closed }
+",
+    );
+    let interface = Driver.interface(&library).map_err(|e| format!("{e:?}"))?;
+    let wire = interface.encode().map_err(|e| e.to_string())?;
+    let check = |target: &str| {
+        let mut consumer = bin_package(&format!(
+            "use dep/lib\nfn receive(error: Lib::Network) -> !<int, Lib::{target}> {{ Err(error) }}\nfn main() -> () {{}}\n"
+        ));
+        consumer.insert("dep/lib.rili".into(), wire.clone());
+        Driver.check(&consumer, Stage::Access).result.diagnostics
+    };
+    let valid = check("Error");
+    assert!(valid.is_empty(), "{valid:?}");
+    for target in ["Hidden", "Unrelated"] {
+        let errors = check(target);
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.code == Some(lang_source::diag::Code::E0301)),
+            "{target} produced {errors:?}"
+        );
+    }
+    Ok(())
+}

@@ -37,7 +37,7 @@ ref fn tcp_write_all(ref tcp: Net::TcpStream, data: bytes) @Net::Tcp -> !<(), Ht
         let rem = total - pos
         let n = ^Net::Tcp::write_slice(ref tcp, data, pos, rem)
         if n == 0 {
-            return Http::fail_net(Net::Error::BrokenPipe)
+            return Err(Net::Error::BrokenPipe)
         }
         let step = if n > rem { rem } else { n }
         pos += step
@@ -108,7 +108,7 @@ mut fn drive_client_tls_handshake(
                 }
                 let chunk = ^Net::Tcp::read(ref tcp, 16384)
                 if len(chunk) == 0 {
-                    return Http::fail_net(Net::Error::UnexpectedEof)
+                    return Err(Net::Error::UnexpectedEof)
                 }
                 let fed = ^Tls::Session::feed_ciphertext(ref sess, chunk)
                 if len(fed._.ciphertext_out) > 0 {
@@ -193,7 +193,7 @@ pub sub StreamBody {
                 return Ok()
             }
             if state._.peer_closed {
-                return Http::fail_net(Net::Error::UnexpectedEof)
+                return Err(Net::Error::UnexpectedEof)
             }
             let raw = if len(state._.initial) > 0 {
                 let initial = state._.initial
@@ -379,7 +379,7 @@ pub fn send_request(
                     Array::push(mut rx, byte)
                 }
                 if len(chunk) == 0 && peer_closed {
-                    return Http::fail_net(Net::Error::UnexpectedEof)
+                    return Err(Net::Error::UnexpectedEof)
                 }
                 recur()
             }

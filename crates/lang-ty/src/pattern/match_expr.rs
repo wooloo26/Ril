@@ -58,7 +58,7 @@ impl Checker<'_> {
         contracts: &ArmResults,
     ) -> Ty {
         let Some(outputs) = contracts.get(&body) else {
-            return self.expr(env, body, expected);
+            return self.value_expr(env, body, expected);
         };
         let results: Vec<_> = outputs
             .iter()

@@ -511,7 +511,7 @@ pub fn send(tx: WsSender, msg: Message) @Sync -> !<(), Http::Error> {
     if queue_push(tx._.driver_q, DriverEvent::SendMsg(msg)) {
         Ok()
     } else {
-        Http::fail_net(Net::Error::Closed)
+        Err(Net::Error::Closed)
     }
 }
 
@@ -550,7 +550,7 @@ ref fn write_half_all(ref writer: Net::TcpWriter, data: bytes) @Net::Tcp -> !<()
         let rem = total - pos
         let n = ^Net::Tcp::write_half_slice(ref writer, data, pos, rem)
         if n == 0 {
-            return Http::fail_net(Net::Error::BrokenPipe)
+            return Err(Net::Error::BrokenPipe)
         }
         let step = if n > rem { rem } else { n }
         pos += step
@@ -667,7 +667,7 @@ fn run_driver_session<T, @E>(
                     recur()
                 }
                 Err(error) -> {
-                    queue_push(reader_q, DriverEvent::NetErr(error as Http::Error))
+                    queue_push(reader_q, DriverEvent::NetErr(error))
                     leave
                 }
             }
@@ -786,7 +786,7 @@ ref fn tcp_write_all_stream(ref tcp: Net::TcpStream, data: bytes) @Net::Tcp -> !
         let rem = total - pos
         let n = ^Net::Tcp::write_slice(ref tcp, data, pos, rem)
         if n == 0 {
-            return Http::fail_net(Net::Error::BrokenPipe)
+            return Err(Net::Error::BrokenPipe)
         }
         let step = if n > rem { rem } else { n }
         pos += step
@@ -813,7 +813,7 @@ mut fn drive_tls_handshake_on_tcp(
         }
         let chunk = ^Net::Tcp::read(ref tcp, 16384)
         if len(chunk) == 0 {
-            return Http::fail_net(Net::Error::UnexpectedEof)
+            return Err(Net::Error::UnexpectedEof)
         }
         let fed = ^Tls::Session::feed_ciphertext(ref sess, chunk)
         if len(fed._.ciphertext_out) > 0 {
@@ -935,7 +935,7 @@ pub fn connect<T, @E>(
             None -> {
                 let raw = ^Net::Tcp::read(ref tcp, 8192)
                 if len(raw) == 0 {
-                    return Http::fail_net(Net::Error::UnexpectedEof)
+                    return Err(Net::Error::UnexpectedEof)
                 }
                 let plain = ^stream_feed_driver_tls(ref tcp, ref tls_opt, raw)
                 per plain as byte {
@@ -994,7 +994,7 @@ pub fn accept<T, @E>(
             None -> {
                 let raw = ^Net::Tcp::read(ref tcp, 8192)
                 if len(raw) == 0 {
-                    return Http::fail_net(Net::Error::UnexpectedEof)
+                    return Err(Net::Error::UnexpectedEof)
                 }
                 let plain = ^stream_feed_driver_tls(ref tcp, ref tls_opt, raw)
                 per plain as byte {

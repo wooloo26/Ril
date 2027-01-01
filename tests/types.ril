@@ -263,7 +263,7 @@ where
 -- @case same_tags_without_spread_do_not_imply_inclusion compile-fail E0301
 type sum Small { SharedTag }
 type sum Large { SharedTag; DistinctTag }
-fn widen(value: Small) -> Large { value as Large }
+fn widen(value: Small) -> Large { value }
 
 -- @case grouping_ends_optional_navigation compile-fail E0337
 type Route = .{ pair: (str, int) }

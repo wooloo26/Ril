@@ -122,12 +122,9 @@ ref fn tcp_write_all(ref tcp: Net::TcpStream, data: bytes) @Net::Tcp -> !<(), Ht
             leave
         }
         let rem = total - pos
-        let n = match Net::Tcp::write_slice(ref tcp, data, pos, rem) {
-            Ok(k) -> k
-            Err(e) -> return Http::fail_net(e)
-        }
+        let n = ^Net::Tcp::write_slice(ref tcp, data, pos, rem)
         if n == 0 {
-            return Http::fail_net(Net::Error::BrokenPipe)
+            return Err(Net::Error::BrokenPipe)
         }
         let step = if n > rem { rem } else { n }
         pos += step
@@ -451,15 +448,12 @@ mut fn read_request_from_buf(
                 leave
             }
             None -> {
-                let chunk = match Net::Tcp::read(ref tcp, 8192) {
-                    Ok(c) -> c
-                    Err(e) -> return Http::fail_net(e)
-                }
+                let chunk = ^Net::Tcp::read(ref tcp, 8192)
                 if len(chunk) == 0 {
                     if len(ref buf) == 0 {
                         return Ok(None)
                     }
-                    return Http::fail_net(Net::Error::UnexpectedEof)
+                    return Err(Net::Error::UnexpectedEof)
                 }
                 per chunk as byte {
                     Array::push(mut buf, byte)
@@ -483,12 +477,9 @@ mut fn read_request_from_buf(
                 if len(ref buf) >= need {
                     leave
                 }
-                let chunk = match Net::Tcp::read(ref tcp, 16384) {
-                    Ok(c) -> c
-                    Err(e) -> return Http::fail_net(e)
-                }
+                let chunk = ^Net::Tcp::read(ref tcp, 16384)
                 if len(chunk) == 0 {
-                    return Http::fail_net(Net::Error::UnexpectedEof)
+                    return Err(Net::Error::UnexpectedEof)
                 }
                 per chunk as byte {
                     Array::push(mut buf, byte)
@@ -518,12 +509,9 @@ mut fn read_request_from_buf(
                 if done {
                     leave
                 }
-                let chunk = match Net::Tcp::read(ref tcp, 16384) {
-                    Ok(c) -> c
-                    Err(e) -> return Http::fail_net(e)
-                }
+                let chunk = ^Net::Tcp::read(ref tcp, 16384)
                 if len(chunk) == 0 {
-                    return Http::fail_net(Net::Error::UnexpectedEof)
+                    return Err(Net::Error::UnexpectedEof)
                 }
                 let (part, is_done) = ^Wire::ChunkedDecoder::feed(mut dec, chunk)
                 if len(part) > 0 {
@@ -612,10 +600,7 @@ pub ref fn serve<@E>(
             Some(n) -> if n == 0 { leave } else { Some(n - 1) }
             None -> None
         }
-        let (conn, _) = match Net::Tcp::accept(ref listener) {
-            Ok(pair) -> pair
-            Err(err) -> return Http::fail_net(err)
-        }
+        let (conn, _) = ^Net::Tcp::accept(ref listener)
         Task::spawn(mut scope, \-> {
             Result::ignore(serve_connection(conn, handler, limits))
         })

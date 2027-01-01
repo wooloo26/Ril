@@ -1,4 +1,7 @@
-use std::collections::{BTreeMap, HashSet};
+use std::{
+    collections::{BTreeMap, HashSet},
+    sync::Arc,
+};
 
 use lang_hir::DefinitionId;
 use lang_source::{diag::Code, span::Span};
@@ -15,21 +18,45 @@ impl<'a> Checker<'a> {
         else {
             return false;
         };
-        self.sum_includes(env, &actual, &target, &mut HashSet::new())
+        self.any_included_sum(env, &target, &mut HashSet::new(), &mut |candidate| {
+            actual.definition == candidate.definition && actual.arguments == candidate.arguments
+        })
     }
 
-    fn sum_includes(
+    /// A payload-free constructor may leave type arguments unknown. Infer
+    /// those only if all paths through the target agree on one instantiation.
+    pub(crate) fn infer_sum_subset(&mut self, env: &Env, source: &Ty, target: &Arc<Adt>) -> bool {
+        let Ty::Adt(actual) = source else {
+            return false;
+        };
+        if !self.contains_infer(source) {
+            return false;
+        }
+        let mut found = None;
+        let ambiguous = self.any_included_sum(env, target, &mut HashSet::new(), &mut |candidate| {
+            if actual.definition == candidate.definition {
+                if let Some(previous) = &found {
+                    return previous != candidate;
+                }
+                found = Some(Arc::clone(candidate));
+            }
+            false
+        });
+        !ambiguous && found.is_some_and(|candidate| self.equiv(env, source, &Ty::Adt(candidate)))
+    }
+
+    fn any_included_sum(
         &mut self,
         env: &Env,
-        actual: &Adt,
-        target: &Adt,
+        target: &Arc<Adt>,
         active: &mut HashSet<DefinitionId>,
+        predicate: &mut impl FnMut(&Arc<Adt>) -> bool,
     ) -> bool {
         if target.kind != AdtKind::Sum {
             return false;
         }
-        if actual.definition == target.definition {
-            return actual.arguments == target.arguments;
+        if predicate(target) {
+            return true;
         }
         if !target.is_payload_accessible_in(self.hir, env.ctx.scope)
             || !active.insert(target.definition)
@@ -45,11 +72,17 @@ impl<'a> Checker<'a> {
                 let Ty::Adt(subset) = self.type_expr(&mut local, *ty) else {
                     return false;
                 };
-                self.sum_includes(&local, actual, &subset, active)
+                self.any_included_sum(env, &subset, active, predicate)
             })
         });
         active.remove(&target.definition);
         includes
+    }
+
+    pub(super) fn has_sum_spread(&self, ty: &Ty) -> bool {
+        matches!(ty.base_ty(), Ty::Adt(adt) if adt.kind == AdtKind::Sum
+            && self.sum_declaration(adt).is_some_and(|variants|
+                variants.iter().any(|variant| matches!(variant, syntax::Variant::Spread(_)))))
     }
 
     fn sum_declaration(&self, adt: &Adt) -> Option<&'a [syntax::Variant]> {
