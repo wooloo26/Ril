@@ -102,11 +102,30 @@ fn main() -> () {
 
 #[test]
 fn an_unresolved_macro_name_cannot_capture_the_callers_function() -> Result<(), String> {
-    let provider = "pub quote fn missing() -> int { caller_only() }";
+    let mut library = VirtualPackage::new(Unit::Lib);
+    library.entry = "pkg/wire.ril".into();
+    let invalid = "pub quote fn missing() -> int { caller_only() }";
+    library.insert(library.entry.clone(), invalid.as_bytes().to_vec());
+    let Err(errors) = Driver.interface(&library) else {
+        return Err("an invalid template cannot be published".into());
+    };
+    assert!(
+        errors.iter().any(|issue| issue.code == Some(Code::E0204)
+            && issue
+                .primary
+                .is_some_and(|span| invalid.get(span.start..span.end) == Some("caller_only"))),
+        "{errors:?}"
+    );
+
+    // A static selection depends on the importing call. Its free name must
+    // still be resolved in the provider in both source and interface mode.
+    let provider = r"pub meta fn missing(enabled: bool) -> quote<int> {
+        if enabled { quote(caller_only()) } else { quote(0) }
+    }";
     let client = r"
 use protocol::(missing)
 fn caller_only() -> int { 42 }
-fn main() -> () { let _ = macro(missing()) }
+fn main() -> () { let _ = macro(missing(true)) }
 ";
     for package in consumers(provider, client)? {
         let diagnostics = Driver.check(&package, Stage::Access).result.diagnostics;

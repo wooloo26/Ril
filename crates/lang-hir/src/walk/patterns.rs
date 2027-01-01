@@ -117,6 +117,11 @@ impl Walk<'_> {
                     self.expr(*e);
                 }
             }
+            Pattern::Macro(_)
+                if self
+                    .program
+                    .file(self.ast.pattern(id).span.file)
+                    .expansion_failed => {}
             Pattern::Macro(_) => self.report(
                 Code::E0810,
                 self.ast.pattern(id).span,

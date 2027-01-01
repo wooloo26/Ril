@@ -612,7 +612,12 @@ impl Walk<'_> {
                     );
                 }
             }
-            Expr::Macro(_) => self.report(Code::E0810, node.span, "unexpanded macro expression"),
+            Expr::Macro(_) if !self.program.file(node.span.file).expansion_failed => self.report(
+                Code::E0810,
+                node.span,
+                "a quotation must be consumed during static generation",
+            ),
+            Expr::Macro(_) => {}
             Expr::Literal(_) | Expr::Unit | Expr::Hole => {}
         }
     }
