@@ -6,7 +6,7 @@ use patterns::{check_redundant_variant_parens_expr, walk_pattern_with_opts};
 use ranges::{check_manual_clone_via_extend, check_prefer_char_literal};
 pub(in crate::passes::typed) use ranges::{check_prefer_in_range, is_array_concat_of_place};
 
-use lang_hir::{DefinitionKind, Intrinsic};
+use lang_hir::Intrinsic;
 use lang_source::fix::{Fix, FixKind, FixSafety, TextEdit};
 use lang_syntax::syntax::{Expr, ExprId, LiteralKind, Mode, StringPart};
 use lang_ty::Ty;
@@ -16,9 +16,9 @@ use crate::{LintContext, passes::util::TypedEnv, registry};
 use super::{
     WalkFlags,
     util::{
-        colon_type_removal_span, extract_accessor_chain, format_condition_for_chain, is_bool_lit,
-        is_pure_non_panicking_cond, is_pure_syntactic, is_simple_place, is_zero_int,
-        may_contain_f64, needs_forwarding_closure, single_block_expr, unwrap_refined_ty,
+        can_forward_callable, colon_type_removal_span, extract_accessor_chain,
+        format_condition_for_chain, is_bool_lit, is_pure_non_panicking_cond, is_pure_syntactic,
+        is_simple_place, is_zero_int, may_contain_f64, single_block_expr, unwrap_refined_ty,
     },
 };
 
@@ -928,6 +928,11 @@ pub(in crate::passes::typed) fn walk_expr(
             // `redundant_closure`: `\-> f()`, `\x -> f(x)`, `\a, b -> f(a, b)` → `f`
             if empty_obligations
                 && ctx.may_fire(&registry::REDUNDANT_CLOSURE)
+                && obligations.forbids.is_empty()
+                && obligations.with_effects.is_empty()
+                && src
+                    .get(span.start..span.end)
+                    .is_some_and(|text| !text.contains("--"))
                 && params.iter().all(|p| {
                     p.mode == Mode::Plain
                         && p.ty.is_none()
@@ -957,23 +962,13 @@ pub(in crate::passes::typed) fn walk_expr(
                     .hir
                     .resolve(callee_p.span)
                     .and_then(|r| r.definition())
-                && typed.hir.operation_effect(def_id).is_none()
-                && let def = typed.hir.definition(def_id)
-                && def.kind == DefinitionKind::Function
-                && let Some(sig) = typed.callables.get(&def_id)
-                && sig.parameters.len() == params.len()
-                && sig
-                    .parameters
-                    .iter()
-                    .all(|sp| sp.mode == Mode::Plain && !sp.is_meta && !sp.optional)
-                && sig.preconditions.is_empty()
-                && !needs_forwarding_closure(
+                && can_forward_callable(
                     typed,
                     def_id,
-                    callee_p
-                        .segments
-                        .last()
-                        .is_some_and(|s| !s.arguments.is_empty()),
+                    callee_p,
+                    ast.expr(*callee).span,
+                    span,
+                    params.len(),
                 )
             {
                 let callee_txt = src

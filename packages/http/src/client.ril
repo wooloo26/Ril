@@ -19,12 +19,6 @@ pub type sum ConnTls {
     Secure(Tls::Session)
 }
 
-fn tls_err<T>(err: Tls::Error) -> !<T, Http::Error> {
-    let tmp: !<T, Tls::Error> = Err(err)
-    let v = ^tmp
-    Ok(v)
-}
-
 fn close_conn_tls(tls_opt: ConnTls) @Tls::Engine -> () {
     match tls_opt {
         ConnTls::Plain -> ()
@@ -41,10 +35,7 @@ ref fn tcp_write_all(ref tcp: Net::TcpStream, data: bytes) @Net::Tcp -> !<(), Ht
             leave
         }
         let rem = total - pos
-        let n = match Net::Tcp::write_slice(ref tcp, data, pos, rem) {
-            Ok(k) -> k
-            Err(e) -> return Http::fail_net(e)
-        }
+        let n = ^Net::Tcp::write_slice(ref tcp, data, pos, rem)
         if n == 0 {
             return Http::fail_net(Net::Error::BrokenPipe)
         }
@@ -66,10 +57,7 @@ ref fn conn_write_all(
     match ref tls_opt {
         ConnTls::Plain -> tcp_write_all(ref tcp, data)
         ConnTls::Secure(ref sess) -> {
-            let ct = match Tls::Session::write_plaintext(ref sess, data) {
-                Ok(c) -> c
-                Err(e) -> return tls_err(e)
-            }
+            let ct = ^Tls::Session::write_plaintext(ref sess, data)
             if len(ct) > 0 {
                 ^tcp_write_all(ref tcp, ct)
             }
@@ -83,20 +71,14 @@ ref fn conn_read_raw(
     ref tls_opt: ConnTls,
     max_bytes: Nat,
 ) @Net::Tcp @Tls::Engine -> !<(bytes, bool), Http::Error> {
-    let raw = match Net::Tcp::read(ref tcp, max_bytes) {
-        Ok(c) -> c
-        Err(e) -> return Http::fail_net(e)
-    }
+    let raw = ^Net::Tcp::read(ref tcp, max_bytes)
     if len(raw) == 0 {
         return Ok(bytes"", true)
     }
     match ref tls_opt {
         ConnTls::Plain -> Ok(raw, false)
         ConnTls::Secure(ref sess) -> {
-            let step = match Tls::Session::feed_ciphertext(ref sess, raw) {
-                Ok(s) -> s
-                Err(e) -> return tls_err(e)
-            }
+            let step = ^Tls::Session::feed_ciphertext(ref sess, raw)
             if len(step._.ciphertext_out) > 0 {
                 ^tcp_write_all(ref tcp, step._.ciphertext_out)
             }
@@ -114,10 +96,7 @@ mut fn drive_client_tls_handshake(
         ConnTls::Plain -> Ok()
         ConnTls::Secure(ref sess) ->
             loop @diverge {
-                let step = match Tls::Session::handshake_step(ref sess) {
-                    Ok(s) -> s
-                    Err(e) -> return tls_err(e)
-                }
+                let step = ^Tls::Session::handshake_step(ref sess)
                 if len(step._.ciphertext_out) > 0 {
                     ^tcp_write_all(ref tcp, step._.ciphertext_out)
                 }
@@ -127,17 +106,11 @@ mut fn drive_client_tls_handshake(
                 if step._.handshake_complete {
                     return Ok()
                 }
-                let chunk = match Net::Tcp::read(ref tcp, 16384) {
-                    Ok(c) -> c
-                    Err(e) -> return Http::fail_net(e)
-                }
+                let chunk = ^Net::Tcp::read(ref tcp, 16384)
                 if len(chunk) == 0 {
                     return Http::fail_net(Net::Error::UnexpectedEof)
                 }
-                let fed = match Tls::Session::feed_ciphertext(ref sess, chunk) {
-                    Ok(s) -> s
-                    Err(e) -> return tls_err(e)
-                }
+                let fed = ^Tls::Session::feed_ciphertext(ref sess, chunk)
                 if len(fed._.ciphertext_out) > 0 {
                     ^tcp_write_all(ref tcp, fed._.ciphertext_out)
                 }
@@ -336,18 +309,12 @@ pub fn send_request(
         other -> return Err(Http::Error::InvalidUrl("expected http or https scheme, got '{other}'"))
     }
     let addr = Net::SocketAddress::(.{ host: parsed._.host, port: parsed._.port })
-    let tcp = match Net::Tcp::connect(addr) {
-        Ok(s) -> s
-        Err(e) -> return Http::fail_net(e)
-    }
+    let tcp = ^Net::Tcp::connect(addr)
     defer? Net::Tcp::close_stream(tcp)
 
     let tls_opt = if use_tls {
         let cfg = tls_config ?? Tls::Config::(.{ server_name: parsed._.host, alpn: ["http/1.1"] })
-        let sess = match Tls::Session::create_client(cfg) {
-            Ok(s) -> s
-            Err(e) -> return tls_err(e)
-        }
+        let sess = ^Tls::Session::create_client(cfg)
         ConnTls::Secure(sess)
     } else {
         ConnTls::Plain

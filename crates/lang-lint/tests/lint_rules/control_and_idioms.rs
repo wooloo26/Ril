@@ -2149,6 +2149,10 @@ pub fn chained(p: ?Point) -> ?int {
     let n = match p |> get { Some(v) -> v; None -> return None }.x
     Some(n)
 }
+pub fn grouped(p: ?Point) -> ?int {
+    let n = match (p |> get) { Some(v) -> v; None -> return None }.x
+    Some(n)
+}
 pub fn direct(p: ?Point) -> ?Point {
     let a = match p { Some(v) -> v; None -> return None }
     let b = match get(Some(a)) { Some(v) -> v; None -> return None }
@@ -2159,17 +2163,18 @@ pub fn borrowed(p: ?Point) -> ?int {
     Some(item.x)
 }
 ";
-    let report = run(src, &LintConfig::default())?;
-    let hints: Vec<_> = report
+    let mut report = run(src, &LintConfig::default())?;
+    // Limit the raw edit list to this rule. The CLI resolves overlapping
+    // redundant_parens edits before applying changes.
+    report
         .diagnostics
-        .iter()
-        .filter(|d| d.rule == "manual_propagation")
-        .flat_map(|d| &d.help)
-        .collect();
+        .retain(|finding| finding.rule == "manual_propagation");
+    let hints: Vec<_> = report.diagnostics.iter().flat_map(|d| &d.help).collect();
     let expected = [
         "(^get(p))",
         "(^xs)",
         "(^f)",
+        "(^(p |> get))",
         "(^(p |> get))",
         "^p",
         "^get(Some(a))",
@@ -2183,5 +2188,123 @@ pub fn borrowed(p: ?Point) -> ?int {
             "{hints:?}"
         );
     }
+    let fixed = super::apply_safe_fixes(src, &report);
+    assert_eq!(fixed.matches("(^(p |> get)).x").count(), 2, "{fixed}");
+    for replacement in ["(^get(p))", "(^f)", "(^(p |> get))", "^p", "^get(Some(a))"] {
+        assert!(fixed.contains(replacement), "{fixed}");
+    }
+    // Keep the hint, but do not rewrite a writable array payload.
+    assert!(fixed.contains("match xs {"));
+    let second = run(&fixed, &LintConfig::default())?;
+    assert_eq!(super::apply_safe_fixes(&fixed, &second), fixed);
+    Ok(())
+}
+
+#[test]
+fn propagation_fixes_direct_error_widening_but_keeps_user_code() -> Result<(), String> {
+    let source = r#"
+pub type sum Network { Closed }
+pub type sum Failure { ..Network; Context(str) }
+fn preserve(error: Network) -> !<int, Failure> { Err(error as Failure) }
+
+pub fn widen(result: !<int, Network>) -> !<int, Failure> {
+    let number = match result {
+        Ok(value) -> value
+        Err(error) -> return Err(error as Failure)
+    }
+    Ok(number)
+}
+pub fn helper(result: !<int, Network>) -> !<int, Failure> {
+    let number = match result {
+        Ok(value) -> value
+        Err(error) -> return preserve(error)
+    }
+    Ok(number)
+}
+pub fn context(result: !<int, Network>) -> !<int, Failure> {
+    let number = match result {
+        Ok(value) -> value
+        Err(_) -> return Err(Failure::Context("closed"))
+    }
+    Ok(number)
+}
+pub fn observed(result: !<int, Network>, log: fn(Network) -> ()) -> !<int, Network> {
+    let number = match result {
+        Ok(value) -> value
+        Err(error) -> {
+            log(error)
+            return Err(error)
+        }
+    }
+    Ok(number)
+}
+pub fn commented(result: !<int, Network>) -> !<int, Network> {
+    let number = match result {
+        Ok(value) -> value
+        -- Preserve this explanation.
+        Err(error) -> return Err(error)
+    }
+    Ok(number)
+}
+pub fn nested(incoming: !<int, Network>) -> ?int {
+    let read: fn(!<int, Network>) -> !<int, Network> = \result -> {
+        let number = match result { Ok(value) -> value; Err(error) -> return Err(error) }
+        Ok(number)
+    }
+    Result::to_option(read(incoming))
+}
+"#;
+    let mut report = run(source, &LintConfig::default())?;
+    report
+        .diagnostics
+        .retain(|finding| finding.rule == "manual_propagation");
+    let fixed = super::apply_safe_fixes(source, &report);
+    assert_eq!(fixed.matches("let number = ^result").count(), 2, "{fixed}");
+    assert!(fixed.contains("return preserve(error)"));
+    assert!(fixed.contains("return Err(Failure::Context"));
+    assert!(fixed.contains("log(error)"));
+    assert!(fixed.contains("-- Preserve this explanation."));
+    let second = run(&fixed, &LintConfig::default())?;
+    assert!(
+        second
+            .diagnostics
+            .iter()
+            .all(|finding| finding.rule != "manual_propagation" || finding.fixes.is_empty())
+    );
+    Ok(())
+}
+
+#[test]
+fn redundant_closure_forwards_exact_sum_constructors_only() -> Result<(), String> {
+    let source = r"
+pub type sum Failure { Wire(str); Context(str, str); Restricted(1..10) }
+pub fn wrap_error(result: !<int, str>) -> !<int, Failure> {
+    result |> Result::map_error(\error -> Failure::Wire(error))
+}
+pub fn context(message: str, detail: str) -> Failure {
+    let wrap: fn(str) -> Failure = \error -> Failure::Context(message, error)
+    wrap(detail)
+}
+pub fn restricted(value: 1..10) -> Failure {
+    let wrap: fn(1..10) -> Failure = \number -> Failure::Restricted(number)
+    wrap(value)
+}
+";
+    let mut report = run(source, &LintConfig::default())?;
+    report
+        .diagnostics
+        .retain(|finding| finding.rule == "redundant_closure");
+    let fixed = super::apply_safe_fixes(source, &report);
+    assert_eq!(
+        fixed,
+        source.replace(r"\error -> Failure::Wire(error)", "Failure::Wire")
+    );
+    let second = run(&fixed, &LintConfig::default())?;
+    assert!(
+        !second
+            .diagnostics
+            .iter()
+            .any(|finding| finding.rule == "redundant_closure")
+    );
     Ok(())
 }

@@ -705,7 +705,7 @@ pub fn to_value<T>(val: T, omit_none: bool = false) -> !<Value, Error> {
         <f32> -> ^float_value(Float::to_f64(val))
         <f64> -> ^float_value(val)
         <str> -> Value::Str(val)
-        <bytes> -> Value::Str(Base64::encode(val) |> ^Result::map_error(\e -> Error::Base64(e)))
+        <bytes> -> Value::Str(Base64::encode(val) |> ^Result::map_error(Error::Base64))
         <()> -> Value::Null
         <Value> -> val
         <?let U> -> match val {

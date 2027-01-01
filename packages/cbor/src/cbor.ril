@@ -665,7 +665,7 @@ mut fn read_scalar(
             21 -> Ok(Value::Bool(true))
             22 | 23 -> Ok(Value::Null)
             _ -> {
-                let val = Wire::decode_float(ai, arg) |> ^Result::map_error(\e -> Error::Wire(e))
+                let val = Wire::decode_float(ai, arg) |> ^Result::map_error(Error::Wire)
                 Ok(Value::Float(val))
             }
         }
@@ -716,7 +716,7 @@ pub fn decode_value(data: bytes) -> !<Value, Error> {
     let mut frames: []ReadFrame = []
     let mut values: []Value = []
     per 0..len(data) {
-        let head = read_head_parts(mut r, data) |> ^Result::map_error(\e -> Error::Wire(e))
+        let head = read_head_parts(mut r, data) |> ^Result::map_error(Error::Wire)
         let major = head.major
         let arg = head_argument(head)
         if major == MAJOR_TAG { onward }

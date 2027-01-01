@@ -53,7 +53,13 @@ fn is_ctor_unit_identity_arm(
             }))
 }
 
-fn is_err_return_arm(ast: &Ast, pat_id: lang_syntax::syntax::PatternId, body_id: ExprId) -> bool {
+fn is_err_return_arm(
+    typed: &TypedProgram,
+    ast: &Ast,
+    pat_id: lang_syntax::syntax::PatternId,
+    body_id: ExprId,
+    source_error: &Ty,
+) -> bool {
     let Some(err_name) = single_ctor_binding_name(ast, pat_id, "Err") else {
         return false;
     };
@@ -68,11 +74,37 @@ fn is_err_return_arm(ast: &Ast, pat_id: lang_syntax::syntax::PatternId, body_id:
     let Expr::Call { callee, args } = &ast.expr(ret_val).value else {
         return false;
     };
-    is_ctor_path_name(ast, *callee, "Err")
-        && args.len() == 1
-        && args.first().is_some_and(|a| {
-            a.name.is_none() && a.mode == Mode::Plain && is_path_name(ast, a.value, &err_name)
-        })
+    let [argument] = args.as_slice() else {
+        return false;
+    };
+    if !is_ctor_path_name(ast, *callee, "Err")
+        || argument.name.is_some()
+        || argument.mode != Mode::Plain
+    {
+        return false;
+    }
+    let Some((_, target_error)) = typed
+        .types
+        .get(&ast.expr(ret_val).span)
+        .and_then(|ty| ty.as_result(&typed.hir))
+    else {
+        return false;
+    };
+    let expression = ast.expr(argument.value);
+    if let Expr::Cast { value, .. } = expression.value {
+        // A checked cast between different sums witnesses the same inclusion
+        // used by propagation. A helper call or a new payload has no such proof.
+        let (Ty::Adt(source), Ty::Adt(target)) = (source_error, target_error) else {
+            return false;
+        };
+        return source.kind == lang_ty::AdtKind::Sum
+            && target.kind == lang_ty::AdtKind::Sum
+            && source.definition != target.definition
+            && typed.types.get(&expression.span) == Some(target_error)
+            && typed.types.get(&ast.expr(value).span) == Some(source_error)
+            && is_path_name(ast, value, &err_name);
+    }
+    source_error == target_error && is_path_name(ast, argument.value, &err_name)
 }
 
 fn is_none_return_arm(ast: &Ast, pat_id: lang_syntax::syntax::PatternId, body_id: ExprId) -> bool {
@@ -107,11 +139,11 @@ pub(super) fn classify_manual_propagation(
         return None;
     };
     let scr_ty = typed.types.get(&ast.expr(scrutinee).span)?;
-    if let Some((ok_ty, _)) = scr_ty.as_result(&typed.hir) {
+    if let Some((ok_ty, error_ty)) = scr_ty.as_result(&typed.hir) {
         let ok_is_unit = matches!(unwrap_refined_ty(ok_ty), Ty::Unit);
         let fwd = is_ctor_unit_identity_arm(ast, a0_pat, a0_body, "Ok", ok_is_unit)
-            && is_err_return_arm(ast, a1_pat, a1_body);
-        let rev = is_err_return_arm(ast, a0_pat, a0_body)
+            && is_err_return_arm(typed, ast, a1_pat, a1_body, error_ty);
+        let rev = is_err_return_arm(typed, ast, a0_pat, a0_body, error_ty)
             && is_ctor_unit_identity_arm(ast, a1_pat, a1_body, "Ok", ok_is_unit);
         if fwd || rev {
             return Some(ManualPropagationKind::Result);
@@ -894,8 +926,39 @@ pub(super) fn check_match_idioms(
         if flags.postfix_base {
             replacement = format!("({replacement})");
         }
-        ctx.report(&registry::MANUAL_PROPAGATION, match_span, msg)
+        let finding = ctx
+            .report(&registry::MANUAL_PROPAGATION, match_span, msg)
             .with_help(format!("consider replacing with `{replacement}`"));
+        let payload = scr_ty.and_then(|ty| match kind {
+            ManualPropagationKind::Result if flags.in_fallible_fn => {
+                ty.as_result(&typed.hir).map(|(value, _)| value)
+            }
+            ManualPropagationKind::Option if flags.in_option_fn => ty.as_option(&typed.hir),
+            _ => None,
+        });
+        if !flags.in_meta_context
+            && let (Some(source), Some(payload)) = (scr_ty, payload)
+            && typed.types.get(&match_span) == Some(payload)
+            && typed.is_writable(source) == Some(false)
+            && !typed.is_must_consume(source)
+            && plain_cases.iter().all(|(pattern, _, _)| {
+                !matches!(&ast.pattern(*pattern).value,
+                    Pattern::Constructor(_, Some(items)) if items.iter().any(|item|
+                        matches!(&ast.pattern(*item).value, Pattern::Binding(storage, _) if !storage.is_plain())))
+            })
+            && src.get(match_span.start..match_span.end).is_some_and(|text| !text.contains("--"))
+        {
+            finding.with_fix(Fix {
+                id: format!("manual_propagation:{}:{}", file_id.0, match_span.start),
+                title: "Propagate with `^`".into(),
+                safety: FixSafety::Safe,
+                kind: FixKind::Lint,
+                is_preferred: true,
+                is_organize_imports: false,
+                edits: vec![TextEdit::new(match_span, replacement)],
+                delta: None,
+            });
+        }
     }
 
     // `match v { UnitCtor -> true; _ -> false }` → `v == UnitCtor` (and flipped → `v != UnitCtor`)

@@ -369,7 +369,7 @@ pub const MANUAL_PROPAGATION: LintDescriptor = LintDescriptor {
     default_level: LintLevel::Warn,
     stage: LintStage::Typed,
     summary: "Trivial `match` propagating `Err`/`None` can use prefix `^`",
-    fix_safety: None,
+    fix_safety: Some(FixSafety::Safe),
     tags: NO_TAGS,
     is_pedantic: false,
 };

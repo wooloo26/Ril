@@ -1,4 +1,4 @@
-use lang_source::span::FileId;
+use lang_source::span::{FileId, Span};
 use lang_syntax::syntax::{Ast, Expr, ExprId, LiteralKind, Mode, Pattern, StmtKind, StringPart};
 use lang_ty::{GenericValue, Ty, TypedProgram};
 
@@ -188,7 +188,77 @@ pub(super) fn extract_accessor_chain(
     }
 }
 
-pub(super) fn needs_forwarding_closure(
+pub(super) fn can_forward_callable(
+    typed: &TypedProgram,
+    definition: lang_hir::DefinitionId,
+    path: &lang_syntax::syntax::Path,
+    callee: Span,
+    closure: Span,
+    arity: usize,
+) -> bool {
+    let signature = match typed.hir.definition(definition).kind {
+        lang_hir::DefinitionKind::Function => {
+            let explicit = path
+                .segments
+                .last()
+                .is_some_and(|segment| !segment.arguments.is_empty());
+            if !typed.hir.is_module_level_fn(definition)
+                || typed.hir.operation_effect(definition).is_some()
+                || needs_forwarding_closure(typed, definition, explicit)
+            {
+                return false;
+            }
+            let Some(signature) = typed.callables.get(&definition) else {
+                return false;
+            };
+            signature
+        }
+        lang_hir::DefinitionKind::Variant(parent) => {
+            let (Some(Ty::Callable(constructor)), Some(Ty::Callable(wrapper))) =
+                (typed.types.get(&callee), typed.types.get(&closure))
+            else {
+                return false;
+            };
+            // A bare constructor must retain the exact input and output types.
+            // Leave generic inference, tuple packing and payload conversions alone.
+            let Ty::Adt(result) = &constructor.result else {
+                return false;
+            };
+            if result.definition != parent
+                || !result.arguments.is_empty()
+                || result.is_linear
+                || wrapper.result != constructor.result
+                // A generic mapper can infer `via` for an immutable result.
+                // With plain inputs and no live return path this is a plain value.
+                || !(wrapper.result_mode == Mode::Plain
+                    || wrapper.result_mode == Mode::Via
+                        && typed.is_writable(&wrapper.result) == Some(false))
+                || !wrapper.return_contained.is_empty()
+                || wrapper.parameters.len() != arity
+                || wrapper.parameters.iter().zip(&constructor.parameters).any(
+                    |(parameter, payload)| {
+                        parameter.mode != Mode::Plain || parameter.ty != payload.ty
+                    },
+                )
+            {
+                return false;
+            }
+            constructor
+        }
+        _ => return false,
+    };
+    signature.parameters.len() == arity
+        && signature.parameters.iter().all(|parameter| {
+            parameter.mode == Mode::Plain && !parameter.is_meta && !parameter.optional
+        })
+        && signature.result_mode == Mode::Plain
+        && signature.return_contained.is_empty()
+        && signature.preconditions.is_empty()
+        && !signature.is_with
+        && !signature.is_linear
+}
+
+fn needs_forwarding_closure(
     typed: &TypedProgram,
     def_id: lang_hir::DefinitionId,
     explicit_args: bool,

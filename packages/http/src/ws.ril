@@ -554,10 +554,7 @@ ref fn write_half_all(ref writer: Net::TcpWriter, data: bytes) @Net::Tcp -> !<()
             leave
         }
         let rem = total - pos
-        let n = match Net::Tcp::write_half_slice(ref writer, data, pos, rem) {
-            Ok(k) -> k
-            Err(e) -> return Http::fail_net(e)
-        }
+        let n = ^Net::Tcp::write_half_slice(ref writer, data, pos, rem)
         if n == 0 {
             return Http::fail_net(Net::Error::BrokenPipe)
         }
@@ -566,12 +563,6 @@ ref fn write_half_all(ref writer: Net::TcpWriter, data: bytes) @Net::Tcp -> !<()
         recur()
     }
     Ok()
-}
-
-fn tls_error_to_http<T>(err: Tls::Error) -> !<T, Http::Error> {
-    let tmp: !<T, Tls::Error> = Err(err)
-    let v = ^tmp
-    Ok(v)
 }
 
 -- Linear optional TLS session owned exclusively by the single WS/WSS driver fiber.
@@ -594,9 +585,9 @@ ref fn driver_send_wire(
 ) @Net::Tcp @Tls::Engine -> !<(), Http::Error> {
     match ref tls_opt {
         DriverTls::Plain -> write_half_all(ref tcp_w, wire)
-        DriverTls::Secure(ref sess) -> match Tls::Session::write_plaintext(ref sess, wire) {
-            Ok(ct) -> if len(ct) > 0 { write_half_all(ref tcp_w, ct) } else { Ok() }
-            Err(e) -> tls_error_to_http<()>(e)
+        DriverTls::Secure(ref sess) -> {
+            let ciphertext = ^Tls::Session::write_plaintext(ref sess, wire)
+            if len(ciphertext) > 0 { write_half_all(ref tcp_w, ciphertext) } else { Ok() }
         }
     }
 }
@@ -608,14 +599,12 @@ ref fn driver_feed_net(
 ) @Net::Tcp @Tls::Engine -> !<(bytes, bool), Http::Error> {
     match ref tls_opt {
         DriverTls::Plain -> Ok(raw, false)
-        DriverTls::Secure(ref sess) -> match Tls::Session::feed_ciphertext(ref sess, raw) {
-            Ok(step) -> {
-                if len(step._.ciphertext_out) > 0 {
-                    ^write_half_all(ref tcp_w, step._.ciphertext_out)
-                }
-                Ok(step._.plaintext_out, step._.peer_closed)
+        DriverTls::Secure(ref sess) -> {
+            let step = ^Tls::Session::feed_ciphertext(ref sess, raw)
+            if len(step._.ciphertext_out) > 0 {
+                ^write_half_all(ref tcp_w, step._.ciphertext_out)
             }
-            Err(e) -> tls_error_to_http<(bytes, bool)>(e)
+            Ok(step._.plaintext_out, step._.peer_closed)
         }
     }
 }
@@ -683,14 +672,8 @@ fn run_driver_session<T, @E>(
                     }
                     recur()
                 }
-                Err(e) -> {
-                    let err_res: !<(), Http::Error> = Http::fail_net(e)
-                    match err_res {
-                        Err(he) -> {
-                            let _ = queue_push(reader_q, DriverEvent::NetErr(he))
-                        }
-                        Ok() -> ()
-                    }
+                Err(error) -> {
+                    queue_push(reader_q, DriverEvent::NetErr(error as Http::Error))
                     leave
                 }
             }
@@ -822,10 +805,7 @@ ref fn tcp_write_all_stream(ref tcp: Net::TcpStream, data: bytes) @Net::Tcp -> !
             leave
         }
         let rem = total - pos
-        let n = match Net::Tcp::write_slice(ref tcp, data, pos, rem) {
-            Ok(k) -> k
-            Err(e) -> return Http::fail_net(e)
-        }
+        let n = ^Net::Tcp::write_slice(ref tcp, data, pos, rem)
         if n == 0 {
             return Http::fail_net(Net::Error::BrokenPipe)
         }
@@ -842,10 +822,7 @@ mut fn drive_tls_handshake_on_tcp(
     mut pt_buf: []U8,
 ) @Net::Tcp @Tls::Engine -> !<(), Http::Error> {
     loop @diverge {
-        let step = match Tls::Session::handshake_step(ref sess) {
-            Ok(s) -> s
-            Err(e) -> return tls_error_to_http(e)
-        }
+        let step = ^Tls::Session::handshake_step(ref sess)
         if len(step._.ciphertext_out) > 0 {
             ^tcp_write_all_stream(ref tcp, step._.ciphertext_out)
         }
@@ -855,17 +832,11 @@ mut fn drive_tls_handshake_on_tcp(
         if step._.handshake_complete {
             return Ok()
         }
-        let chunk = match Net::Tcp::read(ref tcp, 16384) {
-            Ok(c) -> c
-            Err(e) -> return Http::fail_net(e)
-        }
+        let chunk = ^Net::Tcp::read(ref tcp, 16384)
         if len(chunk) == 0 {
             return Http::fail_net(Net::Error::UnexpectedEof)
         }
-        let fed = match Tls::Session::feed_ciphertext(ref sess, chunk) {
-            Ok(s) -> s
-            Err(e) -> return tls_error_to_http(e)
-        }
+        let fed = ^Tls::Session::feed_ciphertext(ref sess, chunk)
         if len(fed._.ciphertext_out) > 0 {
             ^tcp_write_all_stream(ref tcp, fed._.ciphertext_out)
         }
@@ -898,10 +869,7 @@ ref fn stream_write_driver_tls(
     match ref tls_opt {
         DriverTls::Plain -> tcp_write_all_stream(ref tcp, wire)
         DriverTls::Secure(ref sess) -> {
-            let ct = match Tls::Session::write_plaintext(ref sess, wire) {
-                Ok(c) -> c
-                Err(e) -> return tls_error_to_http(e)
-            }
+            let ct = ^Tls::Session::write_plaintext(ref sess, wire)
             if len(ct) > 0 {
                 ^tcp_write_all_stream(ref tcp, ct)
             }
@@ -918,10 +886,7 @@ ref fn stream_feed_driver_tls(
     match ref tls_opt {
         DriverTls::Plain -> Ok(raw)
         DriverTls::Secure(ref sess) -> {
-            let step = match Tls::Session::feed_ciphertext(ref sess, raw) {
-                Ok(s) -> s
-                Err(e) -> return tls_error_to_http(e)
-            }
+            let step = ^Tls::Session::feed_ciphertext(ref sess, raw)
             if len(step._.ciphertext_out) > 0 {
                 ^tcp_write_all_stream(ref tcp, step._.ciphertext_out)
             }
@@ -949,18 +914,12 @@ pub fn connect<T, @E>(
         other -> return Err(Http::Error::InvalidUrl("expected ws or wss scheme, got '{other}'"))
     }
     let addr = Net::SocketAddress::(.{ host: parsed._.host, port: parsed._.port })
-    let tcp = match Net::Tcp::connect(addr) {
-        Ok(s) -> s
-        Err(e) -> return Http::fail_net(e)
-    }
+    let tcp = ^Net::Tcp::connect(addr)
     defer? Net::Tcp::close_stream(tcp)
 
     let tls_opt = if use_tls {
         let cfg = tls_config ?? Tls::Config::(.{ server_name: parsed._.host, alpn: ["http/1.1"] })
-        let sess = match Tls::Session::create_client(cfg) {
-            Ok(s) -> s
-            Err(e) -> return tls_error_to_http(e)
-        }
+        let sess = ^Tls::Session::create_client(cfg)
         DriverTls::Secure(sess)
     } else {
         DriverTls::Plain
@@ -995,10 +954,7 @@ pub fn connect<T, @E>(
                 leave
             }
             None -> {
-                let raw = match Net::Tcp::read(ref tcp, 8192) {
-                    Ok(c) -> c
-                    Err(e) -> return Http::fail_net(e)
-                }
+                let raw = ^Net::Tcp::read(ref tcp, 8192)
                 if len(raw) == 0 {
                     return Http::fail_net(Net::Error::UnexpectedEof)
                 }
@@ -1027,10 +983,7 @@ pub fn accept<T, @E>(
 
     let tls_opt = match tls_config {
         Some(cfg) -> {
-            let sess = match Tls::Session::create_server(cfg) {
-                Ok(s) -> s
-                Err(e) -> return tls_error_to_http(e)
-            }
+            let sess = ^Tls::Session::create_server(cfg)
             DriverTls::Secure(sess)
         }
         None -> DriverTls::Plain
@@ -1060,10 +1013,7 @@ pub fn accept<T, @E>(
                 leave
             }
             None -> {
-                let raw = match Net::Tcp::read(ref tcp, 8192) {
-                    Ok(c) -> c
-                    Err(e) -> return Http::fail_net(e)
-                }
+                let raw = ^Net::Tcp::read(ref tcp, 8192)
                 if len(raw) == 0 {
                     return Http::fail_net(Net::Error::UnexpectedEof)
                 }
