@@ -3,10 +3,12 @@
 
 -- Parse Ril signatures and arguments. A macro's domain text stays in the
 -- source file until the consumer interprets the balanced group.
-use pkg/ast/ids::ExprId
+use pkg/ast/ids::(ExprId, Mode, TypeId)
 use pkg/ast/nodes::(
     Argument,
     Expr,
+    GenericArg,
+    GenericParam,
     InputKind,
     InputType,
     MacroArgument,
@@ -17,6 +19,7 @@ use pkg/ast/nodes::(
     MacroParameterType,
     MacroPosition,
     Path,
+    TypeNode,
 )
 use pkg/diag
 use pkg/diag::(Code, Diagnostic)
@@ -87,47 +90,95 @@ fn token_group() @Parser -> !<Span, Diagnostic> {
     }
 }
 
-fn input_kind(named: bool) @Parser -> InputKind {
-    match {
-        State::eat_text("meta") -> InputKind::Static
-        State::is_text("quote") && (!named || State::next_text() != ":") -> {
-            State::bump_span()
-            InputKind::Quote
-        }
-        _ -> InputKind::Value
+fn quoted_type(id: TypeId) @Parser -> ?TypeId {
+    if let TypeNode::Named(path) = Parser::ty(id)._.value &&
+        let [segment] = path._.segments &&
+        segment._.name._.value == "quote" &&
+        let [GenericArg::TypeArg(inner)] = segment._.arguments {
+        return Some(inner)
     }
+    None
 }
 
-fn parameter() @Parser -> !<MacroParameter, Diagnostic> {
-    let kind = input_kind(true)
+fn parameter(is_template: bool) @Parser -> !<MacroParameter, Diagnostic> {
+    let known = !is_template || State::eat_text("meta")
     let name = ^State::parse_name(Some(Word::Value), false)
     ^State::require_text(":")
     State::skip_lines()
-    let ty = if State::eat_text("macro") {
-        if kind != InputKind::Value {
-            return Err(Diag::error(
-                Code::E0120,
-                State::last_span(),
-                "macro generators take no parameter modifier",
-            ))
+    let ty = ^Ty::parse_ty()
+    let parameter_type = match {
+        let Some(inner) = quoted_type(ty) -> {
+            if known && is_template {
+                return Err(Diag::error(
+                    Code::E0120,
+                    name._.span,
+                    "a quotation already describes a static input",
+                ))
+            }
+            MacroParameterType::Input(InputType.{ kind: InputKind::Quote, ty: inner })
         }
-        ^State::require_text("fn")
-        ^State::open_delim("(", ")", Layout::List)
-        let inputs = ^State::parse_list(")", \-> {
-            let input = input_kind(false)
-            Ok(InputType.{ kind: input, ty: ^Ty::parse_ty() })
-        })
-        ^State::require_text("->")
-        State::skip_lines()
-        MacroParameterType::Generator(inputs, ^Ty::parse_ty())
-    } else {
-        MacroParameterType::Input(InputType.{ kind, ty: ^Ty::parse_ty() })
+        known && let TypeNode::Callable(signature) = Parser::ty(ty)._.value -> {
+            let mut inputs: []InputType = []
+            per signature.params as param {
+                let Some(input) = param.ty else {
+                    return Err(State::unexpected("expected a callback input type"))
+                }
+                if param.mode != Mode::Plain || param.is_meta {
+                    return Err(Diag::error(
+                        Code::E0405,
+                        Parser::ty(input)._.span,
+                        "expected an ordinary static callback input",
+                    ))
+                }
+                let binding = if let Some(inner) = quoted_type(input) {
+                    InputType.{ kind: InputKind::Quote, ty: inner }
+                } else {
+                    InputType.{ kind: InputKind::Static, ty: input }
+                }
+                Array::push(mut inputs, binding)
+            }
+            let Some(result) = signature.result else {
+                return Err(State::unexpected("expected a callback result"))
+            }
+            MacroParameterType::Generator(inputs, quoted_type(result) ?? result)
+        }
+        _ -> {
+            let kind = if known { InputKind::Static } else { InputKind::Value }
+            MacroParameterType::Input(InputType.{ kind, ty })
+        }
     }
-    Ok(MacroParameter.{ name, ty })
+    Ok(MacroParameter.{ name, ty: parameter_type })
 }
 
-pkg fn definition() @Parser -> !<MacroDefinition, Diagnostic> {
-    ^State::require_text("macro")
+-- A plain static computation keeps an ordinary function body. Speculation
+-- also rolls back the signature and diagnostics on the ordinary path.
+pkg fn structural_function() @Parser -> ?MacroDefinition {
+    let checkpoint = State::checkpoint()
+    defer? State::rollback(checkpoint)
+    let Ok(item) = definition(false) else { return None }
+    State::commit(checkpoint)
+    Some(item)
+}
+
+fn structural_result(result: TypeId, generics: []GenericParam, opening: int) @Parser -> bool {
+    let TypeNode::Named(path) = Parser::ty(result)._.value else { return false }
+    match path._.segments {
+        [module, _] -> module._.name._.value == "Macro"
+        [name] if Array::any(generics, \arg -> arg.name._.value == name._.name._.value) -> {
+            per opening..Parser::pos() as index {
+                if State::is_token_kind_at(index, Kind::Keyword(Kw::Quote)) { leave true }
+            } else {
+                false
+            }
+        }
+        _ -> false
+    }
+}
+
+pkg fn definition(is_template: bool) @Parser -> !<MacroDefinition, Diagnostic> {
+    if is_template {
+        let _ = ^State::require_text("quote")
+    }
     ^State::require_text("fn")
     let name = ^State::parse_name(Some(Word::Value), false)
     if name._.value == "main" {
@@ -135,17 +186,24 @@ pkg fn definition() @Parser -> !<MacroDefinition, Diagnostic> {
     }
     let generics = ^ParsePath::parse_generics()
     ^State::open_delim("(", ")", Layout::List)
-    let parameters = ^State::parse_list(")", parameter)
+    let parameters = ^State::parse_list(")", \-> parameter(is_template))
     State::skip_lines()
     ^State::require_text("->")
     State::skip_lines()
-    let result = ^Ty::parse_ty()
+    let output = ^Ty::parse_ty()
     State::skip_lines()
     if !State::at_kind(Kind::LeftBrace) {
         return Err(State::unexpected("expected a macro definition body"))
     }
+    let opening = Parser::pos()
     let body = ^token_group()
-    Ok(MacroDefinition.{ name, generics, parameters, result, body })
+    let result = match {
+        is_template -> output
+        let Some(inner) = quoted_type(output) -> inner
+        structural_result(output, generics, opening) -> output
+        _ -> return Err(State::unexpected("expected a structural result"))
+    }
+    Ok(MacroDefinition.{ is_template, name, generics, parameters, result, body })
 }
 
 pkg fn function_prefix() @Parser -> !<?Path, Diagnostic> {
@@ -182,25 +240,30 @@ fn argument() @Parser -> !<MacroArgument, Diagnostic> {
     } else {
         None
     }
-    let quote = if State::is_text("quote") &&
-        let Some(next) = State::peek_token(1) &&
-        !next._.tight_left &&
-        next._.kind != Kind::Comma &&
-        next._.kind != Kind::RightParen &&
-        next._.kind != Kind::Newline {
+    let quote_span = if State::is_text("quote") &&
+        (State::next_text() == "(" || State::next_text() == "{{") {
         Some(State::bump_span())
     } else {
         None
     }
-    let parsed = ^ParseExpr::parse_argument()
-    if parsed.name != None || quote != None && parsed.mode_span != None {
+    let parsed = if quote_span != None && State::at_kind(Kind::LeftParen) {
+        ^State::open_delim("(", ")", Layout::List)
+        State::skip_lines()
+        let input = ^ParseExpr::parse_argument()
+        State::skip_lines()
+        ^State::close_delim(")")
+        input
+    } else {
+        ^ParseExpr::parse_argument()
+    }
+    if parsed.name != None || quote_span != None && parsed.mode_span != None {
         return Err(Diag::error(
             Code::E0120,
             Parser::expr(parsed.value)._.span,
             "invalid macro argument modifier",
         ))
     }
-    Ok(MacroArgument.{ quote, argument: Argument.{ name, ..parsed } })
+    Ok(MacroArgument.{ quote_span, argument: Argument.{ name, ..parsed } })
 }
 
 fn call() @Parser -> !<MacroExpression, Diagnostic> {
@@ -259,10 +322,17 @@ pkg fn insertion(position: MacroPosition, opening: Span, index: Nat) @Parser -> 
 }
 
 pkg fn expression() @Parser -> !<ExprId, Diagnostic> {
-    let start = ^State::require_text("macro")
+    let start = State::cur_span()
+    if State::eat_text("macro") {
+        if !State::at_kind(Kind::LeftParen) {
+            return Err(State::unexpected("expected a macro invocation"))
+        }
+        let invocation = ^call()
+        return Ok(Parser::add_expr(State::join_last(start), Expr::Macro(invocation)))
+    }
+    ^State::require_text("quote")
     let parsed = match State::current()._.kind {
-        Kind::LeftParen -> ^call()
-        Kind::LeftBrace -> MacroExpression::Template(^token_group())
+        Kind::LeftParen | Kind::LeftBrace -> MacroExpression::Template(^token_group())
         Kind::LeftBracket -> {
             let first = State::skip_newlines_from(Parser::pos() + 1)
             let group = ^token_group()
@@ -271,7 +341,7 @@ pkg fn expression() @Parser -> !<ExprId, Diagnostic> {
             }
             MacroExpression::Splice(group)
         }
-        _ -> return Err(State::unexpected("expected macro call, template or splice"))
+        _ -> return Err(State::unexpected("expected a quoted expression, template or insertion"))
     }
     Ok(Parser::add_expr(State::join_last(start), Expr::Macro(parsed)))
 }

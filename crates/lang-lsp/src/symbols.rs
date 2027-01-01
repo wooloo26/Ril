@@ -79,7 +79,7 @@ fn collect_stmt_symbols(source: &SourceFile, ast: &Ast, items: &[StmtId]) -> Vec
                     .unwrap_or_else(|| full_range.clone());
                 out.push(json!({
                     "name": definition.name.value,
-                    "detail": "macro fn",
+                    "detail": if definition.is_template { "quote fn" } else { "meta fn" },
                     "kind": 12,
                     "range": full_range,
                     "selectionRange": selection,

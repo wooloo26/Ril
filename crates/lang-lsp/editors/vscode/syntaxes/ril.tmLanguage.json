@@ -168,7 +168,7 @@
         },
         {
           "name": "storage.modifier.ril",
-          "match": "\\^mut\\b|&(?:detach|env|no|up)\\b|&\\.\\.|\\b(?:macro|meta|mut|new|pkg|pub|ref|via)\\b|\\blinear\\b(?=\\s+(?:type|fn)\\b)"
+          "match": "\\^mut\\b|&(?:detach|env|no|up)\\b|&\\.\\.|\\b(?:macro|meta|mut|new|pkg|pub|quote|ref|via)\\b|\\blinear\\b(?=\\s+(?:type|fn)\\b)"
         },
         {
           "name": "keyword.operator.ril",

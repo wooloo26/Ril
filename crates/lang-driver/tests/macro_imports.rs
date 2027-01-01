@@ -39,9 +39,7 @@ fn consumers(provider: &str, client: &str) -> Result<[VirtualPackage; 2], String
 fn mounted_macro_aliases_and_reexports_expand_hygienically() -> Result<(), String> {
     let provider = r"
 pub sub Flags {
-    pub macro fn twice(value: int) -> (int, int) {
-        macro { let result = value; (result, result) }
-    }
+    pub quote fn twice(value: int) -> (int, int) { let result = value; (result, result) }
 }
 ";
     let client = r"
@@ -85,7 +83,7 @@ fn main() -> () {
 fn a_public_macro_resolves_free_functions_in_the_declaring_module() -> Result<(), String> {
     let provider = r"
 pub fn helper(value: int) -> int { value + 1 }
-pub macro fn increment(value: int) -> int { macro { helper(value) } }
+pub quote fn increment(value: int) -> int { helper(value) }
 ";
     let client = r"
 use protocol as Packet
@@ -104,7 +102,7 @@ fn main() -> () {
 
 #[test]
 fn an_unresolved_macro_name_cannot_capture_the_callers_function() -> Result<(), String> {
-    let provider = "pub macro fn missing() -> int { macro { caller_only() } }";
+    let provider = "pub quote fn missing() -> int { caller_only() }";
     let client = r"
 use protocol::(missing)
 fn caller_only() -> int { 42 }
@@ -124,7 +122,7 @@ fn main() -> () { let _ = macro(missing()) }
 
 #[test]
 fn direct_import_keeps_same_named_runtime_and_macro_bindings_separate() -> Result<(), String> {
-    let provider = "pub fn choose(value: bool) -> bool { value }\npub macro fn choose(value: int) -> int { macro { value } }\n";
+    let provider = "pub fn choose(value: bool) -> bool { value }\npub quote fn choose(value: int) -> int { value }\n";
     let client = r"
 use protocol::(choose as select)
 fn main() -> () {

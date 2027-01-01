@@ -25,9 +25,7 @@ pub meta fn packet_plan(description: BitLayout::View) -> BitLayout::Plan {
     BitLayout::plan(BitLayout::View.{ inputs: description.inputs, nodes })
 }
 
-pub macro fn packet(site: Macro::Call) -> BitLayout::Output<{ packet_plan(site.view).limits }> {
-    Macro::layout(packet_plan(site.view))
-}
+pub quote fn packet(site: Macro::Call) -> BitLayout::Output<{ packet_plan(site.view).limits }> { quote[Macro::layout(packet_plan(site.view))] }
 
 pub meta fn nibble_plan(description: BitLayout::View) -> BitLayout::Plan {
     let [BitLayout::Token::Input(slot)] = description.nodes else {
@@ -39,9 +37,7 @@ pub meta fn nibble_plan(description: BitLayout::View) -> BitLayout::Plan {
     BitLayout::Plan.{ roots: [masked], limits: [16] }
 }
 
-pub macro fn low(arguments: Macro::Call) -> BitLayout::Output<{ nibble_plan(arguments.view).limits }> {
-    Macro::layout(nibble_plan(arguments.view))
-}
+pub quote fn low(arguments: Macro::Call) -> BitLayout::Output<{ nibble_plan(arguments.view).limits }> { quote[Macro::layout(nibble_plan(arguments.view))] }
 "#;
 
 fn package(source: &str) -> VirtualPackage {
@@ -139,9 +135,7 @@ fn equivalent_import_paths_can_refer_to_the_same_planner() -> Result<(), String>
         r#"
 use std/bit_layout
 use std/bit_layout::(plan as compute)
-macro fn fields(description: Macro::Call) -> BitLayout::Output<{ compute(description.view).limits }> {
-    Macro::layout(BitLayout::plan(description.view))
-}
+quote fn fields(description: Macro::Call) -> BitLayout::Output<{ compute(description.view).limits }> { quote[Macro::layout(BitLayout::plan(description.view))] }
 fn main() -> () {
     let byte: U8 = 17
     let original = macro(fields { {byte} })

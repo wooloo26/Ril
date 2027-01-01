@@ -583,7 +583,7 @@ impl Check<'_, '_> {
                     content = rest;
                     continue;
                 }
-                if token.kind == Kind::Keyword(Kw::Macro)
+                if token.kind == Kind::Keyword(Kw::Quote)
                     && let [TokenTree::Group(insertion), tail @ ..] = rest
                     && insertion.open.kind == Kind::LBracket
                     && let [TokenTree::Token(name)] = insertion.content.as_slice()

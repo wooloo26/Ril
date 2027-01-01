@@ -5,12 +5,14 @@
 use std/test::assert
 
 -- @case source_children_are_read_only_and_reordered_without_replaying_inputs run-pass backend=both
-macro fn observe(value: int) -> (str, str, str, int) {
+quote fn observe(value: int) -> (str, str, str, int) {
+    quote[{
     let shape = Meta::shape(value)
     let operation = shape.operator
     let second = Meta::source(shape.children[1])
     let first = Meta::source(shape.children[0])
-    macro { (operation, second, first, value) }
+    quote { (operation, second, first, value) }
+}]
 }
 mut fn record(mut trace: []int, value: int) -> int {
     Array::push(mut trace, value)
@@ -24,81 +26,85 @@ fn main() -> () {
 }
 
 -- @case quoted_input_passes_to_an_observing_generator run-pass backend=both
-macro fn observe(quote value: int, generate: macro fn(quote int) -> str) -> str {
-    generate(value)
-}
+quote fn observe(value: quote<int>, meta generate: fn(quote<int>) -> quote<str>) -> str { quote[generate(value)] }
 fn main() -> () {
-    let result = macro(observe(quote 21 * 2, \input -> {
+    let result = macro(observe(quote(21 * 2), \input -> {
         let text = Meta::source(input)
-        macro { text }
+        quote { text }
     }))
     assert(result == "21 * 2")
 }
 
 -- @case expression_location_is_the_callers_original_range run-pass backend=both
-macro fn range(quote value: int) -> (str, int, int, int, int) {
+quote fn range(value: quote<int>) -> (str, int, int, int, int) {
+    quote[{
     let position = Meta::span(value)
     let start = position.start
     let end = position.end
     let line = position.line
     let column = position.column
     let text = Meta::source(value)
-    macro { (text, start, end, line, column) }
+    quote { (text, start, end, line, column) }
+}]
 }
 fn main() -> () {
-    let (text, start, end, line, column) = macro(range(quote 40  +  2))
+    let (text, start, end, line, column) = macro(range(quote(40  +  2)))
     assert(text == "40  +  2" && end - start == 8)
     assert(line > 0 && column > 1)
 }
 
 -- @case raw_text_keeps_quantifiers_and_literal_braces run-pass backend=both
-macro fn pattern(text: Macro::Text) -> str {
-    macro { text }
-}
+quote fn pattern(text: Macro::Text) -> str { text }
 fn main() -> () {
     let result = macro(pattern { [a-z]{2,8} })
     assert(result == #" [a-z]{2,8} "#)
 }
 
 -- @case programmatic_body_traverses_groups_without_authorizing_evaluation run-pass backend=both
-macro fn inspect(body: Macro::Body) -> (str, str, str, int) {
+quote fn inspect(body: Macro::Body) -> (str, str, str, int) {
+    quote[{
     let terms = body.view
     let head = terms[0].text
     let group = terms[1]
     let delimiter = group.kind
     let first = group.children[0].text
     let count = len(group.children)
-    macro { (head, delimiter, first, count) }
+    quote { (head, delimiter, first, count) }
+}]
 }
 fn main() -> () {
     assert(macro(inspect { render(missing, [1, 2]) }) == ("render", "parentheses", "missing", 3))
 }
 
 -- @case quote_is_not_a_template compile-fail E0810
-macro fn execute(quote value: int) -> int { macro { value } }
-fn main() -> () { let _ = macro(execute(quote 7)) }
+quote fn execute(value: quote<int>) -> int { value }
+fn main() -> () { let _ = macro(execute(quote(7))) }
 
 -- @case subexpressions_cannot_be_executed compile-fail E0810
-macro fn execute(value: int) -> int {
+quote fn execute(value: int) -> int {
+    quote[{
     let child = Meta::shape(value).children[0]
-    macro { macro[child] }
+    quote { quote[child] }
+}]
 }
 fn main() -> () { let _ = macro(execute(7 + 1)) }
 
 -- @case malformed_cursor_index_has_a_diagnostic compile-fail E0362
-macro fn first(body: Macro::Body) -> str {
+quote fn first(body: Macro::Body) -> str {
+    quote[{
     let term = body.view[0].text
-    macro { term }
+    quote { term }
+}]
 }
 fn main() -> () { let _ = macro(first {} ) }
 
 -- @case omitted_block_is_still_type_checked compile-fail E0301
-macro fn available(other: Macro::Block<int>) -> int { macro { 42 } }
-fn main() -> () { let _ = macro(available { false }) }
+quote fn available(other: quote<int>) -> int { 42 }
+fn main() -> () { let _ = macro(available(quote { false })) }
 
 -- @case omitted_block_is_still_name_checked compile-fail E0204
-macro fn available(other: Macro::Block<int>) -> int { macro { 42 } }
-fn main() -> () { let _ = macro(available { missing }) }
+quote fn available(other: quote<int>) -> int { 42 }
+fn main() -> () { let _ = macro(available(quote { missing })) }
 
 -- @case omitted_block_cannot_consume_the_callers_linear_value run-pass backend=both
 linear type nom Ticket(int)
@@ -106,22 +112,49 @@ fn consume(ticket: Ticket) -> int {
     let Ticket::(value) = ticket
     value
 }
-macro fn available(other: Macro::Block<int>) -> int { macro { 42 } }
+quote fn available(other: quote<int>) -> int { 42 }
 fn main() -> () {
     let ticket = Ticket::(7)
-    assert(macro(available { consume(ticket) }) == 42)
+    assert(macro(available(quote { consume(ticket) })) == 42)
     assert(consume(ticket) == 7)
 }
 
 -- @case transparent_forwarding_keeps_the_expression_and_its_children run-pass backend=both
-macro fn see(value: int) -> (str, str) {
+quote fn see(value: int) -> (str, str) {
+    quote[{
     let source = Meta::source(value)
     let tag = Meta::shape(value).kind
-    macro { (source, tag) }
+    quote { (source, tag) }
+}]
 }
-macro fn relay(value: int) -> (str, str) { macro { macro(see(value)) } }
-macro fn adjust(value: int) -> (str, str) { macro { macro(see(value + 1)) } }
+quote fn relay(value: int) -> (str, str) { macro(see(value)) }
+quote fn adjust(value: int) -> (str, str) { macro(see(value + 1)) }
 fn main() -> () {
     assert(macro(relay(10  +  32)) == ("10  +  32", "binary"))
     assert(macro(adjust(10  +  32)) == ("value + 1", "binary"))
 }
+
+-- @case views_of_strict_and_quoted_inputs_are_read_only run-pass backend=both
+quote fn examine(sample: int, expression: quote<int>) -> (int, str, str, str) {
+    quote[{
+        let strict = quote(sample).view
+        let saved = strict.source
+        let syntax = expression.view
+        let operator = syntax.shape.operator
+        let first = syntax.shape.children[0].source
+        quote { (sample, saved, operator, first) }
+    }]
+}
+fn main() -> () {
+    let result = macro(examine(30 + 12, quote(1 * 7)))
+    assert(result == (42, "30 + 12", "*", "1"))
+}
+
+-- @case view_cannot_be_inserted compile-fail E0810
+quote fn invalid(expression: quote<int>) -> int { quote[expression.view] }
+fn run() -> int { macro(invalid(quote(42))) }
+
+-- @case views_do_not_capture_a_record_field run-pass backend=both
+type Reading = .{ view: int }
+quote fn project(value: Reading) -> int { value.view }
+fn main() -> () { assert(macro(project(Reading.{ view: 42 })) == 42) }

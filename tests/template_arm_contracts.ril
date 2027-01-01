@@ -5,52 +5,50 @@
 use std/test::assert
 
 -- @case arm_subject_checks_the_matched_value compile-fail E0301
-macro fn fallback() -> Macro::Arms<bool, int> { macro { _ -> 42 } }
+quote fn fallback() -> Macro::Arms<bool, int> { _ -> 42 }
 fn answer(number: int) -> int { match number { macro(fallback()) } }
 
 -- @case arm_result_checks_every_generated_case compile-fail E0364
-macro fn branches() -> Macro::Arms<bool, U8> {
-    macro { true -> 1; false -> -1 }
-}
+quote fn branches() -> Macro::Arms<bool, U8> { true -> 1; false -> -1 }
 fn answer(flag: bool) -> int { match flag { macro(branches()) } }
 
 -- @case arm_subject_checks_its_declared_refinement compile-fail E0364
-macro fn fallback() -> Macro::Arms<U8, int> { macro { _ -> 42 } }
+quote fn fallback() -> Macro::Arms<U8, int> { _ -> 42 }
 fn answer(number: int) -> int { match number { macro(fallback()) } }
 
 -- @case arm_subject_keeps_the_callers_proof run-pass backend=both
-macro fn fallback() -> Macro::Arms<U8, int> { macro { _ -> 42 } }
+quote fn fallback() -> Macro::Arms<U8, int> { _ -> 42 }
 fn answer(number: int) -> int {
     if in(number, 0..256) { match number { macro(fallback()) } } else { -1 }
 }
 fn main() -> () { assert(answer(255) == 42 && answer(256) == -1) }
 
 -- @case arm_result_cannot_borrow_callers_expected_type compile-fail E0301
-macro fn fallback() -> Macro::Arms<int, str> { macro { _ -> 42 } }
+quote fn fallback() -> Macro::Arms<int, str> { _ -> 42 }
 fn answer(number: int) -> int { match number { macro(fallback()) } }
 
 -- @case arm_contract_checks_both_generic_arguments compile-fail E0301
-macro fn fallback<Subject, Output>() -> Macro::Arms<Subject, Output> { macro { _ -> 42 } }
+quote fn fallback<Subject, Output>() -> Macro::Arms<Subject, Output> { _ -> 42 }
 fn answer(number: int) -> int { match number { macro(fallback<int, str>()) } }
 
 -- @case empty_arm_contract_still_checks_subject compile-fail E0301
-macro fn empty() -> Macro::Arms<bool, int> { macro {} }
+quote fn empty() -> Macro::Arms<bool, int> {}
 fn answer(number: int) -> int { match number { macro(empty()); _ -> 42 } }
 
 -- @case empty_arm_sequence_leaves_sibling_result_alone run-pass backend=both
-macro fn empty() -> Macro::Arms<int, str> { macro {} }
+quote fn empty() -> Macro::Arms<int, str> {}
 fn answer(number: int) -> int { match number { 0 -> 42; macro(empty()); _ -> 7 } }
 fn main() -> () { assert(answer(1) == 7) }
 
 -- @case arm_contracts_preserve_aliases_and_result_precision run-pass backend=both
 type Count = int
 type Number = U8
-macro fn zero() -> Macro::Arms<Count, Number> { macro { 0 -> 1 } }
-macro fn first() -> Macro::Arms<int, U8> {
+quote fn zero() -> Macro::Arms<Count, Number> { 0 -> 1 }
+meta fn first() -> Macro::Arms<int, U8> {
     let branch = zero()
-    macro { macro[branch] }
+    quote { quote[branch] }
 }
-macro fn remaining<Subject, Output>() -> Macro::Arms<Subject, Output> { macro { _ -> 2 } }
+quote fn remaining<Subject, Output>() -> Macro::Arms<Subject, Output> { _ -> 2 }
 fn answer(number: U8) -> 0..3 {
     match number { macro(first()); macro(remaining<Count, int>()) }
 }
@@ -60,20 +58,20 @@ fn main() -> () {
 }
 
 -- @case arm_contract_checks_nested_helper_result compile-fail E0301
-macro fn hidden() -> Macro::Arms<int, str> { macro { _ -> 7 } }
-macro fn visible() -> Macro::Arms<int, int> {
+quote fn hidden() -> Macro::Arms<int, str> { _ -> 7 }
+meta fn visible() -> Macro::Arms<int, int> {
     let branch = hidden()
-    macro { macro[branch] }
+    quote { quote[branch] }
 }
 fn answer(number: int) -> int { match number { macro(visible()) } }
 
 -- @case handwritten_cases_keep_their_own_result_type run-pass backend=both
-macro fn zero() -> Macro::Arms<int, U8> { macro { 0 -> 1 } }
+quote fn zero() -> Macro::Arms<int, U8> { 0 -> 1 }
 fn answer(number: int) -> int { match number { macro(zero()); _ -> -1 } }
 fn main() -> () { assert(answer(9) == -1) }
 
 -- @case arm_contract_does_not_replay_expressions run-pass backend=both
-macro fn positive() -> Macro::Arms<int, int> { macro { 1 -> 7 } }
+quote fn positive() -> Macro::Arms<int, int> { 1 -> 7 }
 mut fn tick(mut count: [1]int) -> int {
     count[0] += 1
     count[0]
@@ -88,7 +86,7 @@ fn main() -> () {
 sub Branches {
     type Subject = bool
     type Output = str
-    pub macro fn fallback() -> Macro::Arms<Subject, Output> { macro { _ -> "ok" } }
+    pub quote fn fallback() -> Macro::Arms<Subject, Output> { _ -> "ok" }
 }
 type Subject = int
 type Output = bool
@@ -99,21 +97,21 @@ fn main() -> () {
 -- @case arm_subject_rejects_an_unrelated_nominal_type compile-fail E0301
 sub Left {
     pub type nom Value(int)
-    pub macro fn fallback() -> Macro::Arms<Value, int> { macro { _ -> 1 } }
+    pub quote fn fallback() -> Macro::Arms<Value, int> { _ -> 1 }
 }
 sub Right { pub type nom Value(int) }
 fn answer(number: Right::Value) -> int { match number { macro(Left::fallback()) } }
 
 -- @case meta_match_also_checks_selected_result compile-fail E0301
-macro fn fallback() -> Macro::Arms<int, bool> { macro { _ -> 42 } }
+quote fn fallback() -> Macro::Arms<int, bool> { _ -> 42 }
 fn answer() -> int { meta match 1 { macro(fallback()) } }
 
 -- @case arm_contract_requires_two_types compile-fail E0314
-macro fn fallback() -> Macro::Arms<int> { macro { _ -> 42 } }
+quote fn fallback() -> Macro::Arms<int> { _ -> 42 }
 fn answer(number: int) -> int { match number { macro(fallback()) } }
 
 -- @case arm_contract_provides_a_missing_result_hint run-pass backend=both
-macro fn fallback() -> Macro::Arms<int, []int> { macro { _ -> [] } }
+quote fn fallback() -> Macro::Arms<int, []int> { _ -> [] }
 fn answer(number: int) -> int {
     let array = match number { macro(fallback()) }
     len(array)
@@ -121,27 +119,27 @@ fn answer(number: int) -> int {
 fn main() -> () { assert(answer(17) == 0) }
 
 -- @case arm_contract_forwards_nested_generic_arguments run-pass backend=both
-macro fn inner<Subject, Output>() -> Macro::Arms<Subject, Output> { macro { _ -> 42 } }
-macro fn outer<Source>() -> Macro::Arms<Source, int> {
+quote fn inner<Subject, Output>() -> Macro::Arms<Subject, Output> { _ -> 42 }
+meta fn outer<Source>() -> Macro::Arms<Source, int> {
     let branch = inner<Source, int>()
-    macro { macro[branch] }
+    quote { quote[branch] }
 }
 fn answer<Input>(value: Input) -> int { match value { macro(outer<Input>()) } }
 fn main() -> () { assert(answer(3) == 42 && answer(false) == 42) }
 
 -- @case arm_contract_instantiates_a_callback_signature run-pass backend=both
-macro fn insert<Source>(generate: macro fn(meta str) -> Macro::Arms<Source, str>)
+meta fn insert<Source>(generate: fn(str) -> Macro::Arms<Source, str>)
     -> Macro::Arms<Source, str> {
     generate("yes")
 }
 fn answer(number: int) -> str {
-    match number { macro(insert<int>(\name -> macro { _ -> name })) }
+    match number { macro(insert<int>(\name -> quote { _ -> name })) }
 }
 fn main() -> () { assert(answer(3) == "yes") }
 
 -- @case arm_result_rejects_a_wrong_dependent_case compile-fail E0301
-macro fn branch(meta enabled: bool) -> Macro::Arms<int, bool> {
-    if enabled { macro { 0 -> 1 } } else { macro {} }
+meta fn branch(enabled: bool) -> Macro::Arms<int, bool> {
+    if enabled { quote { 0 -> 1 } } else { quote {} }
 }
 fn answer(input: int, meta enabled: bool) -> int {
     match input { macro(branch(enabled)); _ -> 0 }

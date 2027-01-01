@@ -52,7 +52,9 @@ pub fn infer_file_kind(source: &SourceFile, tokens: &[Token]) -> FileKind {
                 brace_depth = brace_depth.saturating_sub(1);
                 prev_was_meta = false;
             }
-            Kind::Keyword(Kw::Macro | Kw::Meta | Kw::With | Kw::Mut | Kw::Ref | Kw::Type)
+            Kind::Keyword(
+                Kw::Macro | Kw::Quote | Kw::Meta | Kw::With | Kw::Mut | Kw::Ref | Kw::Type,
+            )
             | Kind::Caret
                 if at_top =>
             {
@@ -129,17 +131,70 @@ pub fn parse_macro_group(
     file: &SourceFile,
     group: &crate::macro_syntax::TokenGroup,
 ) -> Result<Ast> {
-    let mut tokens = vec![group.open];
+    // An insertion's brackets delimit its computation. Treating them as
+    // a list literal changes how the contained expression is parsed.
+    let insertion = group.open.kind == Kind::LBracket;
+    let mut tokens = Vec::new();
+    if !insertion {
+        tokens.push(group.open);
+    }
     for child in &group.content {
         child.flatten_into(&mut tokens);
     }
-    tokens.push(group.close);
+    if !insertion {
+        tokens.push(group.close);
+    }
     tokens.push(Token {
         kind: Kind::Eof,
         span: Span::new(file.id(), group.close.span.end, group.close.span.end),
         tight_left: false,
     });
     parse_macro_computation(file, &tokens)
+}
+
+/// Visit host syntax from the outside in. Package scanning, interface
+/// publication and source tools must agree about retained template groups.
+pub fn visit_macro_syntax(source: &SourceFile, root: &Ast, mut visit: impl FnMut(&Ast, &[Span])) {
+    use crate::{
+        macro_syntax::MacroExpression,
+        syntax::{Expr, StmtKind},
+    };
+    let mut inspect = |tree: &Ast, pending: &mut Vec<Ast>| {
+        let opaque = opaque_macro_inputs(tree);
+        visit(tree, &opaque);
+        let visible = |span: Span| {
+            !opaque
+                .iter()
+                .any(|range| range.start <= span.start && span.end <= range.end)
+        };
+        let definitions = tree.statements().filter_map(|node| {
+            let StmtKind::Macro(definition) = &node.value.kind else {
+                return None;
+            };
+            visible(node.span).then_some(&definition.body)
+        });
+        let groups = tree.expressions().filter_map(|node| {
+            let Expr::Macro(expression) = &node.value else {
+                return None;
+            };
+            let (MacroExpression::Template(group) | MacroExpression::Splice(group)) =
+                expression.as_ref()
+            else {
+                return None;
+            };
+            visible(node.span).then_some(group)
+        });
+        for group in definitions.chain(groups) {
+            if let Ok(nested) = parse_macro_group(source, group) {
+                pending.push(nested);
+            }
+        }
+    };
+    let mut pending = Vec::new();
+    inspect(root, &mut pending);
+    while let Some(tree) = pending.pop() {
+        inspect(&tree, &mut pending);
+    }
 }
 
 /// Ranges that are syntax data until the receiving macro classifies them.

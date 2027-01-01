@@ -724,26 +724,24 @@ type Invalid = [size & 3]int
 -- ^ E0120
 
 -- @case macro_template_signature_and_body compile-pass stage=parse
-macro fn twice(value: int) -> (int, int) {
-    macro { (value, value) }
-}
+quote fn twice(value: int) -> (int, int) { (value, value) }
 fn use_twice(value: int) -> (int, int) { macro(twice(value)) }
 
 -- @case macro_generators_and_nested_patterns compile-pass stage=parse
-pub macro fn each<Element, Fragment |> Macro::Sequence>(
-    meta elements: []Element,
-    generate: macro fn(meta Element) -> Fragment,
+pub meta fn each<Element, Fragment |> Macro::Sequence>(
+    elements: []Element,
+    generate: fn(Element) -> Fragment,
 ) -> Fragment {
-    per elements as element, macro {} as previous {
+    per elements as element, quote {} as previous {
         let current = generate(element)
-        macro { macro[previous] macro[current] }
+        quote { quote[previous] quote[current] }
     }
 }
-macro fn fallback(body: Macro::Body) -> int {
-    match body {
-        macro { {let hit: ?int} else macro[let miss: int] } -> macro { hit ?? macro[miss] }
+quote fn fallback(body: Macro::Body) -> int {
+    quote[match body {
+        quote { {let hit: ?int} else {quote(let miss: int)} } -> quote { hit ?? quote[miss] }
         _ -> Meta::compile_error("invalid fallback")
-    }
+    }]
 }
 
 -- @case macro_function_domain_and_explicit_inputs compile-pass stage=parse
@@ -755,26 +753,28 @@ fn combine(first: U8, second: U8) -> U8 {
 }
 
 -- @case macro_quoted_value_and_callee compile-pass stage=parse
-macro fn source_of(quote value: int) -> str {
+quote fn source_of(value: quote<int>) -> str {
+    quote[{
     let source = Meta::source(value)
-    macro { source }
+    quote { source }
+}]
 }
-fn show() -> str { macro(source_of(quote read())) }
+fn show() -> str { macro(source_of(quote(read()))) }
 
 -- @case macro_empty_splice compile-fail E0120 stage=parse
-fn bad() -> int { macro[] }
+fn bad() -> int { quote[] }
 
 -- @case macro_invocation_needs_parameters_or_body compile-fail E0120 stage=parse
 fn bad() -> int { macro(read) }
 
 -- @case macro_not_runtime_entry compile-fail E0904 stage=parse
-macro fn main() -> int { macro { 0 } }
+quote fn main() -> int { 0 }
 
 -- @case macro_mismatched_group compile-fail E0123 stage=parse
-macro fn bad() -> int { macro { (1] } }
+quote fn bad() -> int { (1] }
 
 -- @case macro_comment_only_splice compile-fail E0120 stage=parse
 fn bad() -> int {
-    macro[-- no fragment
+    quote[-- no fragment
     ]
 }

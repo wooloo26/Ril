@@ -1,6 +1,5 @@
 //! Structural expansion between source parsing and name resolution. The
 //! immutable parsed file remains available to source tools and interfaces.
-mod blocks;
 mod body;
 mod contracts;
 mod control;
@@ -22,7 +21,7 @@ use lang_syntax::{
     lexer::{IdentKind, Kind, Kw, Token},
     macro_syntax::{
         InputKind, MacroArgument, MacroCall, MacroDefinition, MacroExpression, MacroParameter,
-        MacroParameterType, MacroPosition, TokenGroup, TokenTree,
+        MacroParameterType, MacroPosition,
     },
     syntax::{Expr, ExprId, Mode, StmtId, StmtKind},
 };
@@ -158,24 +157,6 @@ fn arguments<'a>(
     Ok(bindings)
 }
 
-fn single_template(content: &[TokenTree], span: Span) -> Result<&TokenGroup, Diagnostic> {
-    let mut nodes = content
-        .iter()
-        .filter(|tree| !matches!(tree,TokenTree::Token(token) if token.kind==Kind::Newline));
-    if let (Some(TokenTree::Token(keyword)), Some(TokenTree::Group(body)), None) =
-        (nodes.next(), nodes.next(), nodes.next())
-        && keyword.kind == Kind::Keyword(Kw::Macro)
-        && body.open.kind == Kind::LBrace
-    {
-        return Ok(body);
-    }
-    Err(Diagnostic::error(
-        Code::E0810,
-        span,
-        "expected an expression template",
-    ))
-}
-
 /// An annotation in a macro signature can refer to its generic parameters.
 /// Preserve the caller's binding for explicit type arguments, even for a
 /// locally shadowed type with the same spelling as a definition-site type.
@@ -288,18 +269,6 @@ fn expand_call(
     } = site;
     let context = *next_context;
     let invocation = file.authored_span(domain::invocation_span(file, span));
-    let template = single_template(&definition.body.content, definition.body.span()).ok();
-    let computed = position.is_some()
-        || template.is_none()
-        || !definition.generics.is_empty()
-        || definition
-            .parameters
-            .iter()
-            .any(|parameter| {
-                matches!(&parameter.ty, MacroParameterType::Generator { .. })
-                    || matches!(&parameter.ty, MacroParameterType::Input(input) if input.kind == InputKind::Quote)
-                    || body::view_kind(file, parameter).is_some()
-            });
     let generated = Origin {
         context,
         authored: file.origin(definition.body.span()).authored,
@@ -320,31 +289,8 @@ fn expand_call(
             next_context,
         );
     }
-    if !computed
-        && call
-            .path
-            .segments
-            .iter()
-            .any(|segment| !segment.arguments.is_empty())
-    {
-        return Err(Diagnostic::error(
-            Code::E0314,
-            call.path.span,
-            "unexpected macro type arguments",
-        ));
-    }
     writer.punctuation(Kind::LBrace, generated);
     contracts::witness(writer, file, definition, call, generated);
-    let mut block = None;
-    if let Some(input) = &call.body {
-        let parameter = definition
-            .parameters
-            .last()
-            .ok_or_else(|| Diagnostic::error(Code::E0301, input.span(), "unexpected macro body"))?;
-        if body::view_kind(file, parameter).is_none() && !computed {
-            block = Some(blocks::Block::bind(file, parameter, input)?);
-        }
-    }
     let bindings = if body::open_call(file, definition) {
         Vec::new()
     } else {
@@ -356,7 +302,7 @@ fn expand_call(
             contracts::generator(writer, file, definition, call, generated, parameter, input)?;
             continue;
         };
-        let detached = computed && ty.kind == InputKind::Static;
+        let detached = ty.kind == InputKind::Static;
         if detached
             && call
                 .path
@@ -462,34 +408,16 @@ fn expand_call(
         invocation,
     )?;
     writer.punctuation(Kind::Eq, generated);
-    {
-        match (template, block) {
-            (Some(template), Some(block)) => {
-                blocks::Block::insert_all(&[block], writer, file, template, generated)?;
-            }
-
-            (Some(template), None) if !computed => {
-                writer.fragment(file, template.span(), context, invocation);
-            }
-            (_, None) => templates::expand(
-                writer,
-                file,
-                call,
-                definition,
-                position,
-                generated,
-                remaining,
-                next_context,
-            )?,
-            _ => {
-                return Err(Diagnostic::error(
-                    Code::E0810,
-                    span,
-                    "expected a template for an inline block",
-                ));
-            }
-        }
-    }
+    templates::expand(
+        writer,
+        file,
+        call,
+        definition,
+        position,
+        generated,
+        remaining,
+        next_context,
+    )?;
     writer.punctuation(Kind::Semi, generated);
     writer.push(
         Kind::Ident(IdentKind::Value),
@@ -512,7 +440,7 @@ pub(super) fn expand(file: &mut File, program: &crate::Program) -> Result<(), Di
     if !file
         .tokens()
         .iter()
-        .any(|token| token.kind == Kind::Keyword(Kw::Macro))
+        .any(|token| matches!(token.kind, Kind::Keyword(Kw::Macro | Kw::Quote)))
     {
         return Ok(());
     }
@@ -529,13 +457,21 @@ pub(super) fn expand(file: &mut File, program: &crate::Program) -> Result<(), Di
             .collect();
         // Whole expression statements stay ordinary expressions unless the
         // resolved signature explicitly requests statement insertion.
+        let mut modifiers = BTreeMap::new();
         let mut record = |items: &[StmtId], position| {
             for &id in items {
                 if let StmtKind::Expr(expression) = file.ast.stmt(id).value.kind
                     && !file.ast.is_grouped(expression)
                     && matches!(file.ast.expr(expression).value, Expr::Macro(_))
                 {
-                    positions.insert(file.ast.expr(expression).span, position);
+                    let statement = file.ast.stmt(id);
+                    let span = file.ast.expr(expression).span;
+                    if position == MacroPosition::Declarations
+                        && statement.value.visibility != lang_syntax::syntax::Visibility::Private
+                    {
+                        modifiers.insert(span, statement.span.start);
+                    }
+                    positions.insert(span, position);
                 }
             }
         };
@@ -575,10 +511,8 @@ pub(super) fn expand(file: &mut File, program: &crate::Program) -> Result<(), Di
             if span.start < end {
                 continue;
             }
-            while tokens
-                .peek()
-                .is_some_and(|token| token.span.start < span.start)
-            {
+            let start = modifiers.get(&span).copied().unwrap_or(span.start);
+            while tokens.peek().is_some_and(|token| token.span.start < start) {
                 if let Some(token) = tokens.next() {
                     writer.copy(file, token);
                 }
@@ -626,6 +560,13 @@ pub(super) fn expand(file: &mut File, program: &crate::Program) -> Result<(), Di
                     ) || result == Some(position)
                         || templates::returns_sequence(file, definition)
                 });
+            if modifiers.contains_key(&span) && position != Some(MacroPosition::Declarations) {
+                return Err(Diagnostic::error(
+                    Code::E0301,
+                    span,
+                    "visibility requires a declaration generator",
+                ));
+            }
             if result.is_some() && result != position {
                 return Err(Diagnostic::error(
                     Code::E0301,
@@ -666,6 +607,7 @@ pub(super) fn expand(file: &mut File, program: &crate::Program) -> Result<(), Di
                 trace.inputs.truncate(call.arguments.len());
                 trace.inputs.append(&mut writer.macro_inputs);
             }
+            trace.static_helpers = std::mem::take(&mut writer.static_helpers);
             traces.push(trace);
             end = span.end;
         }

@@ -70,6 +70,9 @@ impl Checker<'_> {
         for check in self.hir.file(env.ctx.file).quoted_inputs(id) {
             let mut scope = env.clone();
             let expected_input = self.type_expr(&mut scope, check.declared);
+            // Bounds and call-site refinements are proved on the path where
+            // this input is inserted, after guards have established facts.
+            scope.flags.observing_input = !check.is_static;
             if check.is_static {
                 scope.ctx.phase = crate::check::Phase::MetaValue;
             }

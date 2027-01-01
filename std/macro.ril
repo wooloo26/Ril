@@ -23,3 +23,18 @@ pub type Shape = .{ kind: ShapeKind, minimum: Nat, can_append: bool }
 pub type fn Sequence<shape: Shape> -> bool {
     shape.minimum == 0 && shape.can_append
 }
+
+-- Generate complete fragments in input order. The insertion position determines
+-- the output category and an empty input contributes no members.
+pub meta fn each<Element, Fragment |> Sequence>(
+    elements: []Element,
+    generate: fn(Element) -> Fragment,
+) -> Fragment {
+    per elements as element, quote {} as previous {
+        let current = generate(element)
+        quote {
+            quote[previous]
+            quote[current]
+        }
+    }
+}

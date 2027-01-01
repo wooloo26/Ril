@@ -536,7 +536,7 @@ pkg fn is_literal_kind(k: Kind) -> bool {
 
 pkg fn parse_atom(context: ExprContext) @Parser -> !<ExprId, Diagnostic> {
     let start = State::cur_span()
-    if State::at_kind(Kind::Keyword(Kw::Macro)) {
+    if State::at_kind(Kind::Keyword(Kw::Macro)) || State::at_kind(Kind::Keyword(Kw::Quote)) {
         return Macros::expression()
     }
     if context._.static_only {

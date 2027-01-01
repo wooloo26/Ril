@@ -650,6 +650,7 @@ fn classify_word_bytes(data: bytes, s: int, end: int) @no(gc) -> Kind {
                 eq4('d', 'e', 'f', 'e') && eq_at4('r') -> Some(Kind::Keyword(Kw::Defer))
                 eq4('m', 'a', 't', 'c') && eq_at4('h') -> Some(Kind::Keyword(Kw::Match))
                 eq4('m', 'a', 'c', 'r') && eq_at4('o') -> Some(Kind::Keyword(Kw::Macro))
+                eq4('q', 'u', 'o', 't') && eq_at4('e') -> Some(Kind::Keyword(Kw::Quote))
                 eq4('r', 'e', 'c', 'u') && eq_at4('r') -> Some(Kind::Keyword(Kw::Recur))
                 eq4('w', 'h', 'e', 'r') && eq_at4('e') -> Some(Kind::Keyword(Kw::Where))
                 eq4('b', 'y', 't', 'e') && eq_at4('s') -> Some(Kind::Primitive(Prim::Bytes))

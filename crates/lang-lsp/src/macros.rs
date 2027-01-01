@@ -317,7 +317,8 @@ pub(crate) fn resolved<'a>(
         .expressions()
         .any(|node| call_path(&node.value).is_some_and(|path| contains(path.span, offset)))
         && !original.ast.statements().any(|node| {
-            matches!(node.value.kind, StmtKind::Import(_)) && contains(node.span, offset)
+            matches!(node.value.kind, StmtKind::Import(_) | StmtKind::Macro(_))
+                && contains(node.span, offset)
         })
     {
         return None;
@@ -348,12 +349,23 @@ fn authored_uses(program: &lang_hir::Program, file: &lang_hir::File) -> Vec<(Spa
             }
         }
     }
-    for node in file.ast.expressions() {
-        if let Some(path) = call_path(&node.value)
-            && let Some(last) = path.segments.last()
-        {
+    // A template may be edited before its first instantiation. Resolve its
+    // written invocations without interpreting names inside a DSL body.
+    parser::visit_macro_syntax(file.source(), &file.ast, |tree, _| {
+        for node in tree.expressions() {
+            let Some(path) = call_path(&node.value) else {
+                continue;
+            };
+            let Some((last, qualifiers)) = path.segments.split_last() else {
+                continue;
+            };
             let reference = last.name.span;
-            if let Some((declaration, _)) = at(&file.ast, reference.start) {
+            let local = visible(
+                &file.ast,
+                reference.start,
+                qualifiers.iter().map(|segment| segment.name.value.as_str()),
+            );
+            if let Some(Some(declaration)) = local.get(last.name.value.as_str()) {
                 result.push((declaration.definition.name.span, reference));
             } else {
                 let key = path
@@ -367,7 +379,7 @@ fn authored_uses(program: &lang_hir::Program, file: &lang_hir::File) -> Vec<(Spa
                 }
             }
         }
-    }
+    });
     result
 }
 
@@ -385,7 +397,8 @@ pub(crate) fn references(
         .filter(|file| !program.is_embedded_stdlib_file(file.id))
     {
         if file.original().tokens().iter().any(|token| {
-            token.kind == Kind::Keyword(Kw::Macro) || token.kind == Kind::Keyword(Kw::Use)
+            matches!(token.kind, Kind::Keyword(Kw::Macro | Kw::Quote))
+                || token.kind == Kind::Keyword(Kw::Use)
         }) {
             for (declaration, reference) in authored_uses(program, file) {
                 if declaration == target {

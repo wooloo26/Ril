@@ -541,6 +541,21 @@ pub(crate) fn named_import(
     Ok(true)
 }
 
+impl File {
+    /// Include embedded helpers whenever an imported declaration carries
+    /// shape bounds. Ordinary library imports do not require a probe.
+    pub fn imports_structural_helpers(&self) -> bool {
+        self.ast.statements().any(|item| {
+            let StmtKind::Import(import) = &item.value.kind else {return false};
+            let Some([root, module])=import.file.as_deref() else {return false};
+            root.value=="std" && builtins::stdlib_modules().iter().any(|library| {
+                library.file.path.file_stem().and_then(|stem|stem.to_str())==Some(module.value.as_str()) &&
+                library.file.ast.statements().any(|statement|matches!(&statement.value.kind,StmtKind::Macro(definition) if definition.generics.iter().any(|param| !param.bound.is_empty())))
+            })
+        })
+    }
+}
+
 impl Program {
     /// Resolve simple predicate bounds in the lexical scope of each authored
     /// macro. They are not runtime references in the expanded caller.
@@ -686,19 +701,19 @@ mod tests {
         let (program, diagnostics) = build(&[
             (
                 "pkg/root.ril",
-                "use protocol as Packet\nuse protocol::Flags::(ready as decode)\nuse pkg/facade\nuse std/template",
+                "use protocol as Packet\nuse protocol::Flags::(ready as decode)\nuse pkg/facade\nuse std/macro",
             ),
             (
                 "vendor/wire.rili",
-                "pub sub Flags { pub macro fn ready(value: int) -> int { macro { value } } }\npub macro fn wrap(value: int) -> int { macro { value } }\npkg macro fn local() -> int { macro { 1 } }",
+                "pub sub Flags { pub quote fn ready(value: int) -> int { value } }\npub quote fn wrap(value: int) -> int { value }\npkg quote fn local() -> int { 1 }",
             ),
             (
                 "pkg/facade.ril",
                 "pub use protocol::Flags::(ready as published)",
             ),
             (
-                "std/template.ril",
-                "pub macro fn each(value: int) -> int { macro { value } }",
+                "std/macro.ril",
+                "pub quote fn each(value: int) -> int { value }",
             ),
         ])?;
         assert!(diagnostics.is_empty(), "{diagnostics:?}");
@@ -709,7 +724,7 @@ mod tests {
                 ("Packet".to_owned(), vec!["wrap".to_owned()]),
                 ("Packet::Flags".to_owned(), vec!["ready".to_owned()]),
                 ("Facade".to_owned(), vec!["published".to_owned()]),
-                ("Template".to_owned(), vec!["each".to_owned()]),
+                ("Macro".to_owned(), vec!["each".to_owned()]),
             ])
         );
         Ok(())
@@ -720,11 +735,11 @@ mod tests {
         let (program, diagnostics) = build(&[
             (
                 "pkg/root.ril",
-                "use pkg/helpers::*\nfn run() -> int { shared() }\nsub Local { pub macro fn another() -> int { macro { 0 } } }",
+                "use pkg/helpers::*\nfn run() -> int { shared() }\nsub Local { pub quote fn another() -> int { 0 } }",
             ),
             (
                 "pkg/helpers/helpers.ril",
-                "pub fn shared() -> int { 2 }\npub macro fn shared() -> int { macro { 1 } }\npkg macro fn local() -> int { macro { 3 } }\nmacro fn hidden() -> int { macro { 4 } }",
+                "pub fn shared() -> int { 2 }\npub quote fn shared() -> int { 1 }\npkg quote fn local() -> int { 3 }\nquote fn hidden() -> int { 4 }",
             ),
         ])?;
         assert!(diagnostics.is_empty(), "{diagnostics:?}");
@@ -741,25 +756,25 @@ mod tests {
             (
                 "use pkg/helpers::hidden",
                 "pkg/helpers.ril",
-                "macro fn hidden() -> int { macro { 1 } }",
+                "quote fn hidden() -> int { 1 }",
                 Code::E0201,
             ),
             (
                 "pub use pkg/helpers::local",
                 "pkg/helpers.ril",
-                "pkg macro fn local() -> int { macro { 1 } }",
+                "pkg quote fn local() -> int { 1 }",
                 Code::E0201,
             ),
             (
                 "use protocol::local",
                 "vendor/wire.rili",
-                "pub fn marker() -> int\npkg macro fn local() -> int { macro { 1 } }",
+                "pub fn marker() -> int\npkg quote fn local() -> int { 1 }",
                 Code::E0201,
             ),
             (
                 "use pkg/helpers::missing",
                 "pkg/helpers.ril",
-                "pub macro fn other() -> int { macro { 1 } }",
+                "pub quote fn other() -> int { 1 }",
                 Code::E0209,
             ),
         ] {
@@ -780,7 +795,7 @@ mod tests {
             ("pkg/root.ril", "use pkg/facade::(external)"),
             (
                 "pkg/facade.ril",
-                "sub Internal { pub macro fn inner() -> int { macro { 1 } } }\npub use Internal::(inner as external)",
+                "sub Internal { pub quote fn inner() -> int { 1 } }\npub use Internal::(inner as external)",
             ),
         ])?;
         assert!(diagnostics.is_empty(), "{diagnostics:?}");

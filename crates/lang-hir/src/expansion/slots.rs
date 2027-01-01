@@ -129,6 +129,7 @@ pub(super) fn expand(
         _ => None,
     };
     expand_call(&mut pending, file, site, budget, context)?;
+    writer.static_helpers.append(&mut pending.static_helpers);
     if let Some(kind) = closing {
         pending.punctuation(kind, generated);
     }

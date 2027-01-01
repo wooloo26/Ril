@@ -255,8 +255,9 @@ pub(super) fn generator(
             if file.tokens_in(template.span()).iter().any(|token| {
                 matches!(
                     token.kind,
-                    Kind::Keyword(Kw::Macro | Kw::Return | Kw::Leave | Kw::Onward | Kw::Recur)
-                        | Kind::Caret
+                    Kind::Keyword(
+                        Kw::Macro | Kw::Quote | Kw::Return | Kw::Leave | Kw::Onward | Kw::Recur
+                    ) | Kind::Caret
                 )
             }) {
                 return Ok(());
@@ -293,4 +294,61 @@ pub(super) fn generator(
     }
     writer.punctuation(Kind::Semi, origin);
     Ok(())
+}
+
+impl File {
+    /// Use the ordinary function checker to verify templates whose body
+    /// does not depend on expansion. Preserve every authored coordinate.
+    /// Only this provisional file receives the function declarations.
+    pub fn template_contracts(&self) -> Result<(Self, Vec<Span>), Diagnostic> {
+        use lang_syntax::syntax::StmtKind;
+        let mut markers = std::collections::BTreeSet::new();
+        let mut contracts = Vec::new();
+        for node in self.ast.statements() {
+            let StmtKind::Macro(definition) = &node.value.kind else {
+                continue;
+            };
+            if !definition.is_template || templates::result_position(&self.ast,definition.result).is_some()
+                || definition.parameters.iter().any(|p| !matches!(&p.ty, MacroParameterType::Input(input) if input.kind == InputKind::Value)
+                || super::body::view_kind(self,p).is_some()) {
+                continue;
+            }
+            // Insertions and static selection need their actual arguments.
+            // Control hygiene is checked against the eventual lexical owner.
+            if self.tokens_in(definition.body.span()).iter().any(|token| {
+                matches!(
+                    token.kind,
+                    Kind::Keyword(
+                        Kw::Macro
+                            | Kw::Quote
+                            | Kw::Meta
+                            | Kw::Return
+                            | Kw::Leave
+                            | Kw::Onward
+                            | Kw::Recur
+                    ) | Kind::Caret
+                )
+            }) {
+                continue;
+            }
+            if let Some(marker) = self
+                .tokens_in(node.span)
+                .iter()
+                .find(|token| token.kind == Kind::Keyword(Kw::Quote))
+            {
+                markers.insert(marker.span);
+                contracts.push(definition.body.span());
+            }
+        }
+        if contracts.is_empty() {
+            return Ok((self.clone(), contracts));
+        }
+        let mut tokens = self.tokens().to_vec();
+        tokens.retain(|token| !markers.contains(&token.span));
+        let ast = lang_syntax::parser::parse(self.source(), &tokens, self.kind)?;
+        let mut candidate = self.clone();
+        candidate.ast = std::sync::Arc::new(ast);
+        candidate.tokens = std::sync::Arc::new(tokens);
+        Ok((candidate, contracts))
+    }
 }

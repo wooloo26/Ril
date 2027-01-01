@@ -218,52 +218,105 @@ impl Parser<'_> {
         Ok(group)
     }
 
-    fn input_kind(&mut self, named: bool) -> InputKind {
-        if self.eat("meta") {
-            InputKind::Static
-        } else if self.is("quote") && (!named || self.next_text() != ":") {
-            self.bump();
-            InputKind::Quote
-        } else {
-            InputKind::Value
-        }
+    fn quoted_type(&self, ty: crate::syntax::TypeId) -> Option<crate::syntax::TypeId> {
+        use crate::syntax::{GenericArg, Type};
+        let Type::Named(path) = &self.ast.ty(ty).value else {
+            return None;
+        };
+        let [segment] = &path.segments[..] else {
+            return None;
+        };
+        let [GenericArg::Type(inner)] = &segment.arguments[..] else {
+            return None;
+        };
+        (segment.name.value == "quote").then_some(*inner)
     }
 
-    fn macro_parameter(&mut self) -> Result<MacroParameter> {
-        let kind = self.input_kind(true);
+    fn macro_parameter(&mut self, template: bool) -> Result<MacroParameter> {
+        let known = !template || self.eat("meta");
         let name = self.name(Some(Word::Value), false)?;
         self.require(":")?;
         self.skip_lines();
-        let ty = if self.eat("macro") {
-            if kind != InputKind::Value {
+        let ty = self.ty()?;
+        let ty = if let Some(inner) = self.quoted_type(ty) {
+            if known && template {
                 return Err(self.error(
                     Code::E0120,
-                    self.last,
-                    "macro generators take no parameter modifier",
+                    name.span,
+                    "a quotation already describes a static input",
                 ));
             }
-            self.require("fn")?;
-            self.open("(", ")", Layout::List)?;
-            let inputs = self.list(")", |parser| {
-                let kind = parser.input_kind(false);
-                let ty = parser.ty()?;
-                Ok(InputType { kind, ty })
-            })?;
-            self.require("->")?;
-            self.skip_lines();
-            let result = self.ty()?;
-            MacroParameterType::Generator { inputs, result }
+            MacroParameterType::Input(InputType {
+                kind: InputKind::Quote,
+                ty: inner,
+            })
+        } else if known && let crate::syntax::Type::Callable(signature) = &self.ast.ty(ty).value {
+            let mut inputs = Vec::new();
+            for parameter in &signature.params {
+                let Some(ty) = parameter.ty else {
+                    return Err(self.unexpected("expected a callback input type"));
+                };
+                if parameter.mode != crate::syntax::Mode::Plain || parameter.is_meta {
+                    return Err(self.error(
+                        Code::E0405,
+                        self.ast.ty(ty).span,
+                        "expected an ordinary static callback input",
+                    ));
+                }
+                let input = if let Some(inner) = self.quoted_type(ty) {
+                    InputType {
+                        kind: InputKind::Quote,
+                        ty: inner,
+                    }
+                } else {
+                    InputType {
+                        kind: InputKind::Static,
+                        ty,
+                    }
+                };
+                inputs.push(input);
+            }
+            let result = signature
+                .result
+                .ok_or_else(|| self.unexpected("expected a callback result"))?;
+            MacroParameterType::Generator {
+                inputs,
+                result: self.quoted_type(result).unwrap_or(result),
+            }
         } else {
             MacroParameterType::Input(InputType {
-                kind,
-                ty: self.ty()?,
+                kind: if known {
+                    InputKind::Static
+                } else {
+                    InputKind::Value
+                },
+                ty,
             })
         };
         Ok(MacroParameter { name, ty })
     }
 
-    pub(super) fn macro_definition(&mut self) -> Result<MacroDefinition> {
-        self.require("macro")?;
+    /// Static functions can return a typed expression, a list of elements,
+    /// or a constrained generic fragment. No spelling of the function name
+    /// participates in recognition.
+    pub(super) fn structural_function(&mut self) -> Option<MacroDefinition> {
+        let checkpoint = self.checkpoint();
+        match self.macro_definition(false) {
+            Ok(definition) => {
+                self.commit(checkpoint);
+                Some(definition)
+            }
+            Err(_) => {
+                self.rollback(checkpoint);
+                None
+            }
+        }
+    }
+
+    pub(super) fn macro_definition(&mut self, is_template: bool) -> Result<MacroDefinition> {
+        if is_template {
+            self.require("quote")?;
+        }
         self.require("fn")?;
         let name = self.name(Some(Word::Value), false)?;
         if name.value == "main" {
@@ -271,7 +324,7 @@ impl Parser<'_> {
         }
         let generics = self.generics()?;
         self.open("(", ")", Layout::List)?;
-        let parameters = self.list(")", Self::macro_parameter)?;
+        let parameters = self.list(")", |p| p.macro_parameter(is_template))?;
         self.skip_lines();
         self.require("->")?;
         self.skip_lines();
@@ -281,7 +334,21 @@ impl Parser<'_> {
             return Err(self.unexpected("expected a macro definition body"));
         }
         let body = self.token_group()?;
+        let result = if is_template {
+            result
+        } else if let Some(inner) = self.quoted_type(result) {
+            inner
+        } else if let crate::syntax::Type::Named(path) = &self.ast.ty(result).value
+            && (matches!(&path.segments[..], [module,_] if module.name.value == "Macro")
+                || matches!(&path.segments[..], [name] if generics.iter().any(|p| p.name.value==name.name.value)
+                && self.tokens.iter().take(self.pos).rev().take_while(|t| t.span.start>=body.open.span.start).any(|t| t.kind==Kind::Keyword(crate::lexer::Kw::Quote))))
+        {
+            result
+        } else {
+            return Err(self.unexpected("expected a structural result"));
+        };
         Ok(MacroDefinition {
+            is_template,
             name,
             generics,
             parameters,
@@ -336,16 +403,21 @@ impl Parser<'_> {
             } else {
                 None
             };
-        let quote = if self.is("quote")
-            && self.peek_token(1).is_some_and(|token| {
-                !token.tight_left
-                    && !matches!(token.kind, Kind::Comma | Kind::RParen | Kind::Newline)
-            }) {
+        let quote = if self.is("quote") && matches!(self.next_text(), "(" | "{") {
             Some(self.bump().span)
         } else {
             None
         };
-        let mut argument = self.argument()?;
+        let mut argument = if quote.is_some() && self.at_kind(Kind::LParen) {
+            self.open("(", ")", Layout::List)?;
+            self.skip_lines();
+            let argument = self.argument()?;
+            self.skip_lines();
+            self.close(")")?;
+            argument
+        } else {
+            self.argument()?
+        };
         if argument.name.is_some() || quote.is_some() && argument.mode_span.is_some() {
             return Err(self.error(
                 Code::E0120,
@@ -388,10 +460,12 @@ impl Parser<'_> {
     }
 
     pub(super) fn macro_expression(&mut self) -> Result<ExprId> {
-        let start = self.require("macro")?.span;
+        let quote = self.is("quote");
+        let start = self.require(if quote { "quote" } else { "macro" })?.span;
         let expression = match self.current().kind {
-            Kind::LParen => MacroExpression::Call(self.macro_call()?),
-            Kind::LBrace => MacroExpression::Template(self.token_group()?),
+            Kind::LParen if !quote => MacroExpression::Call(self.macro_call()?),
+            _ if !quote => return Err(self.unexpected("expected a macro invocation")),
+            Kind::LBrace | Kind::LParen => MacroExpression::Template(self.token_group()?),
             Kind::LBracket => {
                 let group = self.token_group()?;
                 if group.content.iter().all(|tree| matches!(tree, crate::macro_syntax::TokenTree::Token(token) if token.kind == Kind::Newline)) {
@@ -403,7 +477,7 @@ impl Parser<'_> {
                 }
                 MacroExpression::Splice(group)
             }
-            _ => return Err(self.unexpected("expected macro call, template or splice")),
+            _ => return Err(self.unexpected("expected a quoted expression, template or insertion")),
         };
         Ok(self
             .ast
@@ -434,15 +508,15 @@ mod tests {
     #[test]
     fn higher_order_signature_preserves_input_stages() -> Result<(), String> {
         let tree = parse_input(
-            r"pub macro fn each<Element, Fragment |> Macro::Sequence>(
-    meta elements: []Element,
-    generate: macro fn(meta Element) -> Fragment,
+            r"pub meta fn each<Element, Fragment |> Macro::Sequence>(
+    elements: []Element,
+    generate: fn(Element) -> Fragment,
 ) -> Fragment {
-    per elements as element, macro {} as previous {
-        macro { macro[previous] macro[generate(element)] }
+    per elements as element, quote {} as previous {
+        quote { quote[previous] quote[generate(element)] }
     }
 }
-macro fn source_of(quote value: int) -> str { macro { value } }",
+quote fn source_of(value: quote<int>) -> str { quote[value] }",
         )?;
         let [each, source_of] = tree.items.as_slice() else {
             return Err("expected two declarations".into());
@@ -468,7 +542,7 @@ macro fn source_of(quote value: int) -> str { macro { value } }",
 
     #[test]
     fn balanced_domain_trees_retain_exact_input() -> Result<(), String> {
-        let text = r##"fn example(value: int) -> int { macro(custom(value, quote next()) {
+        let text = r##"fn example(value: int) -> int { macro(custom(value, quote(next())) {
     (xor {value} 4) -- a closing brace } in a comment
     (record .{x: #"literal }"#, y: "{value}"})[0..8]
 }) }"##;
@@ -600,8 +674,7 @@ ffi(c) Input {
 
     #[test]
     fn malformed_macro_is_diagnosed_without_losing_the_next_item() -> Result<(), String> {
-        let text =
-            "macro fn wrong(value: int) -> int { macro { (value] } }\nfn after() -> int { 42 }";
+        let text = "quote fn wrong(value: int) -> int { (value] }\nfn after() -> int { 42 }";
         let source = SourceFile::from_bytes(FileId(1), "macros.ril".into(), text.as_bytes())
             .map_err(|error| error.to_string())?;
         let tokens = lex(&source).map_err(|error| error.to_string())?;

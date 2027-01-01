@@ -100,6 +100,7 @@ pub fn infer_file_kind(source: SourceFile, via tokens: []Token) -> FileKind {
             }
             | Kind::Keyword(Kw::Meta)
             | Kind::Keyword(Kw::Macro)
+            | Kind::Keyword(Kw::Quote)
             | Kind::Keyword(Kw::With)
             | Kind::Keyword(Kw::Mut)
             | Kind::Keyword(Kw::Ref)

@@ -12,7 +12,7 @@ mod names;
 mod prelude;
 pub mod resources;
 mod template_data;
-pub use template_data::TemplateData;
+pub use template_data::{TemplateData, TemplateTypes};
 mod walk;
 
 pub use builtins::{

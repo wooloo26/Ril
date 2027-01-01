@@ -39,6 +39,22 @@ pub(super) fn bind(
             environment.insert(name.value.clone(), value);
             Ok(())
         }
+        Pattern::Tuple(patterns) => {
+            let Value::Sequence(elements) = value else {
+                return Err(error(node.span, "expected a tuple"));
+            };
+            if elements.len() != patterns.len() {
+                return Err(Diagnostic::error(
+                    Code::E0301,
+                    node.span,
+                    "tuple binding has the wrong length",
+                ));
+            }
+            for (pattern, element) in patterns.iter().zip(elements.iter()) {
+                bind(tree, *pattern, element.clone(), environment)?;
+            }
+            Ok(())
+        }
         Pattern::Wildcard => Ok(()),
         _ => Err(error(node.span, "expected a plain template binding")),
     }
@@ -222,7 +238,25 @@ impl<'a> Evaluator<'a> {
                 }
                 Ok(Value::String(text.into()))
             }
-            Expr::Array(elements) => {
+            Expr::Record {
+                fields,
+                spread: None,
+                ..
+            } => {
+                let mut values = BTreeMap::new();
+                for field in fields {
+                    let value = self.evaluate(tree, field.expression, environment, context)?;
+                    if values.insert(field.name.value.clone(), value).is_some() {
+                        return Err(Diagnostic::error(
+                            Code::E0210,
+                            field.name.span,
+                            "duplicate record field",
+                        ));
+                    }
+                }
+                Ok(Value::Record(Rc::new(values)))
+            }
+            Expr::Tuple(elements) | Expr::Array(elements) => {
                 let values = elements
                     .iter()
                     .map(|&element| self.evaluate(tree, element, environment, context))
@@ -267,10 +301,42 @@ impl<'a> Evaluator<'a> {
                 Value::Deferred(_) => self
                     .defer_expression(span, environment, context)
                     .map(Value::Deferred),
+                value @ (Value::Slot { .. } | Value::Quoted { .. } | Value::Captured { .. })
+                    if name.value == "view" =>
+                {
+                    Ok(Value::View(Rc::new(value)))
+                }
+                Value::Fragment(index) if name.value == "view" => {
+                    let value = self.observed_fragments.get(&index).ok_or_else(|| {
+                        error(span, "expected an expression with a source location")
+                    })?;
+                    Ok(Value::View(Rc::new(value.clone())))
+                }
+                Value::View(value) => self.observe(&name.value, &value, span),
+                value @ Value::Observed(_) => self.observe(&name.value, &value, span),
                 Value::Body(body) => self.body_member(&body, &name.value, span),
                 Value::Call(call) => self.call_member(&call, &name.value, span),
                 value => value.member(&name.value, span),
             },
+            Expr::Member {
+                base,
+                member: Member::Index(index),
+                safe: false,
+            } => {
+                let Value::Sequence(fields) = self.evaluate(tree, *base, environment, context)?
+                else {
+                    return Err(unsupported());
+                };
+                index
+                    .value
+                    .parse::<usize>()
+                    .ok()
+                    .and_then(|index| fields.get(index))
+                    .cloned()
+                    .ok_or_else(|| {
+                        Diagnostic::error(Code::E0362, index.span, "tuple index is out of bounds")
+                    })
+            }
             Expr::Unary { op, value } => {
                 match (
                     op.value.as_str(),
@@ -496,8 +562,15 @@ impl<'a> Evaluator<'a> {
         context: usize,
     ) -> Result<Value> {
         let node = tree.expr(callee);
-        let Expr::Path(path) = &node.value else {
-            return Err(error(node.span, "expected a macro or a generator name"));
+        let mut callback = None;
+        let path = if let Expr::Path(path) = &node.value {
+            path
+        } else {
+            callback = Some(self.evaluate(tree, callee, environment, context)?);
+            &Path {
+                segments: Vec::new(),
+                span: node.span,
+            }
         };
         if let Some(operation) =
             super::bit_operations::parse(tree, path, arguments, first.is_some())?
@@ -519,6 +592,7 @@ impl<'a> Evaluator<'a> {
             || Diagnostic::error(Code::E0314, span, "wrong number of macro arguments");
         let binding = match path.segments.as_slice() {
             [segment] => environment.get(&segment.name.value),
+            [] => callback.as_ref(),
             _ => None,
         };
         if binding.is_none()

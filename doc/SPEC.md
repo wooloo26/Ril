@@ -340,13 +340,13 @@ QualifiedName      ::= { "Super" "::" } { PathSegment "::" } Identifier
 
 ### Keywords
 
-The following 31 reserved syntax keywords cannot be used as identifiers or field labels (`E0113`):
+Ril reserves 32 syntax keywords. They cannot be used as identifiers or field labels (`E0113`).
 
 ```text
 as       defer    derive   eff      else     ffi      fn       if
 in       leave    let      loop     macro    match    meta     mut
-new      onward   per      pkg      pub      recur    ref      return
-sub      type     use      var      via      where    with
+new      onward   per      pkg      pub      quote    recur    ref
+return   sub      type     use      var      via      where    with
 ```
 
 - **Boolean Literal Tokens (`true`, `false`)**: Lexed as boolean literal tokens (`Kind::Bool`) rather than keywords; they remain reserved from identifier and field-label positions (`E0113`) and are valid as boolean literal singleton types (`true`, `false`).
@@ -368,87 +368,133 @@ let io = 1                             -- OK: contextual outside '@io'
 
 ### Macro syntax boundaries
 
-`macro fn` declares a macro with a name, optional generic parameters, typed input parameters, a result and a brace-delimited body. Its parameters distinguish strict inputs, static inputs written `meta name: Type`, syntax inputs written `quote name: Type`, and generators such as `generate: macro fn(meta Element) -> Fragment`. The word `quote` is contextual. The executable entry point must be an ordinary function.
+A `quote fn` body is a template. Its result type describes the expression or complete members it generates. A `meta fn` performs static computation and can return a fragment for use during expansion. A `type fn` constructs types or proves erased predicates. An executable entry point must be an ordinary function.
 
-- `macro(name(arguments))`, `macro(name { body })` and `macro(name(arguments) { body })` explicitly mark expansion sites. Arguments use Ril syntax. A syntax argument carries the `quote` modifier.
-- `macro { template }` encloses a template. `macro[fragment]` encloses a nonempty insertion. A `macro(name)` prefix on a function declaration supplies its body language and preserves the ordinary function signature.
-- Parentheses, brackets, braces, record openers, quoted strings and interpolation tokens form balanced groups. The parser preserves the extent of a body, including intervening trivia. The group boundary does not decide whether a nested brace group is a host input. Delimiter errors use `E0122` and `E0123`.
+| Form | Meaning |
+| --- | --- |
+| `quote(expr)` | Construct the syntax of one expression whose result type is `T`, represented by `quote<T>` |
+| `quote { ... }` | Construct a block or fragment in the expected syntax category |
+| `quote[part]` | Evaluate the static expression `part` and insert the resulting structure in this template |
+| `macro(name(args))` | Expand a named template or a static function returning structure at this location |
+| `macro(name) fn` | Supply a domain body for an ordinary function with its own signature |
 
-A macro computes a template at compile time. Ordinary functions consume values, `meta fn` computes static data, and `type fn` constructs types or checks refinements. A generator parameter belongs to the macro stage and its result describes the program it generates. Code, slot identities and bindings cannot escape as ordinary data.
+`quote { quote[build()] }` inserts the result of `build()` during construction. In `quote { macro(build()) }` the nested invocation belongs to the generated program and expands when inserted. A string or a syntax description cannot stand in for a fragment.
 
 ```ebnf
-MacroDecl        ::= [ Visibility ] "macro" "fn" ValueName [ GenericParams ]
+MacroDecl        ::= [ Visibility ] "quote" "fn" ValueName [ GenericParams ]
                      "(" [ MacroParameter { "," MacroParameter } [ "," ] ] ")" "->" TypeExpression MacroBody
-MacroParameter   ::= [ MacroInputMode ] ValueName ":" TypeExpression
-                   | ValueName ":" "macro" "fn" "(" [ MacroInput { "," MacroInput } [ "," ] ] ")" "->" TypeExpression
-MacroInput       ::= [ MacroInputMode ] TypeExpression
-MacroInputMode   ::= "meta" | "quote"
-MacroInvocation  ::= "macro" "(" QualifiedName ( MacroArguments [ MacroBody ] | MacroBody ) ")"
-MacroArguments   ::= "(" [ MacroArgument { "," MacroArgument } [ "," ] ] ")"
-MacroArgument    ::= Argument | [ ValueName ":" ] "quote" Expression
-MacroTemplate    ::= "macro" MacroBody
-MacroInsertion   ::= "macro" "[" Expression "]"
+MacroParameter   ::= [ "meta" ] ValueName ":" TypeExpression
+QuoteType        ::= "quote" "<" TypeExpression ">"
+MacroInvocation  ::= "macro" "(" QualifiedName [ GenericArgs ] ( MacroArguments [ MacroBody ] | MacroBody ) ")"
+MacroArguments   ::= "(" [ Argument { "," Argument } [ "," ] ] ")"
+MacroTemplate    ::= "quote" ( "(" Expression ")" | MacroBody )
+MacroInsertion   ::= "quote" "[" Expression "]"
 MacroBody        ::= "{" BalancedContent "}"
 ```
 
-**Input evaluation.** Strict arguments are evaluated once in written order, including unused arguments. Parameter names determine binding. Strict inputs in a domain body follow the ordinary arguments. A failed propagation leaves the enclosing computation before any later input. A quoted argument is checked in isolation. A trailing `Macro::Block<T>` grants conditional execution at an explicit insertion. Two mutually exclusive branches can each insert it once. Repetition and escape through a closure are invalid. Expansion does not introduce a function boundary for control transfers.
+**Input evaluation.** A plain `value: T` binds a strict input. Evaluate each strict argument once in written order, including unused arguments, then evaluate strict inputs selected from a domain body in source order. Named arguments select bindings without changing this order. An early exit skips the remaining inputs. A `meta offset: int` parameter requires a value known during expansion. An ordinary argument retains its strict contract even when the caller supplies a literal.
 
-**Domain input.** A trailing `Macro::Text` parameter receives the source between the braces. A `Macro::Body` parameter exposes `.text`, `.span` and `.view`. The view is a sequence of grouped terms with `kind`, `text`, `span` and `children`. Indexing, iteration and `len` use the current group. Strings and nested delimiters each occupy a single position. Use a raw string as a carrier for text that cannot be balanced as a group.
-
-A `macro { ... }` pattern in a macro computation compares the group structure and literal spellings. A name introduced by `let` captures one term, and `..rest` captures the remaining terms. A typed brace pattern requests a strict input. An explicit `{quote expression}` matches `{quote let name: T}`. An inline `macro[expression]` matches `macro[let name: T]`. A failed structural match or false guard commits no inputs. Type errors in a selected arm do not restart matching.
+A parameter like `action: quote<int>` accepts explicitly quoted code. Constructing it checks names, types and access in isolation. Observation does not consume a value, change state, add effects, transfer control or establish a proof for the caller. The generated program determines how often the code executes and checks access, refinements, effects and linear obligations on each path. An insertion inside a loop may execute many times. Two insertions on mutually exclusive branches can execute just once.
 
 ```ril
-macro fn cached(body: Macro::Body) -> int {
-    match body {
-        macro { {let hit: ?int} else macro[let miss: int] } ->
-            macro { hit ?? macro[miss] }
-        _ -> Meta::compile_error("expected a value and a fallback")
-    }
+quote fn pair<T>(value: T) -> (T, T) {
+    (value, value)
+}
+
+quote fn cached(hit: ?int, fallback: quote<int>) -> int {
+    hit ?? quote[fallback]
 }
 
 fn read(hit: ?int, fallback: ?int) -> ?int {
-    Some(macro(cached { {hit} else macro[^fallback] }))
+    Some(macro(cached(hit, quote(^fallback))))
 }
 
+let _: (int, int) = macro(pair(21))
 let _: bool = read(Some(7), None) == Some(7)
 let _: bool = read(None, None) == None
 ```
 
-**Open argument lists.** A single `site: Macro::Call` parameter receives an invocation with any number of strict plain arguments. The macro can match `site.body` or inspect `site.view`. The view exposes the ordered argument descriptors, the grouped body, `has_body`, and the position of the macro name. Each argument descriptor has a zero-based index, an optional name indicated by `named`, and the source and span of the input. A simple variable supplies its own name. Other expressions require an explicit argument name to be selected by name. Duplicate names are rejected.
+**Lexical targets.** Names in a template resolve at the definition. Inputs and callbacks retain the caller's bindings. A template can introduce a loop with its own `leave` or a function with its own `return`. It cannot capture the caller's targets for `return`, `^`, `leave`, `onward` or `recur` (`E0707`). A caller can explicitly supply such transfers inside a quotation, as in `quote(^fallback)` above. Inserting a quotation must preserve its lexical targets.
 
-`Macro::input(site, index)` or `Macro::input(site, name)` selects an existing slot from that invocation. Selection does not evaluate an input again. An input index alone grants no access. A fixed-signature macro can use `Macro::input(value)` directly on a strict parameter. `Macro::binary` accepts the closed set `BitAnd`, `BitOr`, `BitXor`, `ShiftLeft`, `ShiftRight` from `Macro`. Each result goes through ordinary integer range checking.
+**Composing expressions.** In a `meta fn` the parameters are already static. A parameter such as `generate: fn(str) -> Macro::Variants` accepts a static callback. In a template signature, `meta generate: fn(int) -> quote<int>` requires a static generator, while `callback: fn(int) -> int` is an ordinary function value in the generated program. Structures belong to the current expansion. They cannot escape into runtime storage, ordinary constants, attributes or unrelated expansions.
 
 ```ril
-macro fn calculate(site: Macro::Call) -> int {
-    let left = Macro::input(site, "left")
-    let right = Macro::input(site, "right")
-    match site.body {
-        macro { sum } -> macro { macro[left] + macro[right] }
-        macro { difference } -> macro { macro[left] - macro[right] }
-        _ -> Meta::compile_error("expected sum or difference")
-    }
+meta fn adjust(reading: quote<int>, offset: int) -> quote<int> {
+    quote { quote[reading] + offset }
 }
+
+quote fn sample(value: int, meta offset: int) -> (int, int) {
+    (value, quote[adjust(quote(value), offset)])
+}
+
+let _: bool = macro(sample(38, 4)) == (38, 42)
+```
+
+Here `quote(value)` refers to the existing strict binding. The helper can use its structure without obtaining its runtime value.
+
+**Domain input.** A call may provide a trailing body with or without an argument list. Parentheses, brackets, braces, record openers, strings and interpolation groups must balance (`E0122`, `E0123`). A domain parser decides which groups are Ril inputs. Use a raw string to carry text that cannot be balanced as a group.
+
+A trailing `Macro::Text` receives the source between braces. A `Macro::Body` provides `.text`, `.span` and `.view`. The view is a sequence of terms with `kind`, `text`, `span` and `children`. Indexing, iteration and `len` operate on the current group. A string or nested group occupies one position.
+
+A `quote { ... }` pattern in a static `match` compares group structure and literal spelling. `let name` captures one term and `..rest` captures the remainder. A typed brace pattern `{let name: T}` requests a strict expression. The pattern `{quote(let name: T)}` requests a quotation from a host input such as `{quote(expr)}`. A failed match or false guard commits no inputs. Type errors in the selected arm do not restart matching.
+
+```ril
+quote fn fallback(body: Macro::Body) -> int {
+    quote[match body {
+        quote { {let hit: ?int} else {quote(let miss: int)} } ->
+            quote { hit ?? quote[miss] }
+        _ -> Meta::compile_error("expected a value and a fallback")
+    }]
+}
+
+fn lookup(hit: ?int, other: ?int) -> ?int {
+    Some(macro(fallback { {hit} else {quote(^other)} }))
+}
+
+let _: bool = lookup(Some(7), None) == Some(7)
+let _: bool = lookup(None, Some(5)) == Some(5)
+```
+
+**Open argument lists.** A single `site: Macro::Call` parameter receives any number of strict plain arguments. Match `site.body` or inspect `site.view` for ordered argument descriptions, the grouped body, `has_body` and the position of the macro name. Each argument description has a zero-based index, its source and span, and an optional name indicated by `named`. A simple variable supplies its own name. Other expressions require an explicit argument name for selection by name. Duplicate names are rejected.
+
+`Macro::input(site, index)` or `Macro::input(site, name)` selects a bound input from that invocation without repeating its evaluation. An index alone grants no access. A fixed-signature template can use `Macro::input(value)` on a strict parameter. `Macro::binary` accepts `BitAnd`, `BitOr`, `BitXor`, `ShiftLeft` and `ShiftRight` from `Macro`. Ordinary integer range checking applies to each result.
+
+```ril
+quote fn calculate(site: Macro::Call) -> int {
+    quote[{
+        let left = Macro::input(site, "left")
+        let right = Macro::input(site, "right")
+        match site.body {
+            quote { sum } -> quote { quote[left] + quote[right] }
+            quote { difference } -> quote { quote[left] - quote[right] }
+            _ -> Meta::compile_error("expected sum or difference")
+        }
+    }]
+}
+
 macro(calculate) fn add(left: int, right: int) -> int { sum }
 let _: bool = add(20, 22) == 42
 let _: bool = macro(calculate(right: 7, left: 12) { difference }) == 5
 ```
 
-A layout implementation can supply a concrete module-level `meta fn` from `BitLayout::View` to `BitLayout::Plan`. The return type `BitLayout::Output<{ plan(site.view).limits }>` and the body `Macro::layout(plan(site.view))` must select the same planner and the same invocation. This projection includes the proven widths needed for planning. A plan contains only data and is checked before its operations are inserted.
+A fixed-width layout implementation can supply a module-level `meta fn` from `BitLayout::View` to `BitLayout::Plan`. Its `BitLayout::Output<{ plan(site.view).limits }>` and `quote[Macro::layout(plan(site.view))]` must select the same planner and invocation. This projection includes the proven widths needed for planning. The compiler checks the plan before inserting any operations.
 
-**Syntax observations.** In macro computations, `Meta::source(value)` yields the original spelling of a supplied expression. `Meta::span(value)` gives its half-open byte offsets `start` and `end`, and its one-based starting `line` and `column`. `Meta::shape(value)` gives the expression's `kind`, `operator` and observable `children`. A child can be inspected but carries no execution permission. A path observation stops at the name. Calls to ordinary static helpers carry data only. Binding identities, input slots and templates cannot be passed to those helpers.
+**Syntax observations.** A quoted input `part: quote<T>` exposes `part.view`. Use `quote(value).view` for a strict binding. The read-only projections `.source`, `.span` and `.shape` correspond to `Meta::source`, `Meta::span` and `Meta::shape` in static template calculations. Source preserves the original spelling. Spans use half-open byte offsets `start` and `end` and one-based `line` and `column`. A shape exposes `kind`, `operator` and observable `children`. Children carry no execution permission. Forwarding an unchanged input through another template preserves its origin. A new expression or a user-defined alias has its own source.
 
-**Composition.** A public expression macro declares its result type. Sequence results use `Macro::Statements`, `Macro::Arms<Source, Result>`, `Macro::Variants`, `Macro::ForeignFunctions` or `Macro::Declarations` at the corresponding insertion point. Record fields and tuple elements use `Macro::RecordFields`, `Macro::RecordValues`, `Macro::TupleTypes` and `Macro::TupleValues`. A single type or pattern uses `Macro::Type` or `Macro::Pattern`. A macro before a match guard or arm arrow occupies the pattern position. A tuple member generator needs a comma boundary. Grouping a single expression preserves its value. Each element must be complete. `macro {}` can seed an empty sequence in a position that admits one. `macro { () }` is a unit expression. Declarations can introduce functions and types but cannot introduce imports. A template's free names resolve at its definition, while caller expressions and callbacks keep their lexical bindings. `Macro::fresh()` links a generated binding to its references. `Macro::identifier(name)` requires one canonical identifier and does not accept a path or code.
+**Composition.** Use `Macro::Statements`, `Macro::Arms<Source, Result>`, `Macro::Variants`, `Macro::ForeignFunctions` or `Macro::Declarations` for the corresponding sequences. Record fields and tuple elements use `Macro::RecordFields`, `Macro::RecordValues`, `Macro::TupleTypes` and `Macro::TupleValues`. A single type or pattern uses `Macro::Type` or `Macro::Pattern`. A macro before a match guard or arm arrow occupies the pattern position. A tuple member generator needs a comma boundary. Each element must be complete. `quote {}` can seed an empty sequence where allowed. `quote { () }` constructs a unit expression.
 
-**Sequence constraints.** The standard library's `Template::each` folds static data with a `macro fn(meta Element) -> Fragment` callback. The host position constrains `Fragment` through the fold and into the callback. The bound `Fragment |> Macro::Sequence` proves that an empty sequence is allowed and that two sequences of the same shape can be appended. The callback signature is checked even for empty input. A dependent reflection is specialized for each concrete argument. Exhaustiveness, generated names, effects, refinements and linear obligations are checked on the resulting program.
+A declaration template may generate functions and types. Imports stay explicit. A declaration invocation sets a visibility ceiling. With no modifier the generated declarations are private. `pkg macro(...)` allows package visibility and `pub macro(...)` allows public visibility. The template may always choose narrower visibility. A call that generates members inside an existing declaration follows that owner's rules. `Macro::fresh()` links a new binding to its references across fragments. `Macro::identifier(name)` requires one canonical identifier and rejects paths and source text.
+
+**Sequence constraints.** The standard library's `Macro::each` in `std/macro` folds static data with a `fn(Element) -> Fragment` callback. The insertion position constrains `Fragment` through the fold and into the callback. `Fragment |> Macro::Sequence` establishes that the position permits an empty sequence and concatenation of sequences of the same shape. The callback signature is checked even for empty input. Generic reflection specializes for each concrete argument. The resulting program must satisfy exhaustiveness, name, effect, refinement and linearity checks.
 
 ```ril
-use std/template
+use std/macro
 
 type sum Event { Ready; Written(int) }
 
 fn tag_name<Source |> Meta::Sum>(value: Source) -> str {
     match value {
-        macro(Template::each(Meta::sum_tags(<Source>), \tag -> macro {
+        macro(Macro::each(Meta::sum_tags(<Source>), \tag -> quote {
             Source::[tag](_) -> tag
         }))
     }
@@ -456,8 +502,8 @@ fn tag_name<Source |> Meta::Sum>(value: Source) -> str {
 
 type fn TagOf<Source |> Meta::Sum> -> type sum {
     <sum {
-        macro(Template::each(Meta::sum_tags(<Source>), \tag -> macro {
-            macro[Macro::identifier(tag)]
+        macro(Macro::each(Meta::sum_tags(<Source>), \tag -> quote {
+            quote[Macro::identifier(tag)]
         }))
     }>
 }
@@ -572,6 +618,7 @@ TypeRange             ::= TypePostfix [ ".." [ RangeBound ] | "..=" RangeBound ]
 RangeBound            ::= TypePostfix
 TypePostfix           ::= TypeAtom { "." ( FieldLabel | PascalCase | TupleIndex | "[" Expression "]" | Wildcard ) }
 TypeAtom              ::= PrimitiveType
+                        | QuoteType
                         | TypeReference
                         | MacroInvocation
                         | ValueLiteralType
@@ -3244,6 +3291,7 @@ fn scoped_linear_demo() -> !<str, str> {
 - **Satisfies `E0720`**: Matching `Ok(...)`/`Err(...)` on a reached path, comparing `==`/`!=` against `Ok(...)`/`Err(...)`, propagating (`^`), passing to an explicitly `!<T, E>`-typed parameter, or returning. Each `Result` in a composite or collection carries its own obligation (`^` and `recur(...)` jumps require all live `Result`s to be inspected or returned).
 - **Must-consume linear values (`E0625`)**: Mode-free `Ctl<...>` continuations, user-defined `linear type` declarations, and any composite or nominal type transitively containing them (propagated across `sub`/`pkg` visibility boundaries and generic parameters):
   - **Explicit consumption (`E0625`, `E0549`)**: Every normal and early-exit (`return`/`^`) path must consume every live linear binding via direct root consumption (`Ctl::resume(k, ...)`, `Ctl::unwind(k)`, consuming call `File::close(f)`), return, container/function transfer, destructuring (`let Wrap::(x) = w` / `match`), or an armed consuming `defer`. Discarding, `_`, map overwrite, `clear`, or unconsumed collection elements fail `E0625`; double use, post-consume use, or returning a binding consumed by `defer` fail `E0549`.
+  - **Linear inputs.** A call or aggregate reserves each by-value linear input while evaluating later arguments or members. A later initializer cannot reuse a reserved value. Transfer completes only when every initializer succeeds. An early exit still runs armed `defer?` actions and checks that all other obligations have been met. Record fields are evaluated before their spread.
   - **Generic linearity (`E0625`, `E0548`)**: Generic functions that drop, duplicate, conditionally skip, loop over, or suspend an unconstrained `T` across unhandled `ctl` forbid linear instantiations (`E0625`/`E0548`), while transparent generic identity (`fn id<T>(x: T) -> T { x }`) accepts linear types.
   - **Scoped-Access Linear**: User-defined linear types allow pinned `let`/`let mut` bindings, call-scoped `ref`/`mut` parameters (including value-backed `linear type(sub) Fd(int)`), and 1:1 `recur` state threading without consuming the binding; consuming or returning a linear value through call-scoped `ref`/`mut` access is rejected (`E0528`). `Ctl<...>` continuations remain strictly mode-free (`E0401`).
   - Across any unhandled `ctl` call, every live must-consume value must either be passed into that call or be managed by an armed consuming `defer` inside the same `ctl` boundary (`E0625`; a read-only `defer` does not arm).
@@ -3317,7 +3365,9 @@ let _: bool = describe(7) == "int:7" && describe(true) == "true"
 
 ### Pure Type Functions and Result Restrictions
 
-Ril's static layer runs pure, deterministic compile-time computation bounded by a step budget (`E0811`) with two roles:
+Ril's static layer runs pure, deterministic compile-time computation bounded by a step budget (`E0811`).
+
+- **Program structure.** A `quote fn` declares a template. A `meta fn` can compute fragments during a [macro expansion](#macro-syntax-boundaries). The resulting syntax receives ordinary checking in the host program.
 - **Materialized compile-time values (`meta fn` / `meta let`)**: Produce deeply immutable runtime snapshots via `meta(expr)` / `meta if` / `meta match` (`E0816` forbids returning `type<T>`, `E0816` forbids escaping callables, linear resources, or erased symbols).
 - **Erased `type` functions**: Return either `type<U>` (under symbolic arguments, runtime symbols cannot switch the underlying erased base type across `if`/`match`, `E0814`) or an erased scalar (`int`, `bool`, `str`, `bytes`), with zero runtime representation, built on the five irreducible `std/core` primitives (`Len`, `Pre`, `pkg KeyIn`, `IsTag`, `All`).
 
@@ -3748,7 +3798,7 @@ SourceFile     ::= ModuleFile
 ModuleFile     ::= { ModuleHeader Separator } { ModuleItem Separator } [ ModuleItem ] EOF
 ModuleHeader   ::= "@" ForbidClause { "@" ForbidClause }
 ModuleItem     ::= UseDecl | ForeignUseDecl | SubDecl | FunctionDecl | MetaFnDecl | MetaLetDecl
-                 | MacroDecl | MacroInvocation | DomainFunction
+                 | MacroDecl | [ Visibility ] MacroInvocation | DomainFunction
                  | MetaExprStmt | LetDecl | TypeDecl | TypeFnDecl | NominalTypeDecl
                  | SumTypeDecl | EffectDecl | EffectAliasDecl
 MetaExprStmt   ::= MetaExpr | "meta" ( IfBody | MatchBody ) | MetaPerExpr

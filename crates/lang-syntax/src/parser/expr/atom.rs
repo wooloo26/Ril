@@ -11,7 +11,7 @@ use super::{ExprContext, RANGE};
 impl Parser<'_> {
     pub(in crate::parser) fn atom(&mut self, context: ExprContext) -> Result<ExprId> {
         let start = self.current().span;
-        if self.at_kind(Kind::Keyword(Kw::Macro)) {
+        if matches!(self.current().kind, Kind::Keyword(Kw::Macro | Kw::Quote)) {
             return self.macro_expression();
         }
         if context.static_only {

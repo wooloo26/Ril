@@ -50,6 +50,7 @@ pub struct MacroExpansion {
     /// Index into this file's trace, never into the generated syntax tree.
     pub parent: Option<usize>,
     pub(super) context: usize,
+    pub(super) static_helpers: BTreeMap<Span, Path>,
 }
 
 pub(super) fn input_span(file: &File, span: Span) -> Span {
@@ -106,6 +107,7 @@ impl MacroExpansion {
             inputs,
             parent,
             context,
+            static_helpers: BTreeMap::new(),
         }
     }
 
@@ -161,6 +163,27 @@ impl MacroExpansion {
             inputs,
             context,
         )
+    }
+}
+
+impl Program {
+    /// Static calls that disappeared with their expansion. Resolve them in
+    /// the final HIR using the same lexical scope as the static evaluator.
+    /// Provisional definition IDs are not stable across declaration expansion.
+    pub fn template_helper_references(
+        &self,
+    ) -> impl Iterator<Item = (Span, &str, crate::DefinitionId)> {
+        self.files()
+            .flat_map(File::macro_expansions)
+            .flat_map(|trace| &trace.static_helpers)
+            .filter_map(|(&site, path)| {
+                let first = path.segments.first()?;
+                Some((
+                    site,
+                    first.name.value.as_str(),
+                    self.template_function(site, path)?,
+                ))
+            })
     }
 }
 

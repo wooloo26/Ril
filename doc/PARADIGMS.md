@@ -74,6 +74,25 @@ fn increment(n: int) -> !<int, str> {
 
 An unconditional `defer close(h)` consumes `h` on scope exit. Use `defer? close(h)` or `defer? h |> close` if another path can return or consume the resource. For a cleanup block, name the existing binding explicitly, as in `defer? handle { close(handle) }`. The compiler infers the resource for a direct or piped call and disarms the entire action on transfer. Both forms participate in the same LIFO cleanup order.
 
+### Templates and static computation
+
+Use `quote fn` to describe generated code and `meta fn` for the computations that build it. Write `macro(name(arguments))` at the expansion site. A strict parameter binds a value once. A `meta` parameter must be known during expansion. A `quote<T>` parameter carries an expression for the template to place where needed.
+
+```ril
+quote fn when(enabled: bool, action: quote<()>) -> () {
+    if enabled { quote[action] }
+}
+
+fn read(enabled: bool) -> int {
+    macro(when(!enabled, quote { return 0 }))
+    42
+}
+```
+
+The caller supplies the `return`, so it still exits `read`. A template can introduce a loop with its own control transfers. It cannot redirect a caller's jump to that loop.
+
+Construct expressions with `quote(expr)` and blocks or sequences with `quote { ... }`. Insert an existing fragment with `quote[part]`. The generated program decides which paths run and how often. Its linear resources follow the same rules as in handwritten code. Use `Macro::each` from `std/macro` to generate complete match arms or sum members. See [macro syntax and input evaluation](SPEC.md#macro-syntax-boundaries).
+
 ### Bit layouts and integer operations
 
 Read a layout from high to low. The first example takes three bytes and produces four six-bit values, as used by Base64. In the second, `integer` selects arbitrary precision and an arithmetic right shift.
@@ -97,8 +116,7 @@ Use `{expression}` for a strict Ril input, `:width` to prove a field fits, and `
 - `in(x, target)` is a pure membership predicate (ranges, maps, sets, `meta` type sets, and static `|>` refinements).
 - Generic values use `F<n>` for a name and `F<{ n + 1 }>` for a computation. A static block can also produce a type or pass a predicate such as `All<{\n: int -> n < limit}>`, where `limit` is an enclosing `meta` parameter. Array types like `[n + 1]int` keep their normal syntax.
 - When two complete readings are possible, group the generic function as in `outer((f<T, U>)(x))`, or group the comparison as in `outer((a < b), c > (d))`. After a generic list, a second `>` begins the comparison in `Len<values> > index`. The compact spelling `Len<values>>index` has the same meaning.
-- Use `fn` for runtime work, `meta fn` and `meta let` for static data, `type` and `type fn` for erased proofs and type constructors, and `macro fn` to generate program structure.
-- Write `macro(name(arguments))` to expand a macro. Templates use `macro { ... }` with `macro[fragment]` for explicit insertion. Arguments are strict by default. Use `quote` for observation and a trailing `Macro::Block<T>` for conditional execution. Use `Template::each` from `std/template` to generate complete sequences such as match arms or sum members.
+- Use `fn` for runtime work, `meta fn` and `meta let` for static computation, `type` and `type fn` for erased proofs and type constructors, and `quote fn` for templates. Static callbacks use ordinary function types such as `fn(str) -> Macro::Variants`.
 
 ```ril
 fn binary_search(xs: [n]int, target: int) -> ?(0..n) {

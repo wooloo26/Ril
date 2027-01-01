@@ -8,13 +8,13 @@ fn check_constraint(source: &str, bound: &str, error: Option<Code>) -> Result<()
     let library = format!(
         r"
 {source}
-pub macro fn gather<Fragment |> {bound}>(
-    meta names: []str,
-    generate: macro fn(meta str) -> Fragment,
+pub meta fn gather<Fragment |> {bound}>(
+    names: []str,
+    generate: fn(str) -> Fragment,
 ) -> Fragment {{
-    per names as name, macro {{}} as previous {{
+    per names as name, quote {{}} as previous {{
         let current = generate(name)
-        macro {{ macro[previous] macro[current] }}
+        quote {{ quote[previous] quote[current] }}
     }}
 }}
 "
@@ -36,8 +36,8 @@ pub macro fn gather<Fragment |> {bound}>(
             consumer.entry.clone(),
             br#"
 use dep/generators as Rules
-macro fn extras() -> Macro::Variants {
-    Rules::gather(["ready"], \name -> macro { Ready })
+meta fn extras() -> Macro::Variants {
+    Rules::gather(["ready"], \name -> quote { Ready })
 }
 type sum Outcome { Start; macro(extras()) }
 fn main() -> () { let _: Outcome = Outcome::Ready }

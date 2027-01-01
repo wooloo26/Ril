@@ -6,7 +6,7 @@ use std/test::assert
 linear type nom Ticket(int)
 fn finish(ticket: Ticket) -> int { let Ticket::(id) = ticket; id }
 fn pass<T>(value: T, number: int) -> T { value }
-macro fn forward<R>(value: R, number: int) -> R { macro { value } }
+quote fn forward<R>(value: R, number: int) -> R { value }
 
 -- @case generic_call_rejects_early_propagation compile-fail E0625
 fn transfer<T>(item: T, maybe: ?int) -> ?T { Some(pass(item, ^maybe)) }

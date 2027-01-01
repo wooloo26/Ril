@@ -25,17 +25,13 @@ fn pkg_text(pkg: &VirtualPackage) -> Result<String, String> {
 
 #[test]
 fn macro_lints_and_fixes_use_only_the_callers_source() -> Result<(), String> {
-    let source = r#"macro fn compare(value: bool) -> bool {
-    macro { (value == value) && (value == true) }
-}
-macro fn when(active: bool, read: Macro::Block<bool>) -> bool {
-    macro { if active { macro[read] } else { false } }
-}
+    let source = r#"quote fn compare(value: bool) -> bool { (value == value) && (value == true) }
+quote fn when(active: bool, read: quote<bool>) -> bool { if active { quote[read] } else { false } }
 
 fn main() -> () {
     let enabled = true
     let checked = macro(compare(enabled))
-    let valid = macro(when(checked) { enabled == true })
+    let valid = macro(when(checked, quote { enabled == true }))
     let _ = valid == true
 }
 "#;
@@ -82,9 +78,7 @@ fn main() -> () {
 #[test]
 fn macro_expansion_keeps_signature_insertions_on_the_original_function() -> Result<(), String> {
     let source = r#"use std/io
-macro fn repeated(value: int) -> (int, int) {
-    macro { (value, value) }
-}
+quote fn repeated(value: int) -> (int, int) { (value, value) }
 
 fn before() -> (int, int) { macro(repeated(42)) }
 -- Preserve this comment when the signature changes.
@@ -430,10 +424,10 @@ fn fix_syncs_where_helper_up_adds_live_and_strips_immutable() -> Result<(), Stri
 #[test]
 fn macro_only_imports_remain_available_after_fixes() {
     let source = r#"
-use std/template
+use std/macro
 type sum State { Ready; Waiting }
-macro fn branches() -> Macro::Arms<State, str> {
-    Meta::sum_tags(<State>) |> Template::each(\tag -> macro { State::[tag] -> tag })
+meta fn branches() -> Macro::Arms<State, str> {
+    Meta::sum_tags(<State>) |> Macro::each(\tag -> quote { State::[tag] -> tag })
 }
 fn describe(state: State) -> str {
     match state { macro(branches()) }
@@ -454,4 +448,41 @@ fn main() -> () { let _ = describe(State::Ready) }
             .iter()
             .any(|diagnostic| diagnostic.rule == "unused_import")
     );
+}
+
+#[test]
+fn template_helpers_keep_only_their_resolved_definitions_and_imports_live() {
+    let source = r#"use std/macro
+use pkg/data as Table
+
+meta fn names() -> []str { ["First"] }
+meta fn unrelated() -> []str { ["Second"] }
+
+type sum Choice {
+    macro(Macro::each(names(), \name -> quote { quote[Macro::identifier(name)] }))
+    macro(Macro::each(Table::names(), \name -> quote { quote[Macro::identifier(name)] }))
+}
+
+fn main() -> () { let _ = Choice::First }
+"#;
+    let mut package = make_pkg(Unit::Bin, source);
+    package.insert(
+        "pkg/data.ril".into(),
+        br#"pub meta fn names() -> []str { ["Imported"] }"#.to_vec(),
+    );
+    let report =
+        Compiler::new(CompileOptions::default()).lint_package(&package, &LintConfig::default());
+    assert!(
+        report.partial.diagnostics.is_empty(),
+        "{:?}",
+        report.partial.diagnostics
+    );
+    let unused: Vec<_> = report
+        .lint
+        .diagnostics
+        .iter()
+        .filter(|issue| matches!(issue.rule.as_str(), "unused_private_item" | "unused_import"))
+        .map(|issue| source.get(issue.primary.start..issue.primary.end))
+        .collect();
+    assert_eq!(unused, [Some("unrelated")], "{:?}", report.lint.diagnostics);
 }

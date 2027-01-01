@@ -2,7 +2,7 @@
 -- generic `T::(raw)` nominal construction, Sum `::[tag]` reflection, and `derive`.
 
 use std/io
-use std/template
+use std/macro
 use std/test
 use json
 
@@ -95,7 +95,7 @@ fn rewrap_nominal<T>(x: T) -> T {
 
 fn describe_mode<T |> Meta::Sum>(m: T) -> str {
     match m {
-        macro(Template::each(Meta::sum_cases(<T>), \variant -> macro {
+        macro(Macro::each(Meta::sum_cases(<T>), \variant -> quote {
             T::[variant.tag](_) -> "{variant.tag}/{variant.arity}"
         }))
     }

@@ -48,6 +48,7 @@ pub enum Kw {
     Let,
     Loop,
     Macro,
+    Quote,
     Match,
     Meta,
     Mut,
@@ -91,6 +92,7 @@ impl Kw {
             "let" => Some(Self::Let),
             "loop" => Some(Self::Loop),
             "macro" => Some(Self::Macro),
+            "quote" => Some(Self::Quote),
             "match" => Some(Self::Match),
             "meta" => Some(Self::Meta),
             "mut" => Some(Self::Mut),
@@ -128,6 +130,7 @@ impl Kw {
             Self::Let => "let",
             Self::Loop => "loop",
             Self::Macro => "macro",
+            Self::Quote => "quote",
             Self::Match => "match",
             Self::Meta => "meta",
             Self::Mut => "mut",
@@ -155,6 +158,7 @@ impl Kw {
             Self::Pub
             | Self::Pkg
             | Self::Macro
+            | Self::Quote
             | Self::Meta
             | Self::Mut
             | Self::Ref
@@ -221,7 +225,7 @@ impl Prim {
 
 pub const KEYWORDS: &[&str] = &[
     "as", "defer", "derive", "eff", "else", "ffi", "fn", "if", "in", "leave", "let", "loop",
-    "macro", "match", "meta", "mut", "new", "onward", "per", "pkg", "pub", "recur", "ref",
+    "macro", "match", "meta", "mut", "new", "onward", "per", "pkg", "pub", "quote", "recur", "ref",
     "return", "sub", "type", "use", "var", "via", "where", "with",
 ];
 

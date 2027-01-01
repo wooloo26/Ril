@@ -1,7 +1,7 @@
 -- Pure-Ril RFC 8259 JSON parser, serializer, reflection codec, and dynamic navigation helpers.
 
 use std/float::Finite
-use std/template
+use std/macro
 use codec
 use codec/base64
 
@@ -778,7 +778,7 @@ pub fn to_value<T>(val: T, omit_none: bool = false) -> !<Value, Error> {
         }
         <_::{ .. }> ->
             ^(match val {
-                macro(Template::each(Meta::sum_cases(<T>), \variant -> macro {
+                macro(Macro::each(Meta::sum_cases(<T>), \variant -> quote {
                     T::[variant.tag](payload) -> {
                         let wire_tag = meta(attr_rename(
                             Meta::attributes(<T::[variant.tag]>, <Attr>),

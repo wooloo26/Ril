@@ -2,10 +2,10 @@
 use std/test::(Case, assert_eq, expect_err, expect_ok)
 use json
 
-macro fn reading(body: Macro::Body) -> !<Json::Value, Json::Error> {
-    match body {
-        macro { { "name": {let name: str}, "sample": {let sample: f64}, "extra": null } } ->
-            macro {
+quote fn reading(body: Macro::Body) -> !<Json::Value, Json::Error> {
+    quote[match body {
+        quote { { "name": {let name: str}, "sample": {let sample: f64}, "extra": null } } ->
+            quote {
                 Json::to_value(sample) |> Result::map(\number -> Json::Value::Object([
                     "sample": number,
                     "name": Json::Value::Str(name),
@@ -13,7 +13,7 @@ macro fn reading(body: Macro::Body) -> !<Json::Value, Json::Error> {
                 ]))
             }
         _ -> Meta::compile_error("expected a name, a sample and a null extra field")
-    }
+    }]
 }
 
 mut fn label(mut visits: []int) -> str {

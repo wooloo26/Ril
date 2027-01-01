@@ -2288,16 +2288,16 @@ fn inclusive_length_range_contract_preserves_all_endpoint_checks() -> Result<(),
 fn public_macro_preserves_its_template_without_becoming_a_runtime_symbol() -> Result<(), String> {
     fn build(body: &str, parameter: &str) -> Result<Interface, String> {
         let source = format!(
-            "pub sub Labels {{\n    pub macro fn label({parameter}: int) -> str {{ {body} }}\n}}\npub fn ordinary() -> int {{ 42 }}\n"
+            "pub sub Labels {{\n    pub quote fn label(value: {parameter}) -> str {{ quote[{body}] }}\n}}\npub fn ordinary() -> int {{ 42 }}\n"
         );
         Driver
             .interface(&lib_package(&source))
             .map_err(|errors| format!("{errors:?}"))
     }
-    let template = "macro { \"label\" }";
-    let current = build(template, "value")?;
-    let edited = build("macro {  \"label\" }", "value")?;
-    let commented = build("macro { -- note\n        \"label\" }", "value")?;
+    let template = "quote { \"label\" }";
+    let current = build(template, "int")?;
+    let edited = build("quote {  \"label\" }", "int")?;
+    let commented = build("quote { -- note\n        \"label\" }", "int")?;
     for revision in [&edited, &commented] {
         assert_eq!(current.abi_hash, revision.abi_hash);
         assert_eq!(current.codegen_abi_hash, revision.codegen_abi_hash);
@@ -2305,7 +2305,7 @@ fn public_macro_preserves_its_template_without_becoming_a_runtime_symbol() -> Re
         assert_ne!(current.eval_hash, revision.eval_hash);
         assert!(current.compare(revision).is_empty());
     }
-    let quoted = build(template, "quote value")?;
+    let quoted = build(template, "quote<int>")?;
     assert_ne!(current.abi_hash, quoted.abi_hash);
     assert!(
         current
@@ -2321,7 +2321,7 @@ fn public_macro_preserves_its_template_without_becoming_a_runtime_symbol() -> Re
     let bytes = commented.encode().map_err(|error| error.to_string())?;
     let decoded = Interface::decode(&bytes)?;
     let source = decoded.modules.get("pkg/lib.ril").ok_or("missing module")?;
-    assert!(source.contains("macro { -- note\n        \"label\" }"));
+    assert!(source.contains("quote { -- note\n        \"label\" }"));
     assert!(!source.contains("42"));
     let mut consumer = bin_package("use dep/lib\nfn main() -> () { let _ = Lib::ordinary() }");
     consumer.insert("dep/lib.rili".into(), bytes);
@@ -2335,7 +2335,7 @@ fn private_static_macro_helpers_affect_evaluation_only() -> Result<(), String> {
     fn build(offset: i32, runtime: i32) -> Result<Interface, String> {
         let library = lib_package(&format!(
             "meta fn offset() -> int {{ {offset} }}\n\
-             pub macro fn add(value: int) -> int {{ let amount = offset(); macro {{ value + amount }} }}\n\
+             pub quote fn add(value: int) -> int {{ quote[{{ let amount = offset(); quote {{ value + amount }} }}] }}\n\
              fn unrelated() -> int {{ {runtime} }}\n"
         ));
         Driver
@@ -2353,7 +2353,8 @@ fn private_static_macro_helpers_affect_evaluation_only() -> Result<(), String> {
 
 #[test]
 fn expanding_one_function_preserves_the_authored_macro_in_its_interface() -> Result<(), String> {
-    const DEFINITION: &str = "pub macro fn identity(value: int) -> int {\n    macro { -- retain this comment\n        value\n    }\n}";
+    const DEFINITION: &str =
+        "pub quote fn identity(value: int) -> int {\n    -- retain this comment\n    value\n}";
     let library = lib_package(&format!(
         "{DEFINITION}\npub fn answer() -> int {{ macro(identity(42)) }}\n"
     ));
@@ -2375,14 +2376,14 @@ fn expanding_one_function_preserves_the_authored_macro_in_its_interface() -> Res
 fn interface_keeps_static_calls_and_materializes_member_lists() -> Result<(), String> {
     let provider = lib_package(
         r"
-use std/template
+use std/macro
 
-macro fn members() -> Macro::Variants { macro { Running } }
+quote fn members() -> Macro::Variants { Running }
 pub type sum State { Idle; macro(members()) }
 pub type fn Tags<Source |> Meta::Sum> -> type sum {
     <sum {
-        macro(Template::each(Meta::sum_tags(<Source>), \tag -> macro {
-            macro[Macro::identifier(tag)]
+        macro(Macro::each(Meta::sum_tags(<Source>), \tag -> quote {
+            quote[Macro::identifier(tag)]
         }))
     }>
 }
@@ -2399,7 +2400,7 @@ pub fn hidden_body() -> int { macro(bits { integer and 431 31 }) }
         .modules
         .get("pkg/lib.ril")
         .ok_or("missing module")?;
-    assert!(module.contains("macro(Template::each"), "{module}");
+    assert!(module.contains("macro(Macro::each"), "{module}");
     assert!(
         module.contains("macro(bits { integer shift_right {value} 4 })"),
         "{module}"

@@ -201,7 +201,7 @@ fn parse_statement(context: DeclContext) @Parser -> !<StmtId, Diagnostic> {
         let _ = State::bump_span()
     }
     let function_macro = ^Macros::function_prefix()
-    let is_macro_definition = State::is_text("macro") && State::next_text() == "fn"
+    let is_macro_definition = State::is_text("quote") && State::next_text() == "fn"
     let type_mod = Token::contextual_type_modifier_at(
         Parser::tokens(),
         Parser::source(),
@@ -237,11 +237,15 @@ fn parse_statement(context: DeclContext) @Parser -> !<StmtId, Diagnostic> {
         ))
     }
     let kind = match {
+        is_meta &&
+            State::is_text("fn") &&
+            (top || context == DeclContext::Snippet) &&
+            let Some(definition) = Macros::structural_function() -> StmtKind::Macro(definition)
         is_macro_definition -> {
             if !top && context != DeclContext::Snippet {
                 return Err(State::unexpected("macro definitions belong at module or sub level"))
             }
-            StmtKind::Macro(^Macros::definition())
+            StmtKind::Macro(^Macros::definition(true))
         }
         is_with_fn -> {
             if is_meta {
@@ -395,7 +399,7 @@ fn parse_statement(context: DeclContext) @Parser -> !<StmtId, Diagnostic> {
                 }
             }
         }
-        (cur_t == "meta" || cur_t == "macro") && top && visibility == Visibility::Private &&
+        ((cur_t == "meta" && visibility == Visibility::Private) || cur_t == "macro") && top &&
             len(attrs) == 0 -> {
             StmtKind::ExprStmt(^ParseExpr::parse_atom(ExprContext::(.{})))
         }

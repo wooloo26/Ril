@@ -4,7 +4,7 @@
 -- @prelude
 use std/test::assert
 
-use std/template
+use std/macro
 
 type sum State {
     Idle
@@ -12,14 +12,14 @@ type sum State {
 }
 
 -- @case template_variants_from_cases_and_static_prefix run-pass backend=both
-macro fn events<Source |> Meta::Sum>(meta prefix: str) -> Macro::Variants {
+meta fn events<Source |> Meta::Sum>(prefix: str) -> Macro::Variants {
     Meta::sum_cases(<Source>)
-        |> Template::each(\variant -> {
+        |> Macro::each(\variant -> {
             let name = Macro::identifier("{prefix}{variant.tag}")
             if variant.arity == 0 {
-                macro { macro[name] }
+                quote { quote[name] }
             } else {
-                macro { macro[name](Source.[variant.tag]) }
+                quote { quote[name](Source.[variant.tag]) }
             }
         })
 }
@@ -39,23 +39,25 @@ fn main() -> () {
 }
 
 -- @case template_match_arms_by_reflection run-pass backend=both
-macro fn branches<Source |> Meta::Sum>() -> Macro::Arms<Source, str> {
+meta fn branches<Source |> Meta::Sum>() -> Macro::Arms<Source, str> {
     Meta::sum_tags(<Source>)
-        |> Template::each(\tag -> macro {
+        |> Macro::each(\tag -> quote {
             Source::[tag](_) -> tag
         })
 }
 
-macro fn tag_name<Source |> Meta::Sum>(value: Source) -> str {
+quote fn tag_name<Source |> Meta::Sum>(value: Source) -> str {
+    quote[{
     let branches = Meta::sum_tags(<Source>)
-        |> Template::each(\tag -> macro {
+        |> Macro::each(\tag -> quote {
             Source::[tag](_) -> tag
         })
-    macro {
+    quote {
         match value {
-            macro[branches]
+            quote[branches]
         }
     }
+}]
 }
 
 fn name(value: State) -> str {
@@ -72,10 +74,10 @@ fn main() -> () {
 }
 
 -- @case template_foreign_functions_from_identifiers compile-pass
-macro fn foreign_functions(meta names: []str) -> Macro::ForeignFunctions {
-    names |> Template::each(\name -> {
+meta fn foreign_functions(names: []str) -> Macro::ForeignFunctions {
+    names |> Macro::each(\name -> {
         let symbol = Macro::identifier(name)
-        macro { fn macro[symbol](input: U32) @no(io) -> U32 }
+        quote { fn quote[symbol](input: U32) @no(io) -> U32 }
     })
 }
 
@@ -88,14 +90,16 @@ fn process(value: U32) -> U32 {
 }
 
 -- @case template_shared_fresh_binding run-pass backend=both
-macro fn once(value: int) -> int {
+quote fn once(value: int) -> int {
+    quote[{
     let slot = Macro::fresh()
-    let declaration = macro { let macro[slot] = value }
-    let read = macro { macro[slot] }
-    macro {
-        macro[declaration]
-        macro[read]
+    let declaration = quote { let quote[slot] = value }
+    let read = quote { quote[slot] }
+    quote {
+        quote[declaration]
+        quote[read]
     }
+}]
 }
 
 fn main() -> () {
@@ -106,10 +110,10 @@ fn main() -> () {
 }
 
 -- @case template_empty_generation_preserves_explicit_members run-pass backend=both
-macro fn extras(meta names: []str) -> Macro::Variants {
-    names |> Template::each(\name -> {
+meta fn extras(names: []str) -> Macro::Variants {
+    names |> Macro::each(\name -> {
         let member = Macro::identifier(name)
-        macro { macro[member] }
+        quote { quote[member] }
     })
 }
 type sum EmptyExtras {
@@ -122,47 +126,47 @@ fn main() -> () {
 }
 
 -- @case template_identifier_cannot_inject_text compile-fail E0815
-macro fn member(meta name: str) -> Macro::Variants {
+meta fn member(name: str) -> Macro::Variants {
     let identifier = Macro::identifier(name)
-    macro { macro[identifier] }
+    quote { quote[identifier] }
 }
 type sum Wrong { macro(member("Alpha; Beta")) }
 
 -- @case template_rejects_mixed_categories compile-fail E0301
-macro fn make() -> Macro::Variants { macro { Ready } }
+quote fn make() -> Macro::Variants { Ready }
 ffi(c) External { macro(make()) }
 
 -- @case template_rejects_runtime_control_flow compile-fail E0810
-macro fn choose(value: bool) -> int {
-    if value { macro { 1 } } else { macro { 0 } }
+quote fn choose(value: bool) -> int {
+    quote[if value { quote { 1 } } else { quote { 0 } }]
 }
 fn select(value: bool) -> int { macro(choose(value)) }
 
 -- @case template_checks_generator_arity_even_for_empty_input compile-fail E0301
-macro fn extras(meta names: []str) -> Macro::Variants {
-    names |> Template::each(\one, two -> macro { Ready })
+meta fn extras(names: []str) -> Macro::Variants {
+    names |> Macro::each(\one, two -> quote { Ready })
 }
 type sum Wrong { Start; macro(extras([])) }
 
 -- @case template_recursion_rejects_a_cycle compile-fail E0811
-macro fn recursive() -> Macro::Variants { recursive() }
+meta fn recursive() -> Macro::Variants { recursive() }
 type sum Wrong { macro(recursive()) }
 
 -- @case template_must_still_exhaust_the_sum compile-fail E0303
-macro fn missing() -> Macro::Arms<State, int> { macro { State::Idle -> 0 } }
+quote fn missing() -> Macro::Arms<State, int> { State::Idle -> 0 }
 fn select(state: State) -> int { match state { macro(missing()) } }
 
 -- @case template_named_generator_in_custom_fold run-pass backend=both
-macro fn variant(meta name: str) -> Macro::Variants {
+meta fn variant(name: str) -> Macro::Variants {
     let member = Macro::identifier(name)
-    macro { macro[member] }
+    quote { quote[member] }
 }
 
-macro fn gather(meta names: []str, generate: macro fn(meta str) -> Macro::Variants)
+meta fn gather(names: []str, generate: fn(str) -> Macro::Variants)
     -> Macro::Variants {
-    per names as name, macro {} as previous {
+    per names as name, quote {} as previous {
         let generated = generate(name)
-        macro { macro[previous] macro[generated] }
+        quote { quote[previous] quote[generated] }
     }
 }
 
@@ -174,9 +178,11 @@ fn main() -> () {
 }
 
 -- @case template_repeated_strict_callback_input_is_one_value run-pass backend=both
-macro fn apply(value: int, generate: macro fn(int) -> int) -> int {
-    let generated = generate(value)
-    macro { macro[generated] }
+quote fn apply(value: int, meta generate: fn(quote<int>) -> quote<int>) -> int {
+    quote[{
+    let generated = generate(quote(value))
+    quote { quote[generated] }
+}]
 }
 mut fn step(mut values: []int) -> int {
     Array::push(mut values, 1)
@@ -184,30 +190,30 @@ mut fn step(mut values: []int) -> int {
 }
 fn main() -> () {
     let mut values: []int = []
-    let result = macro(apply(step(mut values), \item -> macro { item + item }))
+    let result = macro(apply(step(mut values), \item -> quote { quote[item] + quote[item] }))
     assert(result == 2)
     assert(len(ref values) == 1)
 }
 
 -- @case template_helper_rejects_wrong_static_type compile-fail E0301
-macro fn member(meta name: str) -> Macro::Variants {
-    macro { Ready }
-}
+quote fn member(meta name: str) -> Macro::Variants { Ready }
 type sum Wrong { macro(member(42)) }
 
 -- @case template_generator_cannot_observe_a_strict_slot compile-fail E0301
-macro fn convert(input: int, generate: macro fn(meta int) -> int) -> int {
+quote fn convert(input: int, meta generate: fn(int) -> quote<int>) -> int {
+    quote[{
     let output = generate(input)
-    macro { macro[output] }
+    quote { quote[output] }
+}]
 }
 fn test(value: int) -> int {
-    macro(convert(value, \item -> macro { item }))
+    macro(convert(value, \item -> quote { item }))
 }
 
 -- @case template_reflection_resolves_spread_before_enumeration run-pass backend=both
 type sum More { ..State; Finished }
-macro fn branches<Source |> Meta::Sum>() -> Macro::Arms<Source, str> {
-    Meta::sum_cases(<Source>) |> Template::each(\variant -> macro {
+meta fn branches<Source |> Meta::Sum>() -> Macro::Arms<Source, str> {
+    Meta::sum_cases(<Source>) |> Macro::each(\variant -> quote {
         Source::[variant.tag](_) -> variant.tag
     })
 }
@@ -220,135 +226,137 @@ fn main() -> () {
 }
 
 -- @case template_callback_preserves_expression_boundary run-pass backend=both
-macro fn triple(value: int, generate: macro fn(int) -> int) -> int {
-    let generated = generate(value)
-    macro { macro[generated] * 3 }
+quote fn triple(value: int, meta generate: fn(quote<int>) -> quote<int>) -> int {
+    quote[{
+    let generated = generate(quote(value))
+    quote { quote[generated] * 3 }
+}]
 }
 fn main() -> () {
-    assert(macro(triple(4, \item -> macro { item + 2 })) == 18)
+    assert(macro(triple(4, \item -> quote { quote[item] + 2 })) == 18)
 }
 
 -- @case template_callback_checks_declared_result_type compile-fail E0301
-macro fn apply(value: int, generate: macro fn(int) -> bool) -> int {
-    let generated = generate(value)
-    macro { macro[generated] }
+quote fn apply(value: int, meta generate: fn(quote<int>) -> quote<bool>) -> int {
+    quote[{
+    let generated = generate(quote(value))
+    quote { quote[generated] }
+}]
 }
 fn test(value: int) -> int {
-    macro(apply(value, \item -> macro { item }))
+    macro(apply(value, \item -> quote { quote[item] }))
 }
 
 -- @case template_named_generator_must_fit_empty_fold compile-fail E0301
-macro fn wrong(meta key: str) -> Macro::ForeignFunctions {
-    macro { fn read() @io -> int }
-}
-macro fn gather(meta names: []str, generate: macro fn(meta str) -> Macro::Variants)
+quote fn wrong(meta key: str) -> Macro::ForeignFunctions { fn read() @io -> int }
+meta fn gather(names: []str, generate: fn(str) -> Macro::Variants)
     -> Macro::Variants {
-    per names as name, macro {} as previous {
+    per names as name, quote {} as previous {
         let generated = generate(name)
-        macro { macro[previous] macro[generated] }
+        quote { quote[previous] quote[generated] }
     }
 }
 type sum Empty { Start; macro(gather([], wrong)) }
 
 -- @case template_strict_generator_checks_its_input_type compile-fail E0301
-macro fn convert(value: int, generate: macro fn(str) -> int) -> int {
+quote fn convert(value: int, meta generate: fn(quote<str>) -> quote<int>) -> int {
+    quote[{
     let output = generate(value)
-    macro { macro[output] }
+    quote { quote[output] }
+}]
 }
 fn test(value: int) -> int {
-    macro(convert(value, \ignored -> macro { 0 }))
+    macro(convert(value, \ignored -> quote { 0 }))
 }
 
 -- @case template_fresh_reference_never_falls_back_to_a_module_function compile-fail E0204
 fn macro_binding2() -> int { 77 }
-macro fn unbound() -> int {
+meta fn unbound() -> quote<int> {
     let slot = Macro::fresh()
-    macro { macro[slot]() }
+    quote { quote[slot]() }
 }
 fn test() -> int { macro(unbound()) }
 
 -- @case template_empty_generic_fold_needs_a_declared_constraint compile-fail E0365
-macro fn gather<Fragment>(meta names: []str, generate: macro fn(meta str) -> Fragment)
+meta fn gather<Fragment>(names: []str, generate: fn(str) -> Fragment)
     -> Fragment {
-    per names as name, macro {} as previous {
+    per names as name, quote {} as previous {
         let current = generate(name)
-        macro { macro[previous] macro[current] }
+        quote { quote[previous] quote[current] }
     }
 }
-macro fn members() -> Macro::Variants {
-    gather([], \name -> macro { Ready })
+meta fn members() -> Macro::Variants {
+    gather([], \name -> quote { Ready })
 }
 type sum Output { Start; macro(members()) }
 
 -- @case template_other_parameter_cannot_lend_an_empty_constraint compile-fail E0365
 use std/macro
-macro fn gather<Ready |> Macro::Sequence, Output>(
-    meta names: []str,
-    generate: macro fn(meta str) -> Output,
+meta fn gather<Ready |> Macro::Sequence, Output>(
+    names: []str,
+    generate: fn(str) -> Output,
 ) -> Output {
-    per names as name, macro {} as previous {
+    per names as name, quote {} as previous {
         let current = generate(name)
-        macro { macro[previous] macro[current] }
+        quote { quote[previous] quote[current] }
     }
 }
-macro fn members() -> Macro::Variants {
-    gather([], \name -> macro { Ready })
+meta fn members() -> Macro::Variants {
+    gather([], \name -> quote { Ready })
 }
 type sum Outcome { Start; macro(members()) }
 
 -- @case template_empty_fold_rejects_a_non_fragment_callback compile-fail E0301
-macro fn extras(meta names: []str) -> Macro::Variants {
-    names |> Template::each(\name -> 1)
+meta fn extras(names: []str) -> Macro::Variants {
+    names |> Macro::each(\name -> 1)
 }
 type sum Empty { Start; macro(extras([])) }
 
 -- @case template_empty_fold_rejects_an_expression_template compile-fail E0301
-macro fn extras(meta names: []str) -> Macro::Variants {
-    names |> Template::each(\name -> macro { 7 })
+meta fn extras(names: []str) -> Macro::Variants {
+    names |> Macro::each(\name -> quote { 7 })
 }
 type sum Empty { Start; macro(extras([])) }
 
 -- @case template_incompatible_arm_contracts compile-fail E0301
-macro fn by_name() -> Macro::Arms<State, str> {
-    macro { State::Idle -> "idle" }
-}
-macro fn by_rank() -> Macro::Arms<State, int> {
+quote fn by_name() -> Macro::Arms<State, str> { State::Idle -> "idle" }
+meta fn by_rank() -> Macro::Arms<State, int> {
     let first = by_name()
-    macro { macro[first] }
+    quote { quote[first] }
 }
 fn rank(state: State) -> int { match state { macro(by_rank()) } }
 
 -- @case template_allocates_distinct_generic_positions compile-fail E0301
 use std/macro
-macro fn gather<Left |> Macro::Sequence, Right |> Macro::Sequence>(
-    meta names: []str,
-    generate: macro fn(meta str) -> Right,
+meta fn gather<Left |> Macro::Sequence, Right |> Macro::Sequence>(
+    names: []str,
+    generate: fn(str) -> Right,
 ) -> Left {
-    per names as name, macro {} as previous {
+    per names as name, quote {} as previous {
         let current = generate(name)
-        macro { macro[previous] macro[current] }
+        quote { quote[previous] quote[current] }
     }
 }
-macro fn members() -> Macro::Variants {
-    gather([], \name -> macro { Ready })
+meta fn members() -> Macro::Variants {
+    gather([], \name -> quote { Ready })
 }
 type sum Outcome { Start; macro(members()) }
 
 -- @case template_nonempty_variants_allow_empty_generation compile-pass
 use std/macro
-macro fn gather<Output |> Macro::Sequence>(
-    meta names: []str,
-    generate: macro fn(meta str) -> Output,
+meta fn gather<Output |> Macro::Sequence>(
+    names: []str,
+    generate: fn(str) -> Output,
 ) -> Output {
-    per names as name, macro {} as previous {
+    per names as name, quote {} as previous {
         let current = generate(name)
-        macro { macro[previous] macro[current] }
+        quote { quote[previous] quote[current] }
     }
 }
-macro fn members() -> Macro::Variants {
+meta fn members() -> Macro::Variants {
     gather([], \name -> {
         let identifier = Macro::identifier("not valid")
-        macro { macro[identifier] }
+        quote { quote[identifier] }
     })
 }
 type sum Outcome { Start; macro(members()) }
@@ -358,51 +366,51 @@ use std/macro
 type fn Compatible<shape: Macro::Shape> -> bool {
     shape.can_append && shape.minimum == 0
 }
-macro fn gather<Output |> Compatible>(
-    meta names: []str,
-    generate: macro fn(meta str) -> Output,
+meta fn gather<Output |> Compatible>(
+    names: []str,
+    generate: fn(str) -> Output,
 ) -> Output {
-    per names as name, macro {} as previous {
+    per names as name, quote {} as previous {
         let current = generate(name)
-        macro { macro[previous] macro[current] }
+        quote { quote[previous] quote[current] }
     }
 }
-macro fn members() -> Macro::Variants {
+meta fn members() -> Macro::Variants {
     gather(["Left", "Right"], \name -> {
         let identifier = Macro::identifier(name)
-        macro { macro[identifier] }
+        quote { quote[identifier] }
     })
 }
 type sum Side { macro(members()) }
 fn main() -> () { assert(Side::Left != Side::Right) }
 
 -- @case empty_collection_still_checks_generator_input_mode compile-fail E0301
-macro fn gather(meta names: []str, generate: macro fn(str) -> Macro::Variants)
+meta fn gather(names: []str, generate: fn(quote<str>) -> Macro::Variants)
     -> Macro::Variants {
-    per names as name, macro {} as previous {
+    per names as name, quote {} as previous {
         let current = generate(name)
-        macro { macro[previous] macro[current] }
+        quote { quote[previous] quote[current] }
     }
 }
-type sum Output { Start; macro(gather([], \name -> macro { Ready })) }
+type sum Output { Start; macro(gather([], \name -> quote { Ready })) }
 
 -- @case empty_collection_still_checks_named_callback_input_type compile-fail E0301
-macro fn variant(meta number: int) -> Macro::Variants { macro { Ready } }
-macro fn gather(meta names: []str, generate: macro fn(meta str) -> Macro::Variants)
+quote fn variant(meta number: int) -> Macro::Variants { Ready }
+meta fn gather(names: []str, generate: fn(str) -> Macro::Variants)
     -> Macro::Variants {
-    per names as name, macro {} as previous {
+    per names as name, quote {} as previous {
         let current = generate(name)
-        macro { macro[previous] macro[current] }
+        quote { quote[previous] quote[current] }
     }
 }
 type sum Output { Start; macro(gather([], variant)) }
 
 -- @case empty_callback_must_match_inferred_use_after_let compile-fail E0301
-macro fn members(meta names: []str) -> Macro::Variants {
-    let fragments = names |> Template::each(\name -> macro {
+meta fn members(names: []str) -> Macro::Variants {
+    let fragments = names |> Macro::each(\name -> quote {
         fn read() @io -> U32
     })
-    macro { macro[fragments] }
+    quote { quote[fragments] }
 }
 type sum Output { Start; macro(members([])) }
 
@@ -410,7 +418,7 @@ type sum Output { Start; macro(members([])) }
 type sum Other { Initial; Final(bool) }
 fn name<Source |> Meta::Sum>(value: Source, suffix: str) -> str {
     match value {
-        macro(Template::each(Meta::sum_cases(<Source>), \variant -> macro {
+        macro(Macro::each(Meta::sum_cases(<Source>), \variant -> quote {
             Source::[variant.tag](_) -> "{variant.tag}{suffix}"
         }))
     }
@@ -425,9 +433,9 @@ fn main() -> () {
 type fn Event<Source |> Meta::Sum> -> type sum {
     <sum {
         Reset
-        macro(Template::each(Meta::sum_cases(<Source>), \variant -> {
+        macro(Macro::each(Meta::sum_cases(<Source>), \variant -> {
             let name = Macro::identifier("Enter{variant.tag}")
-            macro { macro[name](Source.[variant.tag]) }
+            quote { quote[name](Source.[variant.tag]) }
         }))
     }>
 }
@@ -441,8 +449,8 @@ fn main() -> () {
 type fn Duplicate<Source |> Meta::Sum> -> type sum {
     <sum {
         Running
-        macro(Template::each(Meta::sum_tags(<Source>), \tag -> macro {
-            macro[Macro::identifier(tag)]
+        macro(Macro::each(Meta::sum_tags(<Source>), \tag -> quote {
+            quote[Macro::identifier(tag)]
         }))
     }>
 }
@@ -453,15 +461,15 @@ meta let _ = Meta::sum_cases(<Invalid>)
 type fn Changes<Source |> Meta::Sum> -> type sum {
     <sum {
         Start
-        macro(Template::each(Meta::sum_cases(<Source>), \variant -> {
+        macro(Macro::each(Meta::sum_cases(<Source>), \variant -> {
             if variant.arity == 0 {
-                macro {}
+                quote {}
             } else {
                 let enter = Macro::identifier("Enter{variant.tag}")
                 let exit = Macro::identifier("Exit{variant.tag}")
-                macro {
-                    macro[enter](Source.[variant.tag])
-                    macro[exit]
+                quote {
+                    quote[enter](Source.[variant.tag])
+                    quote[exit]
                 }
             }
         }))

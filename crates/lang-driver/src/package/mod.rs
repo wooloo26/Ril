@@ -13,9 +13,8 @@ use lang_session::Unit;
 use lang_source::span::{FileId, SourceFile};
 use lang_syntax::{
     lexer::{self, Kind, Kw, Token},
-    macro_syntax::MacroExpression,
     parser,
-    syntax::{Ast, Expr, StmtKind},
+    syntax::{Ast, StmtKind},
 };
 
 use loader::resolve_dep_root;
@@ -58,7 +57,7 @@ pub(super) struct MountInfo {
 fn macro_source(source: &SourceFile, tokens: &[Token]) -> Option<Ast> {
     tokens
         .iter()
-        .any(|token| token.kind == Kind::Keyword(Kw::Macro))
+        .any(|token| matches!(token.kind, Kind::Keyword(Kw::Macro | Kw::Quote)))
         .then(|| {
             let kind = parser::infer_file_kind(source, tokens);
             parser::parse_with_recovery(source, tokens, kind).ast
@@ -72,34 +71,7 @@ fn opaque_macro_inputs(source: &SourceFile, tokens: &[Token]) -> Vec<lang_source
         return Vec::new();
     };
     let mut spans = Vec::new();
-    let mut pending = vec![ast];
-    while let Some(tree) = pending.pop() {
-        let opaque = parser::opaque_macro_inputs(&tree);
-        let definitions = tree.statements().filter_map(|statement| {
-            let StmtKind::Macro(definition) = &statement.value.kind else {
-                return None;
-            };
-            Some(&definition.body)
-        });
-        let templates = tree.expressions().filter_map(|node| {
-            let Expr::Macro(expression) = &node.value else {
-                return None;
-            };
-            let MacroExpression::Template(group) = expression.as_ref() else {
-                return None;
-            };
-            (!opaque
-                .iter()
-                .any(|span| span.start <= node.span.start && node.span.end <= span.end))
-            .then_some(group)
-        });
-        for group in definitions.chain(templates) {
-            if let Ok(host) = parser::parse_macro_group(source, group) {
-                pending.push(host);
-            }
-        }
-        spans.extend(opaque);
-    }
+    parser::visit_macro_syntax(source, &ast, |_, opaque| spans.extend_from_slice(opaque));
     spans.sort_unstable_by_key(|span| span.start);
     spans
 }
@@ -618,16 +590,16 @@ mod tests {
             "pkg/lib.ril".into(),
             br##"use dep/library
 meta fn resource() -> str { Meta::embed_text(#"assets/helper.txt"#) }
-macro fn original(value: int) -> int { macro { value } }
-macro fn select(body: Macro::Body) -> str {
-    match body {
-        macro { Meta::embed_text("pattern") } ->
-            macro { Meta::embed_text("assets/template.txt") }
-        _ -> macro { macro(render(quote Meta::embed_text("quote")) { Meta::embed_text("raw") }) }
-    }
+quote fn original(value: int) -> int { value }
+quote fn select(body: Macro::Body) -> str {
+    quote[match body {
+        quote { Meta::embed_text("pattern") } ->
+            quote { Meta::embed_text("assets/template.txt") }
+        _ -> quote { macro(render(quote(Meta::embed_text("quote"))) { Meta::embed_text("raw") }) }
+    }]
 }
 pub fn first() -> int {
-    macro(example(Meta::embed_bytes("assets/input.bin"), quote Meta::embed_text("ignored")) {
+    macro(example(Meta::embed_bytes("assets/input.bin"), quote(Meta::embed_text("ignored"))) {
         use false_package/missing
         (Meta::embed_text("also-ignored"))
     })

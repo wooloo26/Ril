@@ -6,7 +6,7 @@ use std/test::assert
 linear type nom Ticket(int)
 fn finish(ticket: Ticket) -> int { let Ticket::(id) = ticket; id }
 fn accept(ticket: Ticket, value: int) -> int { finish(ticket) + value }
-macro fn take(ticket: Ticket, value: int) -> int { macro { accept(ticket, value) } }
+quote fn take(ticket: Ticket, value: int) -> int { accept(ticket, value) }
 
 -- @case call_rejects_a_live_binding_on_argument_failure compile-fail E0625
 fn bad(maybe: ?int) -> ?int {
@@ -53,11 +53,11 @@ fn main() -> () {
 }
 
 -- @case guarded_body_interpolation_is_part_of_the_same_handoff run-pass backend=both
-macro fn deliver_input(ticket: Ticket, body: Macro::Body) -> int {
-    match body {
-        macro { {let value: int} } -> macro { accept(ticket, value) }
+quote fn deliver_input(ticket: Ticket, body: Macro::Body) -> int {
+    quote[match body {
+        quote { {let value: int} } -> quote { accept(ticket, value) }
         _ -> Meta::compile_error("expected one value")
-    }
+    }]
 }
 mut fn deliver(maybe: ?int, mut trace: []int) -> ?int {
     let ticket = Ticket::(40)
@@ -99,18 +99,18 @@ fn bad() -> int { let ticket = Ticket::(21); accept(ticket, finish(ticket)) }
 fn bad() -> int { let ticket = Ticket::(21); macro(take(ticket, finish(ticket))) }
 
 -- @case macro_never_cleans_up_an_unused_linear_input compile-fail E0625
-macro fn ignore(ticket: Ticket, number: int) -> int { macro { number } }
+quote fn ignore(ticket: Ticket, number: int) -> int { number }
 fn bad() -> int { macro(ignore(Ticket::(1), 42)) }
 
 -- @case macro_does_not_freeze_mutable_authority compile-fail E0535
 type Cell = .{ var value: int }
-macro fn read(cell: Cell) -> int { macro { cell.value } }
+quote fn read(cell: Cell) -> int { cell.value }
 mut fn bad(mut cell: Cell) -> int { cell.value += 1; macro(read(cell)) }
 
 -- @case macro_does_not_freeze_a_nested_writer compile-fail E0535
 type Cell = .{ var value: int }
 type Shelf = .{ ^mut item: Cell }
-macro fn read(shelf: Shelf) -> int { macro { shelf.item.value } }
+quote fn read(shelf: Shelf) -> int { shelf.item.value }
 fn bad() -> int {
     let mut cell = Cell.{ var value: 1 }
     cell.value += 1
@@ -135,7 +135,7 @@ fn bad(maybe: ?int) -> ?int {
 }
 
 -- @case macro_must_not_discharge_an_unreached_inspection compile-fail E0720
-macro fn inspect(item: !<int, str>, n: int) -> int { macro { if item == Ok(0) { n } else { 0 } } }
+quote fn inspect(item: !<int, str>, n: int) -> int { if item == Ok(0) { n } else { 0 } }
 fn bad(maybe: ?int) -> ?int {
     let result: !<int, str> = Ok(0)
     Some(macro(inspect(result, ^maybe)))

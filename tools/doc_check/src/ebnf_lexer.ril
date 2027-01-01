@@ -76,12 +76,12 @@ fn scan_char_class(data: bytes, pos |> InBounds<data>) @no(gc) -> ?U62 {
     }
 }
 
-fn scan_string_end(data: bytes, start: int, quote: int) @no(gc) -> U62 {
+fn scan_string_end(data: bytes, start: int, delimiter: int) @no(gc) -> U62 {
     let n = len(data)
     let lo = if in(start, 0..n) { start } else { n }
     per lo..n as cur {
         let b = data[cur]
-        if b == quote || b == '\n' || b == '\r' {
+        if b == delimiter || b == '\n' || b == '\r' {
             leave cur
         }
     } else {

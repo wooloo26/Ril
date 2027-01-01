@@ -116,20 +116,27 @@ fn compute_lexical_tokens_only(source: &SourceFile) -> Vec<u32> {
     let text = source.text();
     let lexed = lexer::lex_with_recovery(source);
     let mut tokens_by_start: BTreeMap<usize, RawToken> = BTreeMap::new();
-    if lexed
-        .tokens
-        .iter()
-        .any(|token| token.kind == Kind::Keyword(lexer::Kw::Macro))
-    {
+    if lexed.tokens.iter().any(|token| {
+        matches!(
+            token.kind,
+            Kind::Keyword(lexer::Kw::Macro | lexer::Kw::Quote | lexer::Kw::Meta)
+        )
+    }) {
         let kind = lang_syntax::parser::infer_file_kind(source, &lexed.tokens);
         let parsed = lang_syntax::parser::parse_with_recovery(source, &lexed.tokens, kind);
-        collect_macro_roles(&parsed.ast, text, &mut tokens_by_start);
+        collect_macro_roles(&parsed.ast, source, &mut tokens_by_start);
     }
     collect_lexical_tokens(text, &lexed.tokens, &lexed.trivia, &mut tokens_by_start);
     encode_tokens(text, &tokens_by_start)
 }
 
-fn collect_macro_roles(tree: &Ast, text: &str, tokens: &mut BTreeMap<usize, RawToken>) {
+fn collect_macro_roles(tree: &Ast, source: &SourceFile, tokens: &mut BTreeMap<usize, RawToken>) {
+    lang_syntax::parser::visit_macro_syntax(source, tree, |nested, _| {
+        collect_macro_group_roles(nested, source.text(), tokens);
+    });
+}
+
+fn collect_macro_group_roles(tree: &Ast, text: &str, tokens: &mut BTreeMap<usize, RawToken>) {
     for statement in tree.statements() {
         if let StmtKind::Macro(definition) = &statement.value.kind {
             insert_token(
@@ -276,7 +283,7 @@ pub(crate) fn compute_tokens_for_file(
             }
         }
     }
-    collect_macro_roles(&file.original().ast, text, &mut tokens_by_start);
+    collect_macro_roles(&file.original().ast, live_source, &mut tokens_by_start);
     // Calls exposed only after expanding a template can still have a real
     // identifier in the authored body. Do not classify arbitrary DSL words.
     for trace in file.macro_expansions() {
@@ -925,10 +932,25 @@ mod tests {
     }
 
     #[test]
+    fn templates_are_highlighted_before_their_first_use() -> Result<(), String> {
+        let text = "quote fn identity(value: int) -> int { value }\n\
+                    meta fn make(value: quote<int>) -> quote<int> { quote { quote[value] } }";
+        let source = SourceFile::from_bytes(FileId(1), "pkg/template.ril".into(), text.as_bytes())
+            .map_err(|error| error.to_string())?;
+        let tokens = decode(text, &compute_lexical_tokens_only(&source));
+        for name in ["identity", "make"] {
+            assert!(tokens.iter().any(|token| token.3 == TT_MACRO
+                && token.4 == super::MOD_DECLARATION
+                && token.5 == name));
+        }
+        Ok(())
+    }
+
+    #[test]
     fn macro_tokens_distinguish_calls_from_ordinary_names_and_domain_words() -> Result<(), String> {
-        let text = "macro fn select(quote item: int) -> int { macro { item } }\n\
+        let text = "quote fn select(item: quote<int>) -> int { quote[item] }\n\
                     fn select(item: int) -> int { item }\n\
-                    fn demo() -> int { macro(select(quote select(7)) { select }) }\n\
+                    fn demo() -> int { macro(select(quote(select(7))) { select }) }\n\
                     macro(select) fn generated() -> int { select }";
         let source =
             SourceFile::from_bytes(FileId(1), PathBuf::from("pkg/test.ril"), text.as_bytes())

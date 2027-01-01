@@ -72,3 +72,25 @@ fn invalid() -> int { meta(apply(display, 1)) }
 -- @case static_function_does_not_become_a_symbolic_predicate compile-fail E0365
 type fn IsPositive<value: int> -> bool { apply(increment, value) > 1 }
 fn invalid(value: int) -> int |> IsPositive { value }
+
+-- @case a_generator_can_use_a_generic_data_helper_and_checked_callback run-pass backend=both
+meta fn choose<Element>(values: []Element, fallback: Element) -> Element {
+    values?[0] ?? fallback
+}
+meta fn compute(values: []int) -> int where NonEmpty<values> {
+    apply(increment, values[0])
+}
+meta fn answer() -> quote<int> {
+    let first = choose([], 41)
+    let value = compute([first])
+    quote(value)
+}
+fn main() -> () { assert(macro(answer()) == 42) }
+
+-- @case template_data_checks_the_helpers_precondition_before_executing_its_body compile-fail E0364
+meta fn first(values: []int) -> int where NonEmpty<values> { values[0] }
+meta fn answer() -> quote<int> {
+    let value = first([])
+    quote(value)
+}
+fn invalid() -> int { macro(answer()) }

@@ -1,6 +1,6 @@
 //! Domain patterns are ordinary Ril match arms. Match the balanced trees
 //! before committing any input bindings. A rejected guard has no effects.
-use super::super::{blocks::Block, body::Captures};
+use super::super::body::Captures;
 use super::{Environment, Evaluator, Result, Value, error};
 use lang_source::{
     diag::{Code, Diagnostic},
@@ -13,13 +13,6 @@ use lang_syntax::{
 use std::sync::Arc;
 
 impl Evaluator<'_> {
-    pub(super) fn bind_inline(&mut self, mut block: Block) -> Value {
-        let index = self.inline.len();
-        block.rename(index);
-        self.inline.push(block);
-        Value::Inline(index)
-    }
-
     pub(super) fn select(
         &mut self,
         tree: &Arc<Ast>,
@@ -61,7 +54,6 @@ impl Evaluator<'_> {
                 }
             };
             let inputs = self.domain_inputs.len();
-            let blocks = self.inline.len();
             for slot in &mut captures.inputs {
                 slot.context = context;
                 local.insert(
@@ -73,9 +65,6 @@ impl Evaluator<'_> {
                         quoted: slot.quoted,
                     },
                 );
-            }
-            for block in captures.blocks {
-                local.insert(block.name().to_owned(), self.bind_inline(block));
             }
             for (name, nodes) in captures.groups {
                 local.insert(name, self.group_view(&nodes)?);
@@ -92,7 +81,6 @@ impl Evaluator<'_> {
                 };
                 if !selected {
                     self.domain_inputs.truncate(inputs);
-                    self.inline.truncate(blocks);
                     continue;
                 }
             }

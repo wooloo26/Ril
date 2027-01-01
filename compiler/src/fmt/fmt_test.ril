@@ -38,9 +38,9 @@ fn fmt_idempotent(src_text: str) -> str {
 meta[Test::Case]
 fn preserves_macro_spelling_and_embedded_comments() -> () {
     let source = lines([
-        "pub macro fn inspect(quote value: int) -> str {{",
+        "pub quote fn inspect(value: quote<int>) -> int {{",
         "    -- A comment within a template.",
-        "    macro {{ \"name={{value}}\" }}",
+        "    quote[value]",
         "}}",
         "",
         "macro(bits) fn split(byte: U8) -> (int, int) {{ byte -> 4 | 4 }}",
@@ -51,6 +51,19 @@ fn preserves_macro_spelling_and_embedded_comments() -> () {
         "        xor   {{value}}  3",
         "    }})",
         "}}",
+    ])
+    Test::assert_eq(fmt_idempotent(source), source)
+}
+
+meta[Test::Case]
+fn preserves_quote_structure_and_macro_declaration_visibility() -> () {
+    let source = lines([
+        "meta fn adjust(value: quote<int>) -> quote<int> {{",
+        "    quote {{ quote[value] + 1 }}",
+        "}}",
+        "",
+        "pub macro(publish(quote(1   +   2)))",
+        "pkg macro(publish(quote {{ 42 }}))",
     ])
     Test::assert_eq(fmt_idempotent(source), source)
 }

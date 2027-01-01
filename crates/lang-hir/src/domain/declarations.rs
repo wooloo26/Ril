@@ -44,14 +44,40 @@ fn parameter<'a>(file: &File, definition: &'a MacroDefinition) -> Option<&'a Nam
     }
     // An open call becomes a layout only when its implementation requests
     // the layout builder. Other uses have an ordinary macro result.
-    let tree = parser::parse_macro_group(file.source(), &definition.body).ok()?;
-    let body = single_expression(&tree, &tree.items)?;
-    let Expr::Block { statements, .. } = &tree.expr(body).value else {
-        return None;
-    };
+    let tree = layout_body(file, definition)?;
+    let statements = &tree.items;
     let expression = single_expression(&tree, statements)?;
     let (constructor, _) = call(&tree, expression)?;
     builder(constructor, "layout").then_some(&site.name)
+}
+
+/// Only a whole, explicit insertion requests layout planning.
+fn layout_body(file: &File, definition: &MacroDefinition) -> Option<Ast> {
+    use lang_syntax::{lexer::Kw, macro_syntax::TokenTree};
+    let mut items = definition
+        .body
+        .content
+        .iter()
+        .filter(|t| !matches!(t,TokenTree::Token(token) if token.kind==Kind::Newline));
+    let (Some(TokenTree::Token(marker)), Some(TokenTree::Group(body)), None) =
+        (items.next(), items.next(), items.next())
+    else {
+        return None;
+    };
+    if !definition.is_template
+        || marker.kind != Kind::Keyword(Kw::Quote)
+        || body.open.kind != Kind::LBracket
+    {
+        return None;
+    }
+    let contents = body.contents_span();
+    let mut tokens = file.tokens_in(contents).to_vec();
+    tokens.push(Token {
+        kind: Kind::Eof,
+        span: file.source().span(contents.end, contents.end),
+        tight_left: false,
+    });
+    parser::parse(file.source(), &tokens, FileKind::Snippet).ok()
 }
 
 fn call(ast: &Ast, expression: ExprId) -> Option<(&SyntaxPath, ExprId)> {
@@ -180,14 +206,7 @@ impl Program {
         let path = planner(&file.ast, result_plan, site).ok_or_else(invalid)?;
         let selected = self.resolve_static_path(scope, path).ok_or_else(invalid)?;
 
-        let contents = definition.body.contents_span();
-        let mut tokens = file.tokens_in(contents).to_vec();
-        tokens.push(Token {
-            kind: Kind::Eof,
-            span: file.source().span(contents.end, contents.end),
-            tight_left: false,
-        });
-        let tree = parser::parse(file.source(), &tokens, FileKind::Snippet)?;
+        let tree = layout_body(file, definition).ok_or_else(invalid)?;
         let expression = single_expression(&tree, &tree.items).ok_or_else(invalid)?;
         let (constructor, body_plan) = call(&tree, expression).ok_or_else(invalid)?;
         let implementation = planner(&tree, body_plan, site).ok_or_else(invalid)?;

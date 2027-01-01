@@ -5,8 +5,8 @@
 use std/test::assert
 
 -- @case implicit_template_parameters_are_per_invocation run-pass backend=both
-macro fn identity<Element>(value: Element) -> Element { macro { value } }
-macro fn pair<Element>(value: Element) -> (Element, Element) { macro { (value, value) } }
+quote fn identity<Element>(value: Element) -> Element { value }
+quote fn pair<Element>(value: Element) -> (Element, Element) { (value, value) }
 fn main() -> () {
     let result = (macro(identity(42)), macro(identity("hello")))
     assert(result == (42, "hello"))
@@ -14,7 +14,7 @@ fn main() -> () {
 }
 
 -- @case implicit_template_result_uses_its_context run-pass backend=both
-macro fn empty<Element>() -> ?Element { macro { None } }
+quote fn empty<Element>() -> ?Element { None }
 fn empty_number() -> ?int { macro(empty()) }
 fn main() -> () {
     let other: ?str = macro(empty())
@@ -22,6 +22,15 @@ fn main() -> () {
 }
 
 -- @case repeated_template_type_checks_later_input compile-fail E0301
-macro fn first<T>(left: T, right: T) -> T { macro { left } }
+quote fn first<T>(left: T, right: T) -> T { left }
 fn invalid() -> int { macro(first(42, false)) }
 --                                    ^ E0301
+
+-- @case an_unused_template_checks_its_result compile-fail E0301
+quote fn wrong() -> int { false }
+--                        ^ E0301
+
+-- @case a_specialization_cannot_mask_an_invalid_contract compile-fail E0301
+quote fn wrong<T>() -> T { 1 }
+--                         ^ E0301
+fn run() -> int { macro(wrong<int>()) }

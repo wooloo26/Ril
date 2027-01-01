@@ -9,10 +9,10 @@ meta fn total(values: []int) -> int {
     per values as value, 0 as previous { previous + value }
 }
 
-macro fn names(meta values: []int) -> (int, str) {
+meta fn names(values: []int) -> quote<(int, str)> {
     let count = total(values)
     let description = "total {count}"
-    macro { (count, description) }
+    quote { (count, description) }
 }
 
 fn main() -> () {
@@ -20,52 +20,52 @@ fn main() -> () {
 }
 
 -- @case static_helper_controls_member_list run-pass backend=both
-use std/template
+use std/macro
 meta fn tags() -> []str { ["Ready", "Closed"] }
-macro fn members() -> Macro::Variants {
-    tags() |> Template::each(\tag -> macro { macro[Macro::identifier(tag)] })
+meta fn members() -> Macro::Variants {
+    tags() |> Macro::each(\tag -> quote { quote[Macro::identifier(tag)] })
 }
 type sum State { macro(members()) }
 fn main() -> () { assert(State::Ready != State::Closed) }
 
 -- @case ordinary_data_is_not_an_executable_template compile-fail E0810
 meta fn source() -> str { "let forged = 42" }
-macro fn invalid() -> int {
+meta fn invalid() -> quote<int> {
     let text = source()
-    macro { macro[text] }
+    quote { quote[text] }
 }
 fn test() -> int { macro(invalid()) }
 
 -- @case strict_slot_cannot_be_passed_to_a_static_helper compile-fail E0810
 meta fn positive(value: int) -> bool { value > 0 }
-macro fn choose(value: int) -> int {
-    if positive(value) { macro { 1 } } else { macro { 0 } }
+quote fn choose(value: int) -> int {
+    quote[if positive(value) { quote { 1 } } else { quote { 0 } }]
 }
 fn test(value: int) -> int { macro(choose(value)) }
 
 -- @case static_helper_must_be_meta compile-fail E0810
 fn ordinary(value: int) -> int { value }
-macro fn invalid() -> int {
+meta fn invalid() -> quote<int> {
     let value = ordinary(42)
-    macro { value }
+    quote { value }
 }
 fn test() -> int { macro(invalid()) }
 
 -- @case static_helper_cannot_accept_fragments compile-fail E0810
 meta fn identity(value: int) -> int { value }
-macro fn invalid() -> int {
-    let piece = macro { 42 }
+meta fn invalid() -> quote<int> {
+    let piece = quote { 42 }
     let index = identity(piece)
-    macro { index }
+    quote { index }
 }
 fn test() -> int { macro(invalid()) }
 
 -- @case macro_static_data_preserves_arbitrary_precision run-pass backend=both
 meta fn twice(value: int) -> int { 2 * value }
-macro fn large() -> int {
+meta fn large() -> quote<int> {
     let magnitude = twice(0x100000000000000000000000000000000)
     let value = magnitude + 1
-    macro { value }
+    quote { value }
 }
 fn main() -> () {
     assert(macro(large()) == 680564733841876926926749214863536422913)
@@ -75,24 +75,24 @@ fn main() -> () {
 meta fn bounds(value: int) -> .{ lower: int, upper: int } {
     .{ lower: -value, upper: value }
 }
-macro fn interval(meta value: int) -> (int, int) {
+meta fn interval(value: int) -> quote<(int, int)> {
     let pair = bounds(value)
     let lower = pair.lower
     let upper = pair.upper
-    macro { (lower, upper) }
+    quote { (lower, upper) }
 }
 fn main() -> () { assert(macro(interval(7)) == (-7, 7)) }
 
 -- @case helper_must_respect_the_declared_input_type compile-fail E0301
 meta fn score(value: int) -> int { value + 1 }
-macro fn invalid() -> int {
+meta fn invalid() -> quote<int> {
     let result = score("no")
-    macro { result }
+    quote { result }
 }
 fn test() -> int { macro(invalid()) }
 
 -- @case generation_uses_the_selected_branch_only run-pass backend=both
-macro fn choose(meta value: bool) -> int {
-    if value || 1 / 0 == 1 { macro { 42 } } else { macro { 0 } }
+meta fn choose(value: bool) -> quote<int> {
+    if value || 1 / 0 == 1 { quote { 42 } } else { quote { 0 } }
 }
 fn main() -> () { assert(macro(choose(true)) == 42) }

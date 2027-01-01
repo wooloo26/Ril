@@ -2,7 +2,10 @@
 //! expression handle is not a fragment. Looking at an operand or reordering
 //! the returned data never grants permission to evaluate that operand.
 use super::{Evaluator, Result, Value, error};
-use lang_source::span::Span;
+use lang_source::{
+    diag::{Code, Diagnostic},
+    span::Span,
+};
 use lang_syntax::{
     lexer::Kind,
     macro_syntax::{MacroParameter, TokenGroup, TokenTree},
@@ -198,10 +201,11 @@ impl Evaluator<'_> {
         match super::super::body::view_kind(self.file, parameter) {
             Some("Text") => self.source(body.contents_span()),
             Some("Body") => Ok(Value::Body(Rc::new(body.clone()))),
-            _ => {
-                let block = super::super::blocks::Block::bind(self.file, parameter, body)?;
-                Ok(self.bind_inline(block))
-            }
+            _ => Err(Diagnostic::error(
+                Code::E0405,
+                body.span(),
+                "expected a domain body parameter",
+            )),
         }
     }
 

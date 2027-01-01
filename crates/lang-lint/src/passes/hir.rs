@@ -42,6 +42,12 @@ pub fn run(ctx: &mut LintContext<'_>) {
             .push((span, res));
     }
 
+    let mut static_imports: BTreeMap<FileId, BTreeSet<&str>> = BTreeMap::new();
+    for (site, root, definition) in hir.template_helper_references() {
+        referenced_defs.insert(definition);
+        static_imports.entry(site.file).or_default().insert(root);
+    }
+
     // Private shape-specific workers are selected by the checked call
     // even when the source module contains no calls to its public join.
     for (id, def) in hir.definitions() {
@@ -90,6 +96,7 @@ pub fn run(ctx: &mut LintContext<'_>) {
             src,
             file_refs,
             file_path: &file_path,
+            static_imports: static_imports.get(&file_id),
             reexported_pub_defs: &reexported_pub_defs,
         };
         check_imports_in_block(ctx, env, &ast.items, &referenced_defs);
@@ -416,7 +423,7 @@ fn check_imports_in_block(
     // A template may also refer to an import only in an unselected branch.
     // A possible reference is enough to rule out a destructive import fix.
     let original = hir.file(file_id).original();
-    let mut macro_names = BTreeSet::new();
+    let mut macro_names = env.static_imports.cloned().unwrap_or_default();
     for expression in original.ast.expressions() {
         if let Expr::Macro(expression) = &expression.value {
             let path = match expression.as_ref() {

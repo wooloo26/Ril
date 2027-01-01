@@ -2,25 +2,23 @@
 -- @default_stage access
 
 -- @case custom_packet_layout_matches_the_standard_layout run-pass backend=both
-macro fn high(value: U8) -> 0..2 {
-    Macro::binary(Macro::ShiftRight, Macro::input(value), 7)
-}
+quote fn high(value: U8) -> 0..2 { quote[Macro::binary(Macro::ShiftRight, Macro::input(value), 7)] }
 
-macro fn reserved(value: U8) -> 0..8 {
+quote fn reserved(value: U8) -> 0..8 {
+    quote[{
     let part = Macro::binary(Macro::ShiftRight, Macro::input(value), 4)
     Macro::binary(Macro::BitAnd, part, 0x07)
+}]
 }
 
-macro fn opcode(value: U8) -> 0..16 {
-    Macro::binary(Macro::BitAnd, Macro::input(value), 0x0f)
-}
+quote fn opcode(value: U8) -> 0..16 { quote[Macro::binary(Macro::BitAnd, Macro::input(value), 0x0f)] }
 
-macro fn packet(body: Macro::Body) -> (0..2, 0..8, 0..16) {
-    match body {
-        macro { header {let byte: U8} } ->
-            macro { (macro(high(byte)), macro(reserved(byte)), macro(opcode(byte))) }
+quote fn packet(body: Macro::Body) -> (0..2, 0..8, 0..16) {
+    quote[match body {
+        quote { header {let byte: U8} } ->
+            quote { (macro(high(byte)), macro(reserved(byte)), macro(opcode(byte))) }
         _ -> Meta::compile_error("expected a header")
-    }
+    }]
 }
 
 fn custom(value: U8) @no(gc) -> (0..2, 0..8, 0..16) {
@@ -40,11 +38,13 @@ fn main() -> () {
 -- @case builder_slots_preserve_effect_order_and_single_evaluation run-pass backend=both
 use std/test::assert
 
-macro fn repeat_byte(value: U8) -> U16 {
+quote fn repeat_byte(value: U8) -> U16 {
+    quote[{
     let byte = Macro::input(value)
     let upper = Macro::binary(Macro::ShiftLeft, byte, 8)
     let combined = Macro::binary(Macro::BitOr, upper, byte)
     Macro::binary(Macro::BitXor, combined, 0x00ff)
+}]
 }
 
 mut fn record(mut trace: []int, value: U8) -> U8 {
@@ -61,42 +61,36 @@ fn main() -> () {
 }
 
 -- @case builder_cannot_forge_an_input_number compile-fail E0301
-macro fn forged(value: U8) -> U8 { Macro::input(0) }
+quote fn forged(value: U8) -> U8 { quote[Macro::input(0)] }
 fn invalid(value: U8) -> U8 { macro(forged(value)) }
 
 -- @case builder_cannot_choose_an_operator_by_text compile-fail E0301
-macro fn forged(value: int) -> int {
-    Macro::binary("BitAnd", Macro::input(value), 7)
-}
+quote fn forged(value: int) -> int { quote[Macro::binary("BitAnd", Macro::input(value), 7)] }
 fn invalid(value: int) -> int { macro(forged(value)) }
 
 -- @case builder_cannot_inject_an_unrecognized_operation compile-fail E0301
-macro fn forged(value: int) -> int {
-    Macro::binary(Macro::Unchecked, Macro::input(value), 7)
-}
+quote fn forged(value: int) -> int { quote[Macro::binary(Macro::Unchecked, Macro::input(value), 7)] }
 fn invalid(value: int) -> int { macro(forged(value)) }
 
 -- @case builder_obeys_the_ordinary_shift_proof compile-fail E0361
-macro fn shift(value: int, count: int) -> int {
-    Macro::binary(Macro::ShiftLeft, Macro::input(value), Macro::input(count))
-}
+quote fn shift(value: int, count: int) -> int { quote[Macro::binary(Macro::ShiftLeft, Macro::input(value), Macro::input(count))] }
 fn invalid(value: int, count: int) -> int { macro(shift(value, count)) }
 
 -- @case builder_cannot_self_certify_a_narrow_result compile-fail E0364
-macro fn too_small(value: U8) -> 0..8 {
-    Macro::binary(Macro::BitAnd, Macro::input(value), 15)
-}
+quote fn too_small(value: U8) -> 0..8 { quote[Macro::binary(Macro::BitAnd, Macro::input(value), 15)] }
 fn invalid(value: U8) -> int { macro(too_small(value)) }
 
 -- @case builder_tuple_keeps_the_proven_range_of_each_expression run-pass backend=both
 use std/test::assert
-macro fn fields(value: U8) -> (0..2, 0..8, 0..16) {
+quote fn fields(value: U8) -> (0..2, 0..8, 0..16) {
+    quote[{
     let byte = Macro::input(value)
     let flag = Macro::binary(Macro::ShiftRight, byte, 7)
     let high = Macro::binary(Macro::ShiftRight, byte, 4)
     let reserved = Macro::binary(Macro::BitAnd, high, 0x07)
     let opcode = Macro::binary(Macro::BitAnd, byte, 0x0f)
-    macro { (macro[flag], macro[reserved], macro[opcode]) }
+    quote { (quote[flag], quote[reserved], quote[opcode]) }
+}]
 }
 fn main() -> () {
     per 0..256 as value {

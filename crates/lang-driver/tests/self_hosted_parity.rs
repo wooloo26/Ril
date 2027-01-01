@@ -9,6 +9,7 @@ use std::{
 use lang_source::span::{FileId, SourceFile, Span};
 use lang_syntax::{
     lexer,
+    macro_syntax::{InputKind, InputType, MacroExpression, MacroParameterType},
     parser::{self, FileKind},
     syntax::{
         AccessorStep, Argument, ArrayLen, Ast, Condition, ConditionItem, Expr, ExprId, FieldTail,
@@ -568,6 +569,15 @@ impl<'source> AstHasher<'source> {
         }
     }
 
+    fn hash_macro_input(&mut self, ast: &Ast, input: &InputType) {
+        self.mix(match input.kind {
+            InputKind::Value => 0,
+            InputKind::Static => 1,
+            InputKind::Quote => 2,
+        });
+        self.hash_ty(ast, input.ty);
+    }
+
     fn hash_stmt(&mut self, ast: &Ast, id: StmtId) {
         let node = ast.stmt(id);
         self.mix_span(node.span);
@@ -575,9 +585,32 @@ impl<'source> AstHasher<'source> {
         self.mix_vis(st.visibility);
         self.hash_exprs(ast, &st.attrs);
         match &st.kind {
-            StmtKind::Macro(_) => {
+            StmtKind::Macro(declaration) => {
                 self.mix(16);
-                self.hash_macro_tokens(node.span);
+                self.mix_bool(declaration.is_template);
+                self.mix_name(&declaration.name);
+                self.hash_generic_params(ast, &declaration.generics);
+                self.mix(declaration.parameters.len());
+                for parameter in &declaration.parameters {
+                    self.mix_name(&parameter.name);
+                    match &parameter.ty {
+                        MacroParameterType::Input(input) => {
+                            self.mix(0);
+                            self.hash_macro_input(ast, input);
+                        }
+                        MacroParameterType::Generator { inputs, result } => {
+                            self.mix(1);
+                            self.mix(inputs.len());
+                            for input in inputs {
+                                self.hash_macro_input(ast, input);
+                            }
+                            self.hash_ty(ast, *result);
+                        }
+                    }
+                }
+                self.hash_ty(ast, declaration.result);
+                self.mix_span(declaration.body.span());
+                self.hash_macro_tokens(declaration.body.span());
             }
             StmtKind::Function(f) => {
                 self.mix(1);
@@ -1016,10 +1049,38 @@ impl<'source> AstHasher<'source> {
         match &node.value {
             Expr::Macro(expression) => {
                 self.mix(43);
-                if let lang_syntax::macro_syntax::MacroExpression::FunctionBody { path, .. } =
-                    expression.as_ref()
-                {
-                    self.hash_path(ast, path);
+                match expression.as_ref() {
+                    MacroExpression::Call(call) => {
+                        self.mix(0);
+                        self.hash_path(ast, &call.path);
+                        self.mix(call.arguments.len());
+                        for input in &call.arguments {
+                            self.mix_bool(input.quote.is_some());
+                            if let Some(span) = input.quote {
+                                self.mix_span(span);
+                            }
+                            self.mix_opt_name(input.argument.name.as_ref());
+                            self.mix_mode(input.argument.mode);
+                            self.hash_expr(ast, input.argument.value);
+                        }
+                        self.mix_bool(call.body.is_some());
+                        if let Some(body) = &call.body {
+                            self.mix_span(body.span());
+                        }
+                    }
+                    MacroExpression::FunctionBody { path, body } => {
+                        self.mix(1);
+                        self.hash_path(ast, path);
+                        self.mix_span(body.span());
+                    }
+                    MacroExpression::Template(group) => {
+                        self.mix(2);
+                        self.mix_span(group.span());
+                    }
+                    MacroExpression::Splice(group) => {
+                        self.mix(3);
+                        self.mix_span(group.span());
+                    }
                 }
                 self.hash_macro_tokens(node.span);
             }
@@ -1678,6 +1739,41 @@ fn run_self_hosted_parity_batch(items: &[(String, Option<FileKind>, Vec<u8>)]) -
 fn language_entries() -> Vec<(String, FileKind, Vec<u8>)> {
     let mut entries = Vec::new();
     for (name, source) in [
+        (
+            "quote_static_and_host_inputs",
+            "quote fn select<T>(value: T, meta enabled: bool, fallback: quote<T>) -> T { if enabled { value } else { quote[fallback] } }\n\
+             fn read(n: int) -> int { macro(select(n, true, fallback: quote(n + 1))) }\n\
+             fn fetch(n: int) -> int { macro(select<int>(n, false, quote { let x = n; x + 1 })) }",
+        ),
+        (
+            "quote_structural_results",
+            "pub meta fn generate(name: str) -> Macro::Variants { quote { quote[Macro::identifier(name)] } }\n\
+             meta fn each<Element, Fragment |> Macro::Sequence>(items: []Element, generate: fn(Element) -> Fragment) -> Fragment { quote {} }\n\
+             meta fn adjust(value: quote<int>) -> quote<int> { quote { quote[value] + 1 } }\n\
+             quote fn map(value: int, meta transform: fn(quote<int>) -> quote<int>) -> int { quote[transform(quote(value))] }",
+        ),
+        (
+            "quote_types_and_declaration_visibility",
+            "type Generator = .{ transform: fn(int) -> quote<int>, action: quote<fn(int) -> int> }\n\
+             pub macro(publish(quote(1 + 2)))\n\
+             pkg macro(publish(quote { 3 }))",
+        ),
+        (
+            "invalid_quote_parameters",
+            "quote fn test(meta value: quote<int>) -> int { quote[value] }",
+        ),
+        (
+            "invalid_quote_type_arguments",
+            "type Invalid = quote<int, str>",
+        ),
+        (
+            "invalid_quote_delimiter",
+            "quote fn test() -> int { quote[fragment) }",
+        ),
+        (
+            "invalid_quoted_access",
+            "fn bad(x: int) -> int { macro(test(quote(mut x))) }",
+        ),
         (
             "macro_static_contracts",
             "fn check(number: int) -> int where macro(bits { integer and {number} 7 }) == 0 { number }\n\

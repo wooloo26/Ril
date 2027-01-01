@@ -5,15 +5,15 @@
 use std/test::assert
 
 -- @case fallback_honors_explicit_inline_contract run-pass backend=both
-macro fn fallback(body: Macro::Body) -> int {
-    match body {
-        macro { {let hit: ?int} else macro[let miss: int] } ->
-            macro { hit ?? macro[miss] }
+quote fn fallback(body: Macro::Body) -> int {
+    quote[match body {
+        quote { {let hit: ?int} else {quote(let miss: int)} } ->
+            quote { hit ?? quote[miss] }
         _ -> Meta::compile_error("expected hit and fallback")
-    }
+    }]
 }
 fn resolve(cache: ?int, other: ?int) -> ?int {
-    Some(macro(fallback { {cache} else macro[^other] }))
+    Some(macro(fallback { {cache} else {quote(^other)} }))
 }
 fn main() -> () {
     assert(resolve(Some(7), None) == Some(7))
@@ -22,26 +22,26 @@ fn main() -> () {
 }
 
 -- @case structured_log_with_strict_and_inline_inputs run-pass backend=both
-macro fn event(enabled: bool, body: Macro::Body) -> ?str {
-    match body {
-        macro {
+quote fn event(enabled: bool, body: Macro::Body) -> ?str {
+    quote[match body {
+        quote {
             name = {let name: str}
-            detail = macro[let detail: str]
-        } -> macro {
+            detail = {quote(let detail: str)}
+        } -> quote {
             if enabled {
-                let text = macro[detail]
+                let text = quote[detail]
                 Some("{name} {text}")
             } else {
                 None
             }
         }
         _ -> Meta::compile_error("invalid event")
-    }
+    }]
 }
 fn describe(enabled: bool, message: ?str) -> ?(?str) {
     Some(macro(event(enabled) {
         name = {"sync"}
-        detail = macro[^message]
+        detail = {quote(^message)}
     }))
 }
 fn main() -> () {
@@ -51,31 +51,31 @@ fn main() -> () {
 }
 
 -- @case nested_groups_and_caller_scope run-pass backend=both
-macro fn choose(body: Macro::Body) -> int {
-    match body {
-        macro { when ({let flag: bool}) then macro[let first: int] else macro[let second: int] } ->
-            macro {
+quote fn choose(body: Macro::Body) -> int {
+    quote[match body {
+        quote { when ({let flag: bool}) then {quote(let first: int)} else {quote(let second: int)} } ->
+            quote {
                 let value = 100
-                if flag { value + macro[first] } else { macro[second] }
+                if flag { value + quote[first] } else { quote[second] }
             }
         _ -> Meta::compile_error("invalid selection")
-    }
+    }]
 }
 fn main() -> () {
     let value = 2
     var trace = 0
     let result = macro(choose {
-        when ({false}) then macro[{ trace += 1; value }] else macro[value]
+        when ({false}) then {quote({ trace += 1; value })} else {quote(value)}
     })
     assert(result == 2 && trace == 0)
 }
 
 -- @case two_value_holes_bind_in_input_order run-pass backend=both
-macro fn operands(body: Macro::Body) -> (int, int) {
-    match body {
-        macro { {let left: int} and {let right: int} } -> macro { (right, left) }
+quote fn operands(body: Macro::Body) -> (int, int) {
+    quote[match body {
+        quote { {let left: int} and {let right: int} } -> quote { (right, left) }
         _ -> Meta::compile_error("expected two values")
-    }
+    }]
 }
 mut fn step(mut trace: []int, number: int) -> int {
     Array::push(mut trace, number)
@@ -90,47 +90,47 @@ fn main() -> () {
 }
 
 -- @case mismatched_body_does_not_grant_inline_access compile-fail E0832
-macro fn required(body: Macro::Body) -> int {
-    match body {
-        macro { macro[let input: int] } -> macro { macro[input] }
+quote fn required(body: Macro::Body) -> int {
+    quote[match body {
+        quote { {quote(let input: int)} } -> quote { quote[input] }
         _ -> Meta::compile_error("expected inline input")
-    }
+    }]
 }
 fn main() -> () { let _ = macro(required { {4} }) }
 
--- @case duplicated_inline_expression_rejected compile-fail E0549
-macro fn duplicate(body: Macro::Body) -> int {
-    match body {
-        macro { macro[let input: int] } -> macro { macro[input] + macro[input] }
+-- @case dsl_can_repeat_quoted_input run-pass backend=both
+quote fn duplicate(body: Macro::Body) -> int {
+    quote[match body {
+        quote { {quote(let input: int)} } -> quote { quote[input] + quote[input] }
         _ -> Meta::compile_error("expected inline input")
-    }
+    }]
 }
-fn main() -> () { let _ = macro(duplicate { macro[4] }) }
+fn main() -> () { assert(macro(duplicate { {quote(4)} }) == 8) }
 
 -- @case invalid_value_type_does_not_reselect_pattern compile-fail E0301
-macro fn number(body: Macro::Body) -> int {
-    match body {
-        macro { {let value: int} } -> macro { value }
-        macro { {let value: bool} } -> macro { 2 }
+quote fn number(body: Macro::Body) -> int {
+    quote[match body {
+        quote { {let value: int} } -> quote { value }
+        quote { {let value: bool} } -> quote { 2 }
         _ -> Meta::compile_error("expected number")
-    }
+    }]
 }
 fn main() -> () { let _ = macro(number { {false} }) }
 
 -- @case body_guards_can_inspect_the_remaining_balanced_terms run-pass backend=both
-macro fn describe(body: Macro::Body) -> (str, int) {
-    match body {
-        macro { command ..items } if len(items) == 2 -> {
+quote fn describe(body: Macro::Body) -> (str, int) {
+    quote[match body {
+        quote { command ..items } if len(items) == 2 -> {
             let first = items[0].text
             let count = len(items[1].children)
-            macro { (first, count) }
+            quote { (first, count) }
         }
-        macro { command ..items } -> {
+        quote { command ..items } -> {
             let count = len(items)
-            macro { ("other", count) }
+            quote { ("other", count) }
         }
         _ -> Meta::compile_error("expected a command")
-    }
+    }]
 }
 fn main() -> () {
     assert(macro(describe { command greet (one, two) }) == ("greet", 3))
@@ -138,14 +138,14 @@ fn main() -> () {
 }
 
 -- @case quoted_host_group_is_not_executed run-pass backend=both
-macro fn description(body: Macro::Body) -> str {
-    match body {
-        macro { describe {quote let value: int} } -> {
+quote fn description(body: Macro::Body) -> str {
+    quote[match body {
+        quote { describe {quote(let value: int)} } -> {
             let label = Meta::source(value)
-            macro { label }
+            quote { label }
         }
         _ -> Meta::compile_error("expected a quotation")
-    }
+    }]
 }
 mut fn read(mut calls: []int) -> int {
     Array::push(mut calls, 1)
@@ -153,18 +153,18 @@ mut fn read(mut calls: []int) -> int {
 }
 fn main() -> () {
     let mut calls: []int = []
-    assert(macro(description { describe {quote read(mut calls)} }) == "read(mut calls)")
+    assert(macro(description { describe {quote(read(mut calls))} }) == "read(mut calls)")
     Array::push(mut calls, 2)
     assert(calls == [2])
 }
 
 -- @case discarded_guard_does_not_reserve_a_slot run-pass backend=both
-macro fn guarded(body: Macro::Body) -> int {
-    match body {
-        macro { {let value: int} ..rest } if len(rest) == 1 -> macro { value }
-        macro { {let value: int} } -> macro { value + value }
+quote fn guarded(body: Macro::Body) -> int {
+    quote[match body {
+        quote { {let value: int} ..rest } if len(rest) == 1 -> quote { value }
+        quote { {let value: int} } -> quote { value + value }
         _ -> Meta::compile_error("expected one value")
-    }
+    }]
 }
 mut fn read(mut calls: []int) -> int {
     Array::push(mut calls, 1)
@@ -176,13 +176,19 @@ fn main() -> () {
     assert(calls == [1])
 }
 
--- @case inline_argument_repetition_in_higher_order_fold compile-fail E0549
-use std/template
-macro fn duplicate(action: Macro::Block<int>) -> int {
-    let evaluate = Template::each([1, 2], \index -> macro { let _ = macro[action] })
-    macro {
-        macro[evaluate]
+-- @case quotation_repetition_in_higher_order_fold run-pass backend=both
+use std/macro
+quote fn duplicate(action: quote<int>) -> int {
+    quote[{
+    let evaluate = Macro::each([1, 2], \index -> quote { let _ = quote[action] })
+    quote {
+        quote[evaluate]
         42
     }
+}]
 }
-fn main() -> () { let _ = macro(duplicate { 7 }) }
+fn main() -> () {
+    var count = 0
+    let result = macro(duplicate(quote { count += 1; count }))
+    assert(result == 42 && count == 2)
+}

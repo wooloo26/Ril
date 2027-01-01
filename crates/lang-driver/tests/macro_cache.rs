@@ -46,21 +46,21 @@ fn success(client: &VirtualPackage) -> Result<(), String> {
 }
 
 const OBSERVER: &str = r"
-macro fn observe(quote value: int) -> (str, int, int, int, int) {
-    let location = Meta::span(value)
+meta fn observe(value: quote<int>) -> quote<(str, int, int, int, int)> {
+    let location = value.view.span
     let start = location.start
     let end = location.end
     let line = location.line
     let column = location.column
-    let source = Meta::source(value)
-    macro { (source, start, end, line, column) }
+    let source = value.view.source
+    quote { (source, start, end, line, column) }
 }
 ";
 
 fn observed_module(hidden: &str, operand: &str) -> String {
     format!(
         "fn hidden() -> int {{ {hidden} }}\n{OBSERVER}
-pub meta fn inspect() -> (str, int, int, int, int) {{ macro(observe(quote {operand})) }}
+pub meta fn inspect() -> (str, int, int, int, int) {{ macro(observe(quote({operand}))) }}
 "
     )
 }
@@ -154,7 +154,7 @@ fn private_meta_helper_invalidates_a_public_macro() -> Result<(), String> {
     let provider = |value| {
         publish(&library(&format!(
             "meta fn helper() -> int {{ {value} }}
-pub macro fn answer() -> int {{ macro {{ helper() }} }}
+pub meta fn answer() -> quote<int> {{ quote {{ helper() }} }}
 "
         )))
     };
@@ -164,8 +164,7 @@ pub macro fn answer() -> int {{ macro {{ helper() }} }}
 
 #[test]
 fn definition_resources_are_resolved_at_the_provider() -> Result<(), String> {
-    let source =
-        r#"pub macro fn message() -> str { macro { Meta::embed_text("assets/site.txt") } }"#;
+    let source = r#"pub quote fn message() -> str { Meta::embed_text("assets/site.txt") }"#;
     let mut lib = library(source);
     lib.allow_resources = true;
     lib.resources.insert(
@@ -204,7 +203,7 @@ fn definition_resources_are_resolved_at_the_provider() -> Result<(), String> {
 #[test]
 fn a_static_resource_helper_is_replayable_without_the_provider() -> Result<(), String> {
     let source = r#"pub meta fn text() -> str { Meta::embed_text("assets/site.txt") }
-pub macro fn message() -> str { macro { text() } }
+pub quote fn message() -> str { text() }
 meta let PRIVATE = Meta::embed_text("assets/private.txt")
 "#;
     let mut lib = library(source);
@@ -232,7 +231,7 @@ meta let PRIVATE = Meta::embed_text("assets/private.txt")
 #[test]
 fn a_public_macro_cannot_export_a_private_resource() {
     let source = r#"meta let PRIVATE = Meta::embed_text("assets/private.txt")
-pub macro fn message() -> str { macro { PRIVATE } }
+pub quote fn message() -> str { PRIVATE }
 "#;
     let mut lib = library(source);
     lib.allow_resources = true;
@@ -249,8 +248,7 @@ fn missing_resources_never_fall_back_to_the_caller() {
     let mut client = consumer("macro(Lib::message()) == \"caller\"");
     client.insert(
         "dep/lib.ril".into(),
-        br#"pub macro fn message() -> str { macro { Meta::embed_text("assets/site.txt") } }"#
-            .to_vec(),
+        br#"pub quote fn message() -> str { Meta::embed_text("assets/site.txt") }"#.to_vec(),
     );
     client.allow_resources = true;
     client
@@ -274,9 +272,7 @@ fn missing_resources_never_fall_back_to_the_caller() {
 
 #[test]
 fn resource_arguments_preserve_the_callers_mount() -> Result<(), String> {
-    let provider = publish(&library(
-        "pub macro fn pass(value: str) -> str { macro { value } }",
-    ))?;
+    let provider = publish(&library("pub quote fn pass(value: str) -> str { value }"))?;
     let mut client =
         consumer(r#"macro(Lib::pass(Meta::embed_text("assets/site.txt"))) == "caller""#);
     install(&mut client, &provider)?;
@@ -292,7 +288,7 @@ fn resource_arguments_preserve_the_callers_mount() -> Result<(), String> {
 fn changing_only_the_dependency_macro_body_rechecks_the_actual_use() -> Result<(), String> {
     let provider = |value| {
         publish(&library(&format!(
-            "pub macro fn answer() -> int {{ macro {{ {value} }} }}"
+            "pub meta fn answer() -> quote<int> {{ quote {{ {value} }} }}"
         )))
     };
     let mut client = consumer("macro(Lib::answer()) == 7");
@@ -301,8 +297,8 @@ fn changing_only_the_dependency_macro_body_rechecks_the_actual_use() -> Result<(
 
 #[test]
 fn template_bytes_are_replayed_verbatim_and_text_is_normalized() -> Result<(), String> {
-    let source = r##"pub macro fn raw() -> bytes { macro { Meta::embed_bytes(#"assets/site.txt"#) } }
-pub macro fn text() -> str { macro { Meta::embed_text("assets/site.txt") } }
+    let source = r##"pub quote fn raw() -> bytes { Meta::embed_bytes(#"assets/site.txt"#) }
+pub quote fn text() -> str { Meta::embed_text("assets/site.txt") }
 "##;
     let mut lib = library(source);
     lib.allow_resources = true;
@@ -328,9 +324,9 @@ pub macro fn text() -> str { macro { Meta::embed_text("assets/site.txt") } }
 fn direct_static_implementation_calls_include_transitive_resources() -> Result<(), String> {
     let source = r#"pub meta fn text() -> str { Meta::embed_text("assets/site.txt") }
 meta fn helper() -> str { text() }
-pub macro fn message() -> str {
+pub meta fn message() -> quote<str> {
     let content = helper()
-    macro { content }
+    quote { content }
 }
 "#;
     let mut lib = library(source);
@@ -357,12 +353,8 @@ pub macro fn message() -> str {
 
 #[test]
 fn quoted_and_foreign_domain_text_do_not_grant_resource_access() -> Result<(), String> {
-    let source = r#"pub macro fn quoted() -> str {
-    macro { macro(render(quote Meta::embed_text("assets/private.txt"))) }
-}
-pub macro fn foreign() -> str {
-    macro { macro(render { Meta::embed_text("assets/private.txt") }) }
-}
+    let source = r#"pub quote fn quoted() -> str { macro(render(quote(Meta::embed_text("assets/private.txt")))) }
+pub quote fn foreign() -> str { macro(render { Meta::embed_text("assets/private.txt") }) }
 "#;
     let mut lib = library(source);
     lib.allow_resources = true;
@@ -376,12 +368,12 @@ pub macro fn foreign() -> str {
 
 #[test]
 fn match_patterns_do_not_publish_resources_but_their_output_templates_do() -> Result<(), String> {
-    let source = r#"pub macro fn select(body: Macro::Body) -> str {
-    match body {
-        macro { Meta::embed_text("assets/private.txt") } ->
-            macro { Meta::embed_text("assets/site.txt") }
-        _ -> macro { "other" }
-    }
+    let source = r#"pub quote fn select(body: Macro::Body) -> str {
+    quote[match body {
+        quote { Meta::embed_text("assets/private.txt") } ->
+            quote { Meta::embed_text("assets/site.txt") }
+        _ -> quote { "other" }
+    }]
 }
 "#;
     let mut lib = library(source);
@@ -407,9 +399,9 @@ fn match_patterns_do_not_publish_resources_but_their_output_templates_do() -> Re
 fn macro_helpers_bind_at_the_declaring_module_in_source_and_interface() -> Result<(), String> {
     let source = r"
 meta fn transform(input: int) -> int { input * 2 }
-pub macro fn number(meta input: int) -> int {
+pub meta fn number(input: int) -> quote<int> {
     let answer = transform(input)
-    macro { answer }
+    quote { answer }
 }
 ";
     let published = publish(&library(source))?;

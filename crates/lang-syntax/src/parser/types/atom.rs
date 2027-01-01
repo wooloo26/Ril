@@ -81,6 +81,22 @@ impl Parser<'_> {
                 self.close(">")?;
                 Type::Result(ok, err)
             }
+            "quote" if !pattern => {
+                let token = self.bump();
+                let name = self.owned(token);
+                let arguments = self.generic_args()?;
+                if !matches!(&arguments[..], [crate::syntax::GenericArg::Type(_)]) {
+                    return Err(self.error(
+                        Code::E0314,
+                        start.join(self.last),
+                        "quote requires one result type",
+                    ));
+                }
+                Type::Named(crate::syntax::Path {
+                    segments: vec![crate::syntax::Segment { name, arguments }],
+                    span: start.join(self.last),
+                })
+            }
             "macro" if !pattern && self.next_text() == "(" => Type::Macro(self.macro_expression()?),
             "(" => self.paren_type_or_static_expr(pattern)?,
             ".{" => self.record_type(pattern)?,

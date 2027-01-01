@@ -5,14 +5,16 @@
 use std/test::assert
 
 -- @case open_call_evaluates_strict_inputs_before_body_in_written_order run-pass backend=both
-macro fn packet(site: Macro::Call) -> (int, int, int, int) {
+quote fn packet(site: Macro::Call) -> (int, int, int, int) {
+    quote[{
     let first = Macro::input(site, "first")
     let second = Macro::input(site, 1)
     match site.body {
-        macro { tail {let last: int} } ->
-            macro { (macro[second], macro[first], macro[second], last) }
+        quote { tail {let last: int} } ->
+            quote { (quote[second], quote[first], quote[second], last) }
         _ -> Meta::compile_error("expected a final value")
     }
+}]
 }
 mut fn step(mut trace: []int, number: int) -> int {
     Array::push(mut trace, number)
@@ -30,13 +32,15 @@ fn main() -> () {
 }
 
 -- @case open_call_uses_named_and_anonymous_slots run-pass backend=both
-macro fn description(site: Macro::Call) -> (str, bool, int, int) {
+quote fn description(site: Macro::Call) -> (str, bool, int, int) {
+    quote[{
     let terms = site.view.arguments
     let first = terms[0].name
     let named = terms[1].named
     let count = len(terms)
     let selected = Macro::input(site, terms[1].index)
-    macro { (first, named, count, macro[selected]) }
+    quote { (first, named, count, quote[selected]) }
+}]
 }
 fn main() -> () {
     let label = 5
@@ -44,14 +48,16 @@ fn main() -> () {
 }
 
 -- @case function_body_uses_the_signature_and_retains_an_ordinary_function_type run-pass backend=both
-macro fn operation(site: Macro::Call) -> int {
+quote fn operation(site: Macro::Call) -> int {
+    quote[{
     let left = Macro::input(site, "left")
     let right = Macro::input(site, "right")
     match site.body {
-        macro { difference } -> macro { macro[left] - macro[right] }
-        macro { sum } -> macro { macro[left] + macro[right] }
+        quote { difference } -> quote { quote[left] - quote[right] }
+        quote { sum } -> quote { quote[left] + quote[right] }
         _ -> Meta::compile_error("expected an operation")
     }
+}]
 }
 macro(operation) fn subtract(left: int, right: int) -> int { difference }
 macro(operation) fn add(left: int, right: int) -> int { sum }
@@ -62,38 +68,38 @@ fn main() -> () {
 }
 
 -- @case regular_domain_function_uses_typed_parameters run-pass backend=both
-macro fn decorate(value: int, body: Macro::Body) -> int {
-    match body {
-        macro { increment } -> macro { value + 1 }
+quote fn decorate(value: int, body: Macro::Body) -> int {
+    quote[match body {
+        quote { increment } -> quote { value + 1 }
         _ -> Meta::compile_error("expected increment")
-    }
+    }]
 }
 macro(decorate) fn next(value: int) -> int { increment }
 fn main() -> () { assert(next(41) == 42) }
 
 -- @case open_call_rejects_duplicate_names compile-fail E0203
-macro fn first(site: Macro::Call) -> int { Macro::input(site, 0) }
+quote fn first(site: Macro::Call) -> int { quote[Macro::input(site, 0)] }
 fn bad(value: int) -> int { macro(first(value, value: 2)) }
 
 -- @case open_call_cannot_guess_an_expression_name compile-fail E0204
-macro fn first(site: Macro::Call) -> int { Macro::input(site, "value") }
+quote fn first(site: Macro::Call) -> int { quote[Macro::input(site, "value")] }
 fn bad(value: int) -> int { macro(first(1 + value)) }
 
 -- @case open_call_cannot_turn_plain_data_into_a_slot compile-fail E0301
-macro fn first(site: Macro::Call) -> int { Macro::input(site.view, 0) }
+quote fn first(site: Macro::Call) -> int { quote[Macro::input(site.view, 0)] }
 fn bad(value: int) -> int { macro(first(value)) }
 
 -- @case empty_call_has_no_executable_inputs compile-fail E0204
-macro fn first(site: Macro::Call) -> int { Macro::input(site, 0) }
+quote fn first(site: Macro::Call) -> int { quote[Macro::input(site, 0)] }
 fn bad() -> int { macro(first()) }
 
 -- @case xml_text_and_callback_boundaries_are_independent run-pass backend=both
-macro fn literal(text: Macro::Text) -> str { macro { text } }
-macro fn component(body: Macro::Body) -> fn(int) -> int {
-    match body {
-        macro { <button action={let callback: fn(int) -> int} /> } -> macro { callback }
+quote fn literal(text: Macro::Text) -> str { text }
+quote fn component(body: Macro::Body) -> fn(int) -> int {
+    quote[match body {
+        quote { <button action={let callback: fn(int) -> int} /> } -> quote { callback }
         _ -> Meta::compile_error("expected a button")
-    }
+    }]
 }
 fn main() -> () {
     let markup = macro(literal {<label key="title">Read</label>})
@@ -103,30 +109,34 @@ fn main() -> () {
 }
 
 -- @case open_domain_functions_keep_their_allocation_contract compile-fail E0628
-macro fn difference(site: Macro::Call) -> int {
+quote fn difference(site: Macro::Call) -> int {
+    quote[{
     let left = Macro::input(site, "left")
     let right = Macro::input(site, "right")
-    macro { macro[left] - macro[right] }
+    quote { quote[left] - quote[right] }
+}]
 }
 macro(difference) fn subtract(left: int, right: int) @no(gc) -> int {}
 
 -- @case named_input_stays_in_its_own_binding_context run-pass backend=both
-macro fn passthrough(site: Macro::Call) -> int {
+quote fn passthrough(site: Macro::Call) -> int {
+    quote[{
     let given = Macro::input(site, 0)
-    macro {
+    quote {
         let macro_input0 = 1
-        macro[given] + macro_input0
+        quote[given] + macro_input0
     }
+}]
 }
 fn main() -> () { assert(macro(passthrough(41)) == 42) }
 
 -- @case generated_function_can_select_its_own_body_macro run-pass backend=both
-macro fn pick(site: Macro::Call) -> int { Macro::input(site, 0) }
+quote fn pick(site: Macro::Call) -> int { quote[Macro::input(site, 0)] }
 
-macro fn factory(meta name: str) -> Macro::Declarations {
+meta fn factory(name: str) -> Macro::Declarations {
     let function = Macro::identifier(name)
-    macro {
-        macro(pick) fn macro[function](value: int) -> int {}
+    quote {
+        macro(pick) fn quote[function](value: int) -> int {}
     }
 }
 
@@ -138,12 +148,14 @@ fn main() -> () {
 }
 
 -- @case fresh_declaration_and_expression_in_the_same_template run-pass backend=both
-macro fn keep(site: Macro::Call) -> int {
+quote fn keep(site: Macro::Call) -> int {
+    quote[{
     let name = Macro::fresh()
     let value = Macro::input(site, 0)
-    macro {
-        let macro[name] = macro[value]
-        macro[name]
+    quote {
+        let quote[name] = quote[value]
+        quote[name]
     }
+}]
 }
 fn main() -> () { assert(macro(keep(42)) == 42) }

@@ -5,44 +5,68 @@
 use std/test::assert
 
 -- @case explicit_static_input_is_checked_when_discarded compile-fail E0301
-macro fn ignore<Input>(meta value: Input) -> int { macro { 42 } }
+quote fn ignore<Input>(meta value: Input) -> int { 42 }
 fn main() -> () { let _ = macro(ignore<int>("wrong")) }
 
 -- @case explicit_argument_must_meet_its_guard_when_unused compile-fail E0301
-macro fn one<Input |> Meta::Sum>() -> int { macro { 1 } }
+quote fn one<Input |> Meta::Sum>() -> int { 1 }
 fn main() -> () { let _ = macro(one<int>()) }
 
 -- @case explicit_argument_uses_normal_type_aliases run-pass backend=both
 type Count = int
-macro fn ignore<Input>(meta value: Input) -> int { macro { 42 } }
+quote fn ignore<Input>(meta value: Input) -> int { 42 }
 fn main() -> () { assert(macro(ignore<Count>(1)) == 42) }
 
 -- @case explicit_argument_uses_generic_evidence run-pass backend=both
 type sum Phase { Closed; Open }
-macro fn one<Input |> Meta::Sum>() -> int { macro { 1 } }
+quote fn one<Input |> Meta::Sum>() -> int { 1 }
 fn apply<Source |> Meta::Sum>() -> int { macro(one<Source>()) }
 fn main() -> () { assert(apply<Phase>() == 1) }
 
 -- @case an_ignored_anonymous_generator_still_has_a_result_type compile-fail E0534
-macro fn ignore(generate: macro fn(meta int) -> int) -> int { macro { 42 } }
-fn main() -> () { let _ = macro(ignore(\item -> macro { "wrong" })) }
+quote fn ignore(meta generate: fn(int) -> quote<int>) -> int { 42 }
+fn main() -> () { let _ = macro(ignore(\item -> quote { "wrong" })) }
 
 -- @case an_ignored_named_generator_still_has_a_result_type compile-fail E0534
-macro fn wrong(meta item: int) -> str { macro { "wrong" } }
-macro fn ignore(generate: macro fn(meta int) -> int) -> int { macro { 42 } }
+quote fn wrong(meta item: int) -> str { "wrong" }
+quote fn ignore(meta generate: fn(int) -> quote<int>) -> int { 42 }
 fn main() -> () { let _ = macro(ignore(wrong)) }
 
 -- @case a_generator_may_return_an_alias_of_the_contract run-pass backend=both
 type Count = int
-macro fn valid(meta item: int) -> Count { macro { item } }
-macro fn ignore(generate: macro fn(meta int) -> int) -> int { macro { 42 } }
+quote fn valid(meta item: int) -> Count { item }
+quote fn ignore(meta generate: fn(int) -> quote<int>) -> int { 42 }
 fn main() -> () { assert(macro(ignore(valid)) == 42) }
 
 -- @case repeated_abstract_static_type_has_one_binding compile-fail E0301
-macro fn ignore<Input>(meta first: Input, meta second: Input) -> int { macro { 42 } }
+quote fn ignore<Input>(meta first: Input, meta second: Input) -> int { 42 }
 fn main() -> () { let _ = macro(ignore(7, false)) }
 
 -- @case a_static_parameter_can_be_used_inside_meta_code run-pass backend=both
-macro fn value<Input>(meta supplied: Input) -> int { macro { 42 } }
+quote fn value<Input>(meta supplied: Input) -> int { 42 }
 meta fn run() -> int { macro(value<int>(1)) }
 fn main() -> () { assert(meta(run()) == 42) }
+
+-- @case named_callback_accepts_a_transparent_alias run-pass backend=both
+type Count = int
+meta fn add_one(value: Count) -> quote<int> {
+    let answer = value + 1
+    quote(answer)
+}
+quote fn use_callback(meta generate: fn(int) -> quote<int>) -> int { quote[generate(41)] }
+fn main() -> () {
+    assert(macro(use_callback(add_one)) == 42)
+}
+
+-- @case record_data_uses_an_ordinary_static_helper run-pass backend=both
+use std/macro
+type Row = .{ name: str }
+meta fn entries() -> []Row { [.{ name: "Enter" }, .{ name: "Exit" }] }
+meta fn variant(row: Row) -> Macro::Variants { quote { quote[Macro::identifier(row.name)] } }
+type sum Event { Start; macro(Macro::each(entries(), variant)) }
+fn main() -> () { assert(Event::Enter != Event::Exit) }
+
+-- @case static_record_argument_must_match_its_alias compile-fail E0301
+type Row = .{ name: str }
+meta fn variant(row: Row) -> Macro::Variants { quote { Start } }
+type sum Event { macro(variant(.{ name: 1 })) }

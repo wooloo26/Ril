@@ -2,7 +2,7 @@
 
 use std/test
 use pkg/ast/arena
-use pkg/ast/ids::(Mode, StmtId)
+use pkg/ast/ids::(Mode, StmtId, Visibility)
 use pkg/ast/nodes::(
     Expr,
     InputKind,
@@ -146,14 +146,14 @@ fn parses_expressions_control_flow_handlers_and_interpolation() -> () {
 meta[Test::Case]
 fn parses_macro_signatures_calls_and_domain_bodies() -> () {
     let text = lines([
-        "pub macro fn each<Element, Fragment |> Macro::Sequence>(",
-        "    meta elements: []Element,",
-        "    generate: macro fn(meta Element) -> Fragment,",
-        ") -> Fragment {{ macro {{ macro[generate] }} }}",
+        "pub meta fn each<Element, Fragment |> Macro::Sequence>(",
+        "    elements: []Element,",
+        "    generate: fn(Element) -> Fragment,",
+        ") -> Fragment {{ quote {{ quote[generate] }} }}",
         "macro(bits) fn header(byte: U8) -> (int, int) {{ byte -> 4 | 4 }}",
         "fn use_macro(value: int) -> int {{",
-        "    macro(Helpers::choose<int>(value, fallback: quote value + 1) {{",
-        "        then .{{ field: [1, 2] }} else macro[value]",
+        "    macro(Helpers::choose<int>(value, fallback: quote(value + 1)) {{",
+        "        then .{{ field: [1, 2] }} else {{quote(value)}}",
         "    }})",
         "}}",
     ])
@@ -170,6 +170,7 @@ fn parses_macro_signatures_calls_and_domain_bodies() -> () {
     let MacroParameterType::Input(input) = elements.ty else {
         Test::fail("expected static input")
     }
+    Test::assert(!declaration.is_template)
     Test::assert_eq(input.kind, InputKind::Static)
     let MacroParameterType::Generator([parameter], _) = generator.ty else {
         Test::fail("expected a generator")
@@ -198,16 +199,16 @@ fn parses_macro_signatures_calls_and_domain_bodies() -> () {
     )._.value else {
         Test::fail("expected a call with two arguments and a domain body")
     }
-    Test::assert(argument.quote == None && fallback.quote != None)
+    Test::assert(argument.quote_span == None && fallback.quote_span != None)
 }
 
 meta[Test::Case]
 fn distinguishes_nested_macro_calls_templates_and_splices() -> () {
     let text = lines([
-        "macro fn source_of(quote value: int) -> str {{ macro {{ macro[value] }} }}",
+        "quote fn source_of(value: quote<int>) -> int {{ quote[value] }}",
         "macro(outer(macro(inner(value))))",
-        "macro {{ let temporary = macro[value] }}",
-        "macro[fragment]",
+        "quote {{ let temporary = quote[value] }}",
+        "quote[fragment]",
     ])
     let tree = parse_ok(67, text, FileKind::Snippet)
     let [definition, invocation, template, insertion] = Arena::items(tree) else {
@@ -218,6 +219,7 @@ fn distinguishes_nested_macro_calls_templates_and_splices() -> () {
     }
     let [parameter] = declaration.parameters else { Test::fail("expected one parameter") }
     let MacroParameterType::Input(input) = parameter.ty else { Test::fail("expected input") }
+    Test::assert(declaration.is_template)
     Test::assert_eq(input.kind, InputKind::Quote)
     let MacroExpression::Call(_, [argument], None) = read_expression(invocation) else {
         Test::fail("expected a macro invocation")
@@ -247,6 +249,54 @@ where
 }
 
 meta[Test::Case]
+fn separates_template_bindings_from_static_computation() -> () {
+    let tree = parse_ok(
+        73,
+        lines([
+            "pub quote fn map(value: int, meta n: int, meta transform: fn(quote<int>) -> quote<int>) -> int {{",
+            "    quote[transform(quote(value))] + n",
+            "}}",
+            "meta fn adjust(reading: quote<int>) -> quote<int> {{ quote {{ quote[reading] + 1 }} }}",
+            "meta fn count(value: int) -> int {{ value + 1 }}",
+            "pub macro(publish(quote {{ 42 }}))",
+            "pkg macro(publish(quote(42)))",
+        ]),
+        FileKind::Module,
+    )
+    let [template, helper, ordinary, public, package] = Arena::items(tree) else {
+        Test::fail("expected three functions and two declarations")
+    }
+    let StmtKind::Macro(body) = Arena::stmt(tree, template)._.value.kind else {
+        Test::fail("expected a template")
+    }
+    let [value, offset, transform] = body.parameters else {
+        Test::fail("expected three parameters")
+    }
+    let MacroParameterType::Input(runtime) = value.ty else { Test::fail("expected a value") }
+    let MacroParameterType::Input(known) = offset.ty else { Test::fail("expected a static input") }
+    let MacroParameterType::Generator([part], result) = transform.ty else {
+        Test::fail("expected a generator")
+    }
+    Test::assert(body.is_template)
+    Test::assert_eq(runtime.kind, InputKind::Value)
+    Test::assert_eq(known.kind, InputKind::Static)
+    Test::assert_eq(part.kind, InputKind::Quote)
+    let TypeNode::Named(path) = Arena::ty(tree, result)._.value else { Test::fail("expected int") }
+    let [segment] = path._.segments else { Test::fail("expected one segment") }
+    Test::assert_eq(segment._.name._.value, "int")
+    let StmtKind::Macro(computation) = Arena::stmt(tree, helper)._.value.kind else {
+        Test::fail("expected a computation")
+    }
+    Test::assert(!computation.is_template)
+    let StmtKind::Function(function) = Arena::stmt(tree, ordinary)._.value.kind else {
+        Test::fail("expected an ordinary function")
+    }
+    Test::assert(function.is_meta)
+    Test::assert_eq(Arena::stmt(tree, public)._.value.visibility, Visibility::Public)
+    Test::assert_eq(Arena::stmt(tree, package)._.value.visibility, Visibility::Package)
+}
+
+meta[Test::Case]
 fn rejects_invalid_macro_boundaries() -> () {
     Test::assert_eq(parse_err_code(61, "macro(bits)", FileKind::Snippet), Code::E0120)
     Test::assert_eq(parse_err_code(62, "macro[]", FileKind::Snippet), Code::E0120)
@@ -254,9 +304,9 @@ fn rejects_invalid_macro_boundaries() -> () {
     Test::assert_eq(parse_err_code(64, "macro(bits {{ [x]", FileKind::Snippet), Code::E0122)
     Test::assert_eq(parse_err_code(65, "macro(test(quote mut x))", FileKind::Snippet), Code::E0120)
     Test::assert_eq(parse_err_code(68, "macro()", FileKind::Snippet), Code::E0120)
-    Test::assert_eq(parse_err_code(69, "macro[-- empty\n]", FileKind::Snippet), Code::E0120)
+    Test::assert_eq(parse_err_code(69, "quote[-- empty\n]", FileKind::Snippet), Code::E0120)
     Test::assert_eq(
-        parse_err_code(66, "macro fn main() -> () {{ () }}", FileKind::Module),
+        parse_err_code(66, "quote fn main() -> () {{ () }}", FileKind::Module),
         Code::E0904,
     )
 }
@@ -301,7 +351,7 @@ fn list_macro_insertions_are_not_synthetic_members() -> () {
 meta[Test::Case]
 fn recovers_the_declaration_after_a_mismatched_macro_group() -> () {
     let text = lines([
-        "macro fn wrong(value: int) -> int {{ macro {{ (value] }} }}",
+        "quote fn wrong(value: int) -> int {{ (value] }}",
         "fn after() -> int {{ 42 }}",
     ])
     let source = make_src(70, "pkg/recover.ril", text)

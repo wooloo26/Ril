@@ -295,7 +295,7 @@ impl Checker<'_> {
                 self.expect(env, value, &Ty::Int);
             }
             if matches!(base, Ty::Array(_) | Ty::Str | Ty::Bytes) {
-                if !env.flags.shadow {
+                if !env.flags.observing_input && !env.flags.shadow {
                     if !safe {
                         if self.is_proved_slice(env, base_expr, index) {
                             self.proofs.proved_ops.insert(span);
@@ -380,7 +380,10 @@ impl Checker<'_> {
                 &index_ty,
                 &key,
             );
-            if !env.flags.shadow && env.flags.map_store != Some(span) && matches!(base, Ty::Map(..))
+            if !env.flags.observing_input
+                && !env.flags.shadow
+                && env.flags.map_store != Some(span)
+                && matches!(base, Ty::Map(..))
             {
                 if !safe {
                     if self.is_proved_map_index(env, base_expr, index) {
@@ -417,7 +420,11 @@ impl Checker<'_> {
                     self.proofs.proved_checked_ops.insert(span);
                 }
             }
-            if !env.flags.shadow && needs_bounds_proof && index_ty.erased_base() == Ty::Int {
+            if !env.flags.observing_input
+                && !env.flags.shadow
+                && needs_bounds_proof
+                && index_ty.erased_base() == Ty::Int
+            {
                 if !safe {
                     if self.is_proved_index(env, base_expr, index) {
                         self.proofs.proved_ops.insert(span);

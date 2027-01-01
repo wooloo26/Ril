@@ -9,12 +9,12 @@ use std/platform
 
 meta[Platform::NATIVE_SYS]
 pub sub Host {
-    use std/template
+    use std/macro
 
-    macro fn operations(meta names: []str) -> Macro::ForeignFunctions {
-        names |> Template::each(\name -> {
+    meta fn operations(names: []str) -> Macro::ForeignFunctions {
+        names |> Macro::each(\name -> {
             let symbol = Macro::identifier(name)
-            macro { fn macro[symbol](input: U32) @no(io) -> U32 }
+            quote { fn quote[symbol](input: U32) @no(io) -> U32 }
         })
     }
 
@@ -170,7 +170,7 @@ fn generated_foreign_functions_must_satisfy_the_same_contracts_as_handwritten_on
     ] {
         let direct = format!("pub ffi(c) Raw {{ fn duplicate() @io -> U32\n{member}\n}}");
         let generated = format!(
-            "macro fn members() -> Macro::ForeignFunctions {{ macro {{ {member} }} }}\npub ffi(c) Raw {{ fn duplicate() @io -> U32\nmacro(members())\n}}"
+            "meta fn members() -> Macro::ForeignFunctions {{ quote {{ {member} }} }}\npub ffi(c) Raw {{ fn duplicate() @io -> U32\nmacro(members())\n}}"
         );
         for source in [direct, generated] {
             let errors = Driver
@@ -188,9 +188,7 @@ fn generated_foreign_functions_must_satisfy_the_same_contracts_as_handwritten_on
 #[test]
 fn a_private_foreign_namespace_is_not_a_public_macro_export() -> Result<(), String> {
     let provider = r#"
-macro fn operations() -> Macro::ForeignFunctions {
-    macro { fn hidden(input: U32) @no(io) -> U32 }
-}
+quote fn operations() -> Macro::ForeignFunctions { fn hidden(input: U32) @no(io) -> U32 }
 ffi(c) Device {
     fn private_read(input: U32) @no(io) -> U32
     macro(operations())
@@ -225,11 +223,11 @@ pub fn read(input: U32) -> U32 { Device::hidden(input) }
 fn imported_generators_preserve_member_attributes() -> Result<(), String> {
     let provider = r#"
 use std/platform
-pub macro fn operation(meta name: str) -> Macro::ForeignFunctions {
+pub meta fn operation(name: str) -> Macro::ForeignFunctions {
     let symbol = Macro::identifier(name)
-    macro {
+    quote {
         meta[Platform::NATIVE_SYS]
-        fn macro[symbol](input: U32) @no(io) -> U32
+        fn quote[symbol](input: U32) @no(io) -> U32
     }
 }
 "#;
@@ -271,13 +269,11 @@ fn same_named_functions_keep_distinct_exports_and_original_c_symbols() -> Result
     let provider = r#"
 pub sub Host {
     use std/ffi
-    macro fn declarations() -> Macro::ForeignFunctions {
-        macro {
+    quote fn declarations() -> Macro::ForeignFunctions {
             fn read(input: U32) @no(io) -> U32
             meta[Ffi::Symbol::("chosen_reader")]
             fn configured(input: U32) @no(io) -> U32
         }
-    }
     pub ffi(c) Device { macro(declarations()) }
 }
 pub ffi(c) Channel { fn read(input: U32) @no(io) -> U32 }
@@ -345,11 +341,11 @@ fn main() -> () {
 fn republishing_an_imported_foreign_generator_keeps_its_attribute_binding() -> Result<(), String> {
     let generator = r#"
 use std/platform
-pub macro fn operation(meta name: str) -> Macro::ForeignFunctions {
+pub meta fn operation(name: str) -> Macro::ForeignFunctions {
     let symbol = Macro::identifier(name)
-    macro {
+    quote {
         meta[Platform::NATIVE_SYS]
-        fn macro[symbol](input: U32) @no(io) -> U32
+        fn quote[symbol](input: U32) @no(io) -> U32
     }
 }
 "#;

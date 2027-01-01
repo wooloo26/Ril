@@ -5,13 +5,9 @@
 use std/test::assert
 
 -- @case strict_inputs_are_evaluated_in_source_order run-pass backend=both
-macro fn twice(value: int) -> (int, int) {
-    macro { (value, value) }
-}
-macro fn reverse(first: int, second: int) -> (int, int) {
-    macro { (second, first) }
-}
-macro fn discard(unused: int) -> int { macro { 42 } }
+quote fn twice(value: int) -> (int, int) { (value, value) }
+quote fn reverse(first: int, second: int) -> (int, int) { (second, first) }
+quote fn discard(unused: int) -> int { 42 }
 
 mut fn step(mut trace: []int, next: int) -> int {
     Array::push(mut trace, next)
@@ -31,9 +27,7 @@ fn main() -> () {
 }
 
 -- @case propagation_skips_later_inputs run-pass backend=both
-macro fn combine(first: int, second: int) -> int {
-    macro { first + second }
-}
+quote fn combine(first: int, second: int) -> int { first + second }
 mut fn skip(first: ?int, mut trace: []int) -> ?int {
     Some(macro(combine(^first, record(mut trace))))
 }
@@ -50,18 +44,12 @@ fn main() -> () {
 }
 
 -- @case nested_expansions_use_lexical_bindings run-pass backend=both
-macro fn offset(value: int) -> int {
-    macro {
+quote fn offset(value: int) -> int {
         let local = value + 1
         local + amount()
     }
-}
-macro fn subtract(first: int, second: int) -> int {
-    macro { first - second }
-}
-macro fn twice(value: int) -> (int, int) {
-    macro { (value, value) }
-}
+quote fn subtract(first: int, second: int) -> int { first - second }
+quote fn twice(value: int) -> (int, int) { (value, value) }
 fn amount() -> int { 4 }
 fn main() -> () {
     let amount = \-> 100
@@ -75,59 +63,57 @@ fn main() -> () {
 }
 
 -- @case macro_input_type_checked_even_when_unused compile-fail E0301
-macro fn ignore(value: int) -> int { macro { 0 } }
+quote fn ignore(value: int) -> int { 0 }
 fn main() -> () { let _ = macro(ignore(false)) }
 
--- @case macro_output_checked_at_call_site compile-fail E0301
-macro fn mismatched() -> int { macro { true } }
+-- @case macro_output_checked_at_definition compile-fail E0301
+quote fn mismatched() -> int { true }
+--                             ^ E0301
 fn main() -> () {
     let _ = macro(mismatched())
-    --      ^ E0301
 }
 
 -- @case macro_parameter_mode_checked compile-fail E0405
-macro fn identity(value: int) -> int { macro { value } }
-fn main() -> () { let _ = macro(identity(quote 1)) }
+quote fn identity(value: int) -> int { value }
+fn main() -> () { let _ = macro(identity(quote(1))) }
 
 -- @case macro_cannot_capture_unrelated_caller_local compile-fail E0204
-macro fn read() -> int { macro { hidden } }
+quote fn read() -> int { hidden }
 fn main() -> () {
     let hidden = 42
     let _ = macro(read())
 }
 
 -- @case repeated_invocation_preserves_refinement_identity compile-fail E0364
-macro fn require_byte(value: U8) -> U8 { macro { value } }
+quote fn require_byte(value: U8) -> U8 { value }
 fn main() -> () {
     let _ = macro(require_byte(1))
     let _ = macro(require_byte(256))
 }
 
 -- @case macro_argument_names_must_be_unique compile-fail E0301
-macro fn forward(first: int, second: int) -> int { macro { first + second } }
+quote fn forward(first: int, second: int) -> int { first + second }
 fn main() -> () { let _ = macro(forward(first: 1, first: 2)) }
 
 -- @case macro_value_cannot_be_supplied_as_static compile-fail E0814
-macro fn static_only(meta size: int) -> int { macro { size } }
+quote fn static_only(meta size: int) -> int { size }
 fn bad(size: int) -> int { macro(static_only(size)) }
 
 -- @case macro_parameters_cannot_repeat compile-fail E0203
-macro fn invalid(first: int, first: int) -> int { macro { first } }
+quote fn invalid(first: int, first: int) -> int { first }
 
 -- @case indirect_macro_recursion_terminates_with_diagnostic compile-fail E0811
-macro fn first() -> int { macro { macro(second()) } }
-macro fn second() -> int { macro { macro(first()) } }
+quote fn first() -> int { macro(second()) }
+quote fn second() -> int { macro(first()) }
 fn main() -> () { let _ = macro(first()) }
 
 -- @case inline_block_short_circuits_in_callers_frame run-pass backend=both
-macro fn cached_pair(hit: ?int, miss: Macro::Block<int>) -> (int, int) {
-    macro {
-        let value = hit ?? macro[miss]
+quote fn cached_pair(hit: ?int, miss: quote<int>) -> (int, int) {
+        let value = hit ?? quote[miss]
         (value, value)
     }
-}
 fn resolve(hit: ?int, other: ?int) -> ?(int, int) {
-    Some(macro(cached_pair(hit) { ^other }))
+    Some(macro(cached_pair(hit, quote { ^other })))
 }
 fn main() -> () {
     assert(resolve(Some(7), None) == Some(7, 7))
@@ -136,47 +122,45 @@ fn main() -> () {
 }
 
 -- @case inline_block_caller_binding_is_not_captured run-pass backend=both
-macro fn pair(source: int, read: Macro::Block<int>) -> (int, int) {
-    macro {
+quote fn pair(source: int, read: quote<int>) -> (int, int) {
         let value = source + 1
-        (value, macro[read])
+        (value, quote[read])
     }
-}
 fn main() -> () {
     let value = 10
-    assert(macro(pair(value) { value }) == (11, 10))
+    assert(macro(pair(value, quote { value })) == (11, 10))
 }
 
 -- @case inline_block_exclusive_paths run-pass backend=both
-macro fn choose(flag: bool, action: Macro::Block<int>) -> int {
-    macro { if flag { macro[action] } else { macro[action] + 1 } }
-}
+quote fn choose(flag: bool, action: quote<int>) -> int { if flag { quote[action] } else { quote[action] + 1 } }
 fn main() -> () {
     var count = 0
-    let result = macro(choose(false) {
+    let result = macro(choose(false, quote {
         count += 1
         count
-    })
+    }))
     assert(result == 2 && count == 1)
 }
 
--- @case inline_block_duplicate_path compile-fail E0549
-macro fn duplicate(action: Macro::Block<int>) -> int {
-    macro { macro[action] + macro[action] }
+-- @case repeated_quotation_runs_each_time run-pass backend=both
+quote fn duplicate(action: quote<int>) -> int { quote[action] + quote[action] }
+fn main() -> () {
+    var count = 0
+    let result = macro(duplicate(quote { count += 1; count }))
+    assert(result == 3 && count == 2)
 }
-fn main() -> () { let _ = macro(duplicate { 1 }) }
 
--- @case inline_block_inside_loop compile-fail E0707
-macro fn repeat(action: Macro::Block<()>) -> () {
-    macro { per 0..2 { macro[action] } }
+-- @case quotation_inside_loop run-pass backend=both
+quote fn repeat(action: quote<()>) -> () { per 0..2 { quote[action] } }
+fn main() -> () {
+    var count = 0
+    macro(repeat(quote { count += 1 }))
+    assert(count == 2)
 }
-fn main() -> () { macro(repeat { () }) }
 
--- @case inline_block_inside_closure compile-fail E0707
-macro fn escape(action: Macro::Block<int>) -> fn() -> int {
-    macro { \-> macro[action] }
-}
-fn main() -> () { let _ = macro(escape { 3 }) }
+-- @case quotation_inside_closure run-pass backend=both
+quote fn escape(action: quote<int>) -> fn() -> int { \-> quote[action] }
+fn main() -> () { let read = macro(escape(quote { 3 })); assert(read() == 3) }
 
 -- @case inline_block_match_consumes_one_resource run-pass backend=both
 linear type nom Ticket(int)
@@ -184,17 +168,15 @@ fn finish(ticket: Ticket) -> int {
     let Ticket::(number) = ticket
     number
 }
-macro fn choose(flag: bool, action: Macro::Block<int>) -> int {
-    macro {
+quote fn choose(flag: bool, action: quote<int>) -> int {
         match flag {
-            true -> macro[action]
-            false -> 1 + macro[action]
+            true -> quote[action]
+            false -> 1 + quote[action]
         }
     }
-}
 fn main() -> () {
     let ticket = Ticket::(42)
-    let answer = macro(choose(false) { finish(ticket) })
+    let answer = macro(choose(false, quote { finish(ticket) }))
     assert(answer == 43)
 }
 
@@ -204,14 +186,12 @@ mut fn finish(ticket: Ticket, mut trace: []int) -> () {
     let Ticket::(number) = ticket
     Array::push(mut trace, number)
 }
-macro fn when(enabled: bool, action: Macro::Block<()>) -> () {
-    macro { if enabled { macro[action] } }
-}
+quote fn when(enabled: bool, action: quote<()>) -> () { if enabled { quote[action] } }
 mut fn process(enabled: bool, mut trace: []int) -> ?int {
     let ticket = Ticket::(42)
     defer? ticket { finish(ticket, mut trace) }
     let failed: ?int = None
-    macro(when(enabled) { let _ = ^failed })
+    macro(when(enabled, quote { let _ = ^failed }))
     Some(0)
 }
 fn main() -> () {
@@ -222,22 +202,24 @@ fn main() -> () {
 }
 
 -- @case inline_block_outer_assignment_checked compile-fail E0501
-macro fn when(enabled: bool, action: Macro::Block<()>) -> () {
-    macro { if enabled { macro[action] } }
-}
+quote fn when(enabled: bool, action: quote<()>) -> () { if enabled { quote[action] } }
 fn main() -> () {
     let immutable = 1
-    macro(when(true) { immutable = 3 })
+    macro(when(true, quote { immutable = 3 }))
 }
 
 -- @case quoted_input_is_checked_without_observable_execution run-pass backend=both
-macro fn source_of(quote value: int) -> str {
+quote fn source_of(value: quote<int>) -> str {
+    quote[{
     let text = Meta::source(value)
-    macro { text }
+    quote { text }
+}]
 }
-macro fn observe(value: int) -> (str, int) {
+quote fn observe(value: int) -> (str, int) {
+    quote[{
     let text = Meta::source(value)
-    macro { (text, value) }
+    quote { (text, value) }
+}]
 }
 mut fn record(mut trace: []int, number: int) -> int {
     Array::push(mut trace, number)
@@ -245,7 +227,7 @@ mut fn record(mut trace: []int, number: int) -> int {
 }
 fn main() -> () {
     let mut trace: []int = []
-    let first = macro(source_of(quote record(mut trace,  7)))
+    let first = macro(source_of(quote(record(mut trace,  7))))
     let second = macro(observe(record(mut trace, 8)))
     assert(first == "record(mut trace,  7)")
     assert(second == ("record(mut trace, 8)", 8))
@@ -258,54 +240,62 @@ fn finish(ticket: Ticket) -> int {
     let Ticket::(number) = ticket
     number
 }
-macro fn source_of(quote value: int) -> str {
+quote fn source_of(value: quote<int>) -> str {
+    quote[{
     let text = Meta::source(value)
-    macro { text }
+    quote { text }
+}]
 }
 fn main() -> () {
     let ticket = Ticket::(7)
-    let name = macro(source_of(quote finish(ticket)))
+    let name = macro(source_of(quote(finish(ticket))))
     assert(name == "finish(ticket)")
     assert(finish(ticket) == 7)
 }
 
 -- @case quote_checks_input_type compile-fail E0301
-macro fn source_of(quote value: int) -> str {
+quote fn source_of(value: quote<int>) -> str {
+    quote[{
     let text = Meta::source(value)
-    macro { text }
+    quote { text }
+}]
 }
-fn main() -> () { let _ = macro(source_of(quote false)) }
+fn main() -> () { let _ = macro(source_of(quote(false))) }
 
 -- @case quote_checks_visibility compile-fail E0204
-macro fn source_of(quote value: int) -> str {
+quote fn source_of(value: quote<int>) -> str {
+    quote[{
     let text = Meta::source(value)
-    macro { text }
+    quote { text }
+}]
 }
-fn main() -> () { let _ = macro(source_of(quote missing)) }
+fn main() -> () { let _ = macro(source_of(quote(missing))) }
 
 -- @case quote_requires_caller_consent compile-fail E0405
-macro fn source_of(quote value: int) -> str {
+quote fn source_of(value: quote<int>) -> str {
+    quote[{
     let text = Meta::source(value)
-    macro { text }
+    quote { text }
+}]
 }
 fn main() -> () { let _ = macro(source_of(2)) }
 
 -- @case quote_stays_a_single_literal run-pass backend=both
-macro fn source_of(quote value: str) -> str {
+quote fn source_of(value: quote<str>) -> str {
+    quote[{
     let text = Meta::source(value)
-    macro { text }
+    quote { text }
+}]
 }
 fn main() -> () {
-    let source = macro(source_of(quote ###"raw } "## comment"###))
+    let source = macro(source_of(quote(###"raw } "## comment"###)))
     assert(source == ####"###"raw } "## comment"###"####)
 }
 
 -- @case inline_block_inherits_guarded_range run-pass backend=both
-macro fn checked_read(valid: bool, read: Macro::Block<int>) -> int {
-    macro { if valid { macro[read] } else { 0 } }
-}
+quote fn checked_read(valid: bool, read: quote<int>) -> int { if valid { quote[read] } else { 0 } }
 fn select(values: []int, index: int) -> int {
-    macro(checked_read(in(index, 0..len(values))) { values[index] })
+    macro(checked_read(in(index, 0..len(values)), quote { values[index] }))
 }
 fn main() -> () {
     assert(select([10, 20], 1) == 20)

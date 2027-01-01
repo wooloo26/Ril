@@ -3,12 +3,12 @@
 
 -- @case lexical_private_names_and_explicit_super run-pass backend=both
 use std/test::assert
-macro fn value() -> int { macro { 1 } }
+quote fn value() -> int { 1 }
 sub Local {
-    macro fn value() -> int { macro { 2 } }
+    quote fn value() -> int { 2 }
     pub fn local() -> int { macro(value()) }
     sub Nested {
-        macro fn value() -> int { macro { 3 } }
+        quote fn value() -> int { 3 }
         pub fn read() -> (int, int, int) {
             (macro(value()), macro(Super::value()), macro(Super::Super::value()))
         }
@@ -22,24 +22,24 @@ fn main() -> () {
 }
 
 -- @case isolated_sub_does_not_inherit_parent_macro compile-fail E0204
-macro fn value() -> int { macro { 1 } }
+quote fn value() -> int { 1 }
 sub Child { pub fn read() -> int { macro(value()) } }
 
 -- @case private_macro_cannot_be_called_from_sibling compile-fail E0201
-sub Left { macro fn hidden() -> int { macro { 1 } } }
+sub Left { quote fn hidden() -> int { 1 } }
 sub Right { pub fn read() -> int { macro(Super::Left::hidden()) } }
 
 -- @case private_macro_cannot_be_called_from_parent compile-fail E0201
-sub Child { macro fn hidden() -> int { macro { 1 } } }
+sub Child { quote fn hidden() -> int { 1 } }
 fn bad() -> int { macro(Child::hidden()) }
 
 -- @case source_and_generated_calls_use_the_defining_sub run-pass backend=both
 use std/test::assert
-macro fn helper() -> int { macro { 0 } }
+quote fn helper() -> int { 0 }
 sub Local {
-    macro fn helper() -> int { macro { 42 } }
-    pub macro fn direct() -> int { helper() }
-    pub macro fn nested() -> int { macro { macro(helper()) } }
+    quote fn helper() -> int { 42 }
+    pub meta fn direct() -> quote<int> { helper() }
+    pub quote fn nested() -> int { macro(helper()) }
 }
 fn main() -> () {
     assert(macro(Local::direct()) == 42)
@@ -49,70 +49,70 @@ fn main() -> () {
 
 -- @case private_forwarded_block_uses_nested_macro_signature run-pass backend=both
 use std/test::assert
-macro fn receive() -> int { macro { 0 } }
+quote fn receive() -> int { 0 }
 sub Local {
-    macro fn receive(action: Macro::Block<int>) -> int { macro { macro[action] } }
-    pub macro fn relay(action: Macro::Block<int>) -> int {
-        macro { macro(receive { macro[action] }) }
-    }
+    quote fn receive(action: quote<int>) -> int { quote[action] }
+    pub quote fn relay(action: quote<int>) -> int { macro(receive(quote { quote[action] })) }
 }
-fn main() -> () { assert(macro(Local::relay { 42 }) == 42) }
+fn main() -> () { assert(macro(Local::relay(quote { 42 })) == 42) }
 
 -- @case imported_helpers_are_private_to_their_own_module run-pass backend=both unit=bin
 -- @file pkg/main.ril
 use std/test::assert
 use pkg/helpers::build as compute
 use pkg/helpers::nested
-macro fn helper() -> int { macro { 0 } }
+quote fn helper() -> int { 0 }
 fn main() -> () {
     assert(macro(compute()) == 42)
     assert(macro(nested()) == 42)
     assert(macro(helper()) == 0)
 }
 -- @file pkg/helpers.ril
-macro fn helper() -> int { macro { 42 } }
-pub macro fn build() -> int { helper() }
-pub macro fn nested() -> int { macro { macro(helper()) } }
+quote fn helper() -> int { 42 }
+pub meta fn build() -> quote<int> { helper() }
+pub quote fn nested() -> int { macro(helper()) }
 
 -- @case guard_match_inline_arms_are_mutually_exclusive run-pass backend=both
 use std/test::assert
-macro fn select(flag: bool, action: Macro::Block<int>) -> int {
-    macro { match { flag -> macro[action]; _ -> macro[action] } }
-}
+quote fn select(flag: bool, action: quote<int>) -> int { match { flag -> quote[action]; _ -> quote[action] } }
 fn main() -> () {
     var calls = 0
     per [true, false] as flag {
-        let _ = macro(select(flag) { calls += 1; calls })
+        let _ = macro(select(flag, quote { calls += 1; calls }))
     }
     assert(calls == 2)
 }
 
 -- @case value_match_inline_guarded_bodies_are_exclusive run-pass backend=both
 use std/test::assert
-macro fn select(number: int, action: Macro::Block<int>) -> int {
-    macro { match number { 0 if number < 1 -> macro[action]; _ -> macro[action] } }
-}
+quote fn select(number: int, action: quote<int>) -> int { match number { 0 if number < 1 -> quote[action]; _ -> quote[action] } }
 fn main() -> () {
-    assert(macro(select(0) { 42 }) == 42)
-    assert(macro(select(1) { 42 }) == 42)
+    assert(macro(select(0, quote { 42 })) == 42)
+    assert(macro(select(1, quote { 42 })) == 42)
 }
 
--- @case guard_failure_does_not_reset_consumed_inline_input compile-fail E0549
-macro fn twice(action: Macro::Block<bool>) -> bool {
-    macro { match { macro[action] -> false; _ -> macro[action] } }
+-- @case guard_can_evaluate_an_input_again run-pass backend=both
+use std/test::assert
+quote fn twice(action: quote<bool>) -> bool { match { quote[action] -> false; _ -> quote[action] } }
+fn main() -> () {
+    var count = 0
+    let answer = macro(twice(quote { count += 1; count == 2 }))
+    assert(answer && count == 2)
 }
-fn bad() -> bool { macro(twice { false }) }
 
--- @case value_match_guard_failure_does_not_reset_inline_input compile-fail E0549
-macro fn twice(number: int, action: Macro::Block<bool>) -> bool {
-    macro { match number { 0 if macro[action] -> false; _ -> macro[action] } }
+-- @case value_match_guard_can_repeat_an_input run-pass backend=both
+use std/test::assert
+quote fn twice(number: int, action: quote<bool>) -> bool { match number { 0 if quote[action] -> false; _ -> quote[action] } }
+fn main() -> () {
+    var count = 0
+    let answer = macro(twice(0, quote { count += 1; count == 2 }))
+    assert(answer && count == 2)
 }
-fn bad() -> bool { macro(twice(0) { false }) }
 
 -- @case sub_can_shadow_the_default_layout_without_affecting_its_parent run-pass backend=both
 use std/test::assert
 sub Local {
-    macro fn bits() -> int { macro { 9 } }
+    quote fn bits() -> int { 9 }
     pub fn local() -> int { macro(bits()) }
 }
 fn main() -> () {
@@ -122,7 +122,7 @@ fn main() -> () {
 
 -- @case root_layout_shadow_does_not_cross_an_isolated_sub run-pass backend=both
 use std/test::assert
-macro fn bits() -> int { macro { 9 } }
+quote fn bits() -> int { 9 }
 sub Local {
     pub fn local() -> int { macro(bits { integer and 13 7 }) }
 }
@@ -134,11 +134,11 @@ fn main() -> () {
 -- @case nested_sub_can_only_reach_exported_sibling_macros run-pass backend=both
 use std/test::assert
 sub Library {
-    pub macro fn shared() -> int { macro { 42 } }
-    macro fn private_value() -> int { macro { 0 } }
+    pub quote fn shared() -> int { 42 }
+    quote fn private_value() -> int { 0 }
 }
 sub Other {
-    macro fn shared() -> int { macro { 2 } }
+    quote fn shared() -> int { 2 }
     pub fn read() -> int { macro(Super::Library::shared()) + macro(shared()) }
 }
 fn main() -> () { assert(Other::read() == 44) }
@@ -146,7 +146,7 @@ fn main() -> () { assert(Other::read() == 44) }
 -- @case nested_private_namespace_blocks_public_leaf compile-fail E0201
 sub Outer {
     sub Hidden {
-        pub macro fn answer() -> int { macro { 1 } }
+        pub quote fn answer() -> int { 1 }
     }
 }
 fn bad() -> int { macro(Outer::Hidden::answer()) }
@@ -156,19 +156,19 @@ fn bad() -> int { macro(Outer::Hidden::answer()) }
 use pkg/helpers
 fn main() -> () { let _ = macro(Helpers::private_value()) }
 -- @file pkg/helpers.ril
-macro fn private_value() -> int { macro { 42 } }
-pub macro fn public_value() -> int { private_value() }
+quote fn private_value() -> int { 42 }
+pub meta fn public_value() -> quote<int> { private_value() }
 
 -- @case sum_reflection_uses_the_source_sub_and_not_the_root run-pass backend=both
 use std/test::assert
 type sum State { Parent }
 sub Local {
-    use std/template
+    use std/macro
     type sum State { Child }
-    macro fn tags() -> Macro::Variants {
-        Meta::sum_tags(<State>) |> Template::each(\tag -> {
+    meta fn tags() -> Macro::Variants {
+        Meta::sum_tags(<State>) |> Macro::each(\tag -> {
             let name = Macro::identifier(tag)
-            macro { macro[name] }
+            quote { quote[name] }
         })
     }
     type sum Copy { macro(tags()) }

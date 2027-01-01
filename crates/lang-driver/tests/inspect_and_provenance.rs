@@ -1241,8 +1241,8 @@ fn main() -> () { with @ctl Stop<Ticket>::send=\_,k -> Ctl::unwind(k); producer(
 #[test]
 fn inspect_macro_reports_source_order_and_expands_only_on_request() {
     let source = concat!(
-        "macro fn pick(left: int, right: int) -> int { macro { left } }\n",
-        "macro fn number(value: int) -> int { macro { value + 1 } }\n",
+        "quote fn pick(left: int, right: int) -> int { left }\n",
+        "quote fn number(value: int) -> int { value + 1 }\n",
         "fn demo() -> int { macro(pick(right: 41, left: macro(number(1)))) }\n",
         "fn next() -> int { 42 }\n",
     );
@@ -1292,8 +1292,8 @@ fn inspect_macro_reports_source_order_and_expands_only_on_request() {
 #[test]
 fn inspect_macro_distinguishes_static_quoted_and_domain_inputs() {
     let source = concat!(
-        "macro fn ignore(meta size: int, quote lazy: int) -> int { macro { size } }\n",
-        "fn run() -> int { macro(ignore(9, quote 5)) }\n",
+        "quote fn ignore(meta size: int, lazy: quote<int>) -> int { size }\n",
+        "fn run() -> int { macro(ignore(9, quote(5))) }\n",
         "fn low(number: int) -> int { macro(bits(number) { integer and number 7 }) }\n",
     );
     let facts = inspect_src(source, Unit::Lib, &InspectQuery::default());
@@ -1319,8 +1319,8 @@ fn inspect_macro_distinguishes_static_quoted_and_domain_inputs() {
 #[test]
 fn inspect_macro_generated_call_preserves_two_definitions_and_distinct_outputs() {
     let source = concat!(
-        "macro fn inner(value: int) -> int { macro { value + 1 } }\n",
-        "macro fn outer(value: int) -> int { macro { macro(inner(value)) + 20 } }\n",
+        "quote fn inner(value: int) -> int { value + 1 }\n",
+        "quote fn outer(value: int) -> int { macro(inner(value)) + 20 }\n",
         "fn demo() -> int { macro(outer(21)) }\n",
     );
     let facts = inspect_src(
@@ -1345,18 +1345,18 @@ fn inspect_macro_generated_call_preserves_two_definitions_and_distinct_outputs()
 }
 
 #[test]
-fn inspect_macro_forwarded_inline_keeps_the_authored_block_location() {
+fn inspect_macro_forwarded_quote_keeps_the_authored_block_location() {
     let source = concat!(
-        "macro fn receive(action: Macro::Block<int>) -> int { macro { macro[action] } }\n",
-        "macro fn relay(action: Macro::Block<int>) -> int { macro { macro(receive { macro[action] }) } }\n",
-        "fn demo() -> int { macro(relay { 42 }) }\n",
+        "quote fn receive(action: quote<int>) -> int { quote[action] }\n",
+        "quote fn relay(action: quote<int>) -> int { macro(receive(quote(quote[action]))) }\n",
+        "fn demo() -> int { macro(relay(quote { 42 })) }\n",
     );
     let facts = inspect_src(source, Unit::Lib, &InspectQuery::default());
     assert_eq!(facts["ok"], true, "{facts}");
     let calls = facts["macros"].as_array().unwrap();
     assert_eq!(calls[1]["backtrace"][0]["name"], "relay", "{facts}");
     let input = &calls[1]["inputs"][0];
-    assert_eq!(input["mode"], "inline");
+    assert_eq!(input["mode"], "quote");
     assert_eq!(input["loc"], calls[0]["inputs"][0]["loc"], "{facts}");
     assert!(input.get("evaluation_order").is_none());
 }
@@ -1364,14 +1364,14 @@ fn inspect_macro_forwarded_inline_keeps_the_authored_block_location() {
 #[test]
 fn inspect_macro_body_uses_selected_input_modes_and_names() {
     let source = concat!(
-        "macro fn pick(ready: bool, body: Macro::Body) -> int {\n",
-        "    match body {\n",
-        "        macro { {let first: int} else macro[let other: int] } ->\n",
-        "            macro { if ready { first } else { macro[other] } }\n",
+        "quote fn pick(ready: bool, body: Macro::Body) -> int {\n",
+        "    quote[match body {\n",
+        "        quote { {let first: int} else {quote(let other: int)} } ->\n",
+        "            quote { if ready { first } else { quote[other] } }\n",
         "        _ -> Meta::compile_error(\"expected fallback\")\n",
-        "    }\n",
+        "    }]\n",
         "}\n",
-        "fn demo() -> int { macro(pick(true) { {1} else macro[2] }) }\n",
+        "fn demo() -> int { macro(pick(true) { {1} else {quote(2)} }) }\n",
     );
     let facts = inspect_src(source, Unit::Lib, &InspectQuery::default());
     assert_eq!(facts["ok"], true, "{facts}");
@@ -1380,5 +1380,5 @@ fn inspect_macro_body_uses_selected_input_modes_and_names() {
     assert_eq!(inputs[1]["name"], "first");
     assert_eq!(inputs[1]["evaluation_order"], 2);
     assert_eq!(inputs[2]["name"], "other");
-    assert_eq!(inputs[2]["mode"], "inline");
+    assert_eq!(inputs[2]["mode"], "quote");
 }

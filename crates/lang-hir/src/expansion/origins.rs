@@ -280,6 +280,7 @@ pub(super) struct Writer {
     tokens: Vec<Token>,
     origins: Vec<Origin>,
     pub(super) macro_inputs: Vec<crate::MacroInput>,
+    pub(super) static_helpers: std::collections::BTreeMap<Span, lang_syntax::syntax::Path>,
 }
 
 impl Writer {

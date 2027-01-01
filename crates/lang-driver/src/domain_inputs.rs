@@ -114,7 +114,10 @@ pub(super) fn resolve(
     files: &mut [File],
     context: Context<'_>,
 ) -> Vec<lang_source::diag::Diagnostic> {
-    super::template_constraints::prepare(package, entry, files, &context);
+    let contracts = super::template_constraints::prepare(package, entry, files, &context);
+    if !contracts.is_empty() {
+        return contracts;
+    }
     let diagnostics = super::declared_layouts::prepare(package, entry, files, &context);
     // A completed layout can determine the type of another input. Rebuild
     // the probe only after learning a new source slot, never on a blind retry.
@@ -393,7 +396,7 @@ macro(bits) fn combine(left: U32, right: U64) -> int {
     fn ordinary_expansion_does_not_shift_or_capture_input_bindings() -> Result<(), String> {
         let inputs = inspect(
             r"
-macro fn identity(value: U16) -> U16 { macro { value } }
+quote fn identity(value: U16) -> U16 { value }
 fn packed(input_0: U8, word: U16) -> int {
     let moved = macro(identity(word))
     macro(bits(upper: moved, lower: input_0) { upper | lower | {input_0} | {word} })

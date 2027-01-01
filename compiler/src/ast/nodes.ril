@@ -302,6 +302,7 @@ pub type sum MacroParameterType {
 pub type MacroParameter = .{ name: Name, ty: MacroParameterType }
 
 pub type MacroDefinition = .{
+    is_template: bool,
     name: Name,
     generics: []GenericParam,
     parameters: []MacroParameter,
@@ -309,7 +310,7 @@ pub type MacroDefinition = .{
     body: Span,
 }
 
-pub type MacroArgument = .{ quote: ?Span, argument: Argument }
+pub type MacroArgument = .{ quote_span: ?Span, argument: Argument }
 
 pub type sum MacroPosition {
     MatchArms

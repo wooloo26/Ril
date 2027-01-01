@@ -5,7 +5,7 @@ use lang_syntax::syntax::Path;
 use std::rc::Rc;
 
 impl Value {
-    fn data(&self, span: Span) -> Result<TemplateData> {
+    pub(super) fn data(&self, span: Span) -> Result<TemplateData> {
         Ok(match self {
             Self::Integer(value) => TemplateData::Integer(value.clone()),
             Self::String(value) => TemplateData::String(value.to_string()),
@@ -64,6 +64,12 @@ impl Evaluator<'_> {
             .map(|input| input.data(path.span))
             .collect::<Result<_>>()?;
         let site = self.file.origin(path.span).authored;
-        (evaluate.0)(site, path, inputs, self.remaining).map(Value::from_data)
+        let result = (evaluate.0)(site, path, inputs, self.remaining)?;
+        // A static call leaves no reference in the generated syntax. Keep
+        // only successful calls, once per authored site even inside a fold.
+        self.static_helpers
+            .entry(site)
+            .or_insert_with(|| path.clone());
+        Ok(Value::from_data(result))
     }
 }

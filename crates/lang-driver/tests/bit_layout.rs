@@ -155,7 +155,7 @@ fn invalid_inputs_and_layouts_report_original_source_positions() -> Result<(), S
             Code::E0120,
             "{quote operation()}",
         ),
-        ("not macro[read()]", vec![], Code::E0120, "macro"),
+        ("not quote[read()]", vec![], Code::E0120, "macro"),
         (
             "xor {value} (not {signed})",
             vec![
@@ -285,7 +285,7 @@ fn integer_mode_rejects_layouts_and_unbound_inputs() -> Result<(), String> {
         "integer \"text\"",
         "integer unknown",
         "integer {missing}",
-        "integer macro[read()]",
+        "integer quote[read()]",
     ] {
         let (source, group) = body(text)?;
         let Err(error) = integer_plan(&source, group.span(), &[], &group.content) else {
@@ -358,9 +358,7 @@ fn generated_integer_expressions_do_not_require_a_registered_layout_planner() ->
         FileId(421),
         "pkg/user.ril".into(),
         br#"
-macro fn complement(value: int) -> int {
-    macro { macro(bits { integer not {value} }) }
-}
+quote fn complement(value: int) -> int { macro(bits { integer not {value} }) }
 pub fn invert(value: int) -> int { macro(complement(value)) }
 "#,
     )

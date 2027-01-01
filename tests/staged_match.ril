@@ -3,15 +3,15 @@
 
 -- @prelude
 use std/test::assert
-use std/template
+use std/macro
 
 type sum State { Ready; Pending }
 type sum Command { Run; Stop }
 linear type nom Ticket(int)
 type sum Job { Empty; Work(Ticket) }
 
-macro fn pending(meta enabled: bool) -> Macro::Arms<State, int> {
-    if enabled { macro { State::Pending -> 2 } } else { macro {} }
+meta fn pending(enabled: bool) -> Macro::Arms<State, int> {
+    if enabled { quote { State::Pending -> 2 } } else { quote {} }
 }
 
 fn consume(ticket: Ticket) -> int {
@@ -22,11 +22,11 @@ fn consume(ticket: Ticket) -> int {
 -- @case generic_match_rechecks_full_coverage_for_each_instance compile-fail E0303
 fn rank<Source |> Meta::Sum>(input: Source) -> int {
     match input {
-        macro(Template::each(Meta::sum_tags(<Source>), \tag -> {
+        macro(Macro::each(Meta::sum_tags(<Source>), \tag -> {
             if tag != "Pending" {
-                macro { Source::[tag] -> 1 }
+                quote { Source::[tag] -> 1 }
             } else {
-                macro {}
+                quote {}
             }
         }))
     }
@@ -63,7 +63,7 @@ fn main() -> () {
 -- @case generic_match_linear_payload_ignored compile-fail E0625
 fn discard<Source |> Meta::Sum>(value: Source) -> () {
     match value {
-        macro(Template::each(Meta::sum_tags(<Source>), \tag -> macro {
+        macro(Macro::each(Meta::sum_tags(<Source>), \tag -> quote {
             Source::[tag](_) -> ()
         }))
     }
@@ -76,7 +76,7 @@ fn main() -> () {
 -- @case generated_match_two_sum_instances run-pass backend=both
 fn name<Source |> Meta::Sum>(value: Source, suffix: str) -> str {
     match value {
-        macro(Template::each(Meta::sum_cases(<Source>), \variant -> macro {
+        macro(Macro::each(Meta::sum_cases(<Source>), \variant -> quote {
             Source::[variant.tag](_) -> "{variant.tag}{suffix}"
         }))
     }
@@ -90,11 +90,11 @@ fn main() -> () {
 -- @case generated_match_partial_filter_rejected_per_instance compile-fail E0303
 fn rank<Source |> Meta::Sum>(input: Source) -> int {
     match input {
-        macro(Template::each(Meta::sum_cases(<Source>), \variant -> {
+        macro(Macro::each(Meta::sum_cases(<Source>), \variant -> {
             if variant.tag != "Pending" {
-                macro { Source::[variant.tag](_) -> 1 }
+                quote { Source::[variant.tag](_) -> 1 }
             } else {
-                macro {}
+                quote {}
             }
         }))
     }
@@ -107,7 +107,7 @@ fn main() -> () {
 -- @case generated_match_guard_does_not_cover_fallback compile-fail E0303
 fn rank<Source |> Meta::Sum>(input: Source, enabled: bool) -> int {
     match input {
-        macro(Template::each(Meta::sum_cases(<Source>), \variant -> macro {
+        macro(Macro::each(Meta::sum_cases(<Source>), \variant -> quote {
             Source::[variant.tag](_) if enabled -> 1
         }))
     }
@@ -117,7 +117,7 @@ fn main() -> () { let _ = rank(Command::Run, false) }
 -- @case generated_match_linear_wildcard_rejected compile-fail E0625
 fn discard<Source |> Meta::Sum>(input: Source) -> () {
     match input {
-        macro(Template::each(Meta::sum_cases(<Source>), \variant -> macro {
+        macro(Macro::each(Meta::sum_cases(<Source>), \variant -> quote {
             Source::[variant.tag](_) -> ()
         }))
     }
@@ -130,11 +130,11 @@ fn main() -> () {
 -- @case generated_match_linear_consumption_on_one_path_rejected compile-fail E0625
 fn run<Source |> Meta::Sum>(input: Source, enabled: bool) -> int {
     match input {
-        macro(Template::each(Meta::sum_cases(<Source>), \variant -> {
+        macro(Macro::each(Meta::sum_cases(<Source>), \variant -> {
             if variant.arity == 0 {
-                macro { Source::[variant.tag] -> 0 }
+                quote { Source::[variant.tag] -> 0 }
             } else {
-                macro { Source::[variant.tag](ticket) -> if enabled { consume(ticket) } else { 0 } }
+                quote { Source::[variant.tag](ticket) -> if enabled { consume(ticket) } else { 0 } }
             }
         }))
     }
@@ -144,11 +144,11 @@ fn main() -> () { let _ = run(Job::Work(Ticket::(4)), false) }
 -- @case generated_match_linear_consumption_on_each_path run-pass backend=both
 fn run<Source |> Meta::Sum>(input: Source, enabled: bool) -> int {
     match input {
-        macro(Template::each(Meta::sum_cases(<Source>), \variant -> {
+        macro(Macro::each(Meta::sum_cases(<Source>), \variant -> {
             if variant.arity == 0 {
-                macro { Source::[variant.tag] -> 0 }
+                quote { Source::[variant.tag] -> 0 }
             } else {
-                macro {
+                quote {
                     Source::[variant.tag](ticket) ->
                         if enabled { consume(ticket) } else { consume(ticket) + 1 }
                 }
@@ -165,11 +165,11 @@ fn main() -> () {
 -- @case staged_match_double_consumption_fails compile-fail E0549
 fn run<Source |> Meta::Sum>(input: Source) -> int {
     match input {
-        macro(Template::each(Meta::sum_cases(<Source>), \variant -> {
+        macro(Macro::each(Meta::sum_cases(<Source>), \variant -> {
             if variant.arity == 0 {
-                macro { Source::[variant.tag] -> 0 }
+                quote { Source::[variant.tag] -> 0 }
             } else {
-                macro { Source::[variant.tag](ticket) -> consume(ticket) + consume(ticket) }
+                quote { Source::[variant.tag](ticket) -> consume(ticket) + consume(ticket) }
             }
         }))
     }
@@ -179,11 +179,11 @@ fn main() -> () { let _ = run(Job::Work(Ticket::(4))) }
 -- @case staged_match_consumption_respects_selected_static_branch run-pass backend=both
 fn run<Source |> Meta::Sum>(input: Source, meta enabled: bool) -> int {
     match input {
-        macro(Template::each(Meta::sum_cases(<Source>), \variant -> {
+        macro(Macro::each(Meta::sum_cases(<Source>), \variant -> {
             if variant.arity == 0 {
-                macro { Source::[variant.tag] -> 0 }
+                quote { Source::[variant.tag] -> 0 }
             } else {
-                macro { Source::[variant.tag](ticket) -> meta if enabled { consume(ticket) } else { 0 } }
+                quote { Source::[variant.tag](ticket) -> meta if enabled { consume(ticket) } else { 0 } }
             }
         }))
     }
@@ -195,11 +195,11 @@ fn main() -> () {
 -- @case staged_match_consumption_in_a_second_specialization compile-fail E0625
 fn run<Source |> Meta::Sum>(input: Source, meta enabled: bool) -> int {
     match input {
-        macro(Template::each(Meta::sum_cases(<Source>), \variant -> {
+        macro(Macro::each(Meta::sum_cases(<Source>), \variant -> {
             if variant.arity == 0 {
-                macro { Source::[variant.tag] -> 0 }
+                quote { Source::[variant.tag] -> 0 }
             } else {
-                macro { Source::[variant.tag](ticket) -> meta if enabled { consume(ticket) } else { 0 } }
+                quote { Source::[variant.tag](ticket) -> meta if enabled { consume(ticket) } else { 0 } }
             }
         }))
     }

@@ -21,11 +21,11 @@ Use `--workspace` for all members or `-p NAME` for one. Incremental checks cache
 
 ### Inspecting macro calls
 
-`ril inspect . --pretty` includes a `macros` array when a file expands macros. Each entry records the call location, the referenced name, the definition when available, and any enclosing expansion frames. Inputs follow source order. Only strict inputs receive an `evaluation_order`, starting at 1. A `quote` input is checked without execution. An `inline` input executes only on a path that reaches its insertion.
+`ril inspect . --pretty` includes a `macros` array when a file expands macros. Each entry records the call location, the referenced name, the definition when available, and any enclosing expansion frames. Inputs follow source order. Only strict inputs receive an `evaluation_order`, starting at 1. A `quote` input carries syntax. Constructing it runs no host code. Each `quote[part]` places a fragment into the generated program, where ordinary control flow determines its execution count. Transparent forwarding preserves the original expression's source and position.
 
 Use `ril inspect . --include expansions --symbol example` to include generated code. The output can contain source literals. Use `--file` or `--at` to narrow the report. Locations always refer to authored files.
 
-In the language server, hover on a macro name for its signature and input modes. Completion, go to definition and find references use the macro namespace. Rename edits source identifiers and preserves explicit aliases, ordinary functions with the same spelling and literal text inside domain bodies.
+In the language server, hover on a template or generator name for its signature and input modes. Completion, go to definition and find references use the macro namespace. Rename edits source identifiers and preserves explicit aliases, ordinary functions with the same spelling and literal text inside domain bodies.
 
 ## `ril.toml`
 

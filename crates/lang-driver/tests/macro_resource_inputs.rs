@@ -6,11 +6,11 @@ use lang_test::{Stage, Unit};
 use std::fs;
 
 const SOURCE: &str = r#"
-macro fn read(body: Macro::Body) -> str {
-    match body {
-        macro { value {let input: str} } -> macro { input }
+quote fn read(body: Macro::Body) -> str {
+    quote[match body {
+        quote { value {let input: str} } -> quote { input }
         _ -> Meta::compile_error("expected a value")
-    }
+    }]
 }
 meta(Meta::assert(macro(read { value {Meta::embed_text("assets/site.txt")} }) == "one"))
 fn main() -> () {}
@@ -49,9 +49,9 @@ fn changed_file_inside_a_captured_host_expression_invalidates_the_check()
 
 const DYNAMIC: &str = r#"
 meta fn read(name: str) -> str { Meta::embed_text("assets/{name}.txt") }
-macro fn content() -> str {
+meta fn content() -> quote<str> {
     let text = read("site")
-    macro { text }
+    quote { text }
 }
 meta(Meta::assert(macro(content()) == "one"))
 fn main() -> () {}
@@ -177,7 +177,7 @@ pub meta let LABEL = Meta::embed_text("assets/{NAME}.txt")
 fn opaque_text_does_not_create_a_resource_dependency() -> Result<(), Box<dyn std::error::Error>> {
     let dir = package(
         r#"
-macro fn plain(text: Macro::Text) -> str { macro { text } }
+quote fn plain(text: Macro::Text) -> str { text }
 fn main() -> () { let _ = macro(plain { Meta::embed_text("assets/site.txt") }) }
 "#,
     )?;

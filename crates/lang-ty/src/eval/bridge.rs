@@ -24,6 +24,11 @@ enum StaticCaller {
 }
 
 impl TypedProgram {
+    /// Initial fuel for a root static evaluation in this program.
+    pub fn static_budget(&self) -> u64 {
+        self.staging.static_budget
+    }
+
     /// Evaluate the actual predicates on macro generics, using only ordinary
     /// static data. No callable or executable template crosses this boundary.
     pub fn template_constraints<const N: usize>(
@@ -145,7 +150,7 @@ impl TypedProgram {
         function: DefinitionId,
         arguments: Vec<Value>,
     ) -> Result<Value, Vec<Diagnostic>> {
-        let mut remaining = self.staging.static_budget;
+        let mut remaining = self.static_budget();
         self.evaluate_meta_function_metered(caller, function, arguments, &mut remaining)
     }
 
@@ -579,5 +584,30 @@ impl Checker<'_> {
             }
             Ok(())
         })
+    }
+}
+
+// Structural expansion checks concrete annotations in the declaration's
+// module. The temporary checker cannot publish a binding, fact or effect.
+impl TypedProgram {
+    pub fn template_alias_type(
+        &self,
+        owner: lang_source::span::FileId,
+        id: lang_syntax::syntax::TypeId,
+    ) -> Option<Ty> {
+        let mut checker = Checker::for_static_evaluation(self);
+        let mut env = Env::new(owner, self.hir.module_scope(owner));
+        env.ctx.phase = Phase::TypeEval;
+        let ty = checker.type_expr(&mut env, id);
+        (checker.diagnostics.is_empty() && !matches!(ty, Ty::Unknown)).then_some(ty)
+    }
+
+    pub fn template_accepts_value(&self, site: Span, ty: &Ty, value: &Value) -> bool {
+        let mut checker = Checker::for_static_evaluation(self);
+        let mut budget = Budget::new(checker.budget);
+        checker
+            .check_static_data(self, value, ty, site, &mut budget)
+            .is_ok()
+            && checker.diagnostics.is_empty()
     }
 }

@@ -140,7 +140,7 @@ impl DocReport {
                 let mut reexports = 0usize;
                 for item in &module.items {
                     match item.kind {
-                        "fn" | "meta fn" | "macro fn" | "with fn" | "op" => fns += 1,
+                        "fn" | "meta fn" | "quote fn" | "with fn" | "op" => fns += 1,
                         "type" | "type nom" | "type sum" | "type fn" => types += 1,
                         "eff" => effs += 1,
                         "reexport" => reexports += 1,
@@ -848,7 +848,11 @@ fn macro_item(
     visibility: &'static str,
 ) -> DocItem {
     DocItem {
-        kind: "macro fn",
+        kind: if definition.is_template {
+            "quote fn"
+        } else {
+            "meta fn"
+        },
         name: exposed_name.to_owned(),
         qualified: format!("{prefix}::{exposed_name}"),
         visibility,

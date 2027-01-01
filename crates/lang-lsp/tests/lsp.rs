@@ -2168,16 +2168,18 @@ fn macro_navigation_uses_call_paths_and_respects_sub_visibility() -> Result<(), 
     let text = concat!(
         "fn choose(value: int) -> int { value }\n",
         "-- Outer macro documentation.\n",
-        "macro fn choose(value: int) -> int { macro { value } }\n",
+        "quote fn choose(value: int) -> int { value }\n",
         "sub Helpers {\n",
         "    -- Nested macro documentation.\n",
-        "    pub macro fn choose(quote value: int) -> int { macro { body_only } }\n",
-        "    macro fn child_only() -> int { macro { 1 } }\n",
-        "    fn local() -> int { macro(choose(quote 3)) }\n",
+        "    pub quote fn choose(value: quote<int>) -> int { let body_only = quote[value]; body_only }\n",
+        "    quote fn child_only() -> int { 1 }\n",
+        "    fn local() -> int { macro(choose(quote(3))) }\n",
         "    fn outer() -> int { macro(Super::choose(3)) }\n",
         "}\n",
-        "fn demo() -> int { macro(Helpers::choose(quote 3)) }\n",
+        "fn demo() -> int { macro(Helpers::choose(quote(3))) }\n",
         "macro(choose) fn domain() -> int { choose }\n",
+        "quote fn uncalled(n: int) -> int { macro(choose(n)) }\n",
+        "meta fn generate(n: quote<int>) -> quote<int> { quote { macro(choose(quote[n])) } }\n",
     );
     let mut input =
         frame_lsp(&json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}));
@@ -2192,6 +2194,8 @@ fn macro_navigation_uses_call_paths_and_respects_sub_visibility() -> Result<(), 
         (7, "definition", 11, "cho"),
         (8, "completion", 10, "Helpers::ch"),
         (9, "documentSymbol", 10, "cho"),
+        (12, "definition", 12, "cho"),
+        (13, "definition", 13, "cho"),
     ] {
         let character = text
             .lines()
@@ -2204,7 +2208,7 @@ fn macro_navigation_uses_call_paths_and_respects_sub_visibility() -> Result<(), 
             "params": {"textDocument": {"uri": uri}, "position": {"line": line, "character": character}}
         })));
     }
-    let incomplete = text.replace("macro(Helpers::choose(quote 3))", "macro(Helpers::ch");
+    let incomplete = text.replace("macro(Helpers::choose(quote(3)))", "macro(Helpers::ch");
     input.extend(frame_lsp(&json!({"jsonrpc": "2.0", "method": "textDocument/didChange",
         "params": {"textDocument": {"uri": uri, "version": 2}, "contentChanges": [{"text": incomplete}]}})));
     input.extend(frame_lsp(&json!({
@@ -2231,12 +2235,12 @@ fn macro_navigation_uses_call_paths_and_respects_sub_visibility() -> Result<(), 
             .and_then(Value::as_str)
             .ok_or("missing hover")?;
         assert!(
-            hover.contains("macro fn choose") && hover.contains(expected),
+            hover.contains("quote fn choose") && hover.contains(expected),
             "{hover}"
         );
         assert!(!hover.contains("body_only"));
     }
-    for (id, line) in [(4, 5), (5, 2), (6, 5), (7, 2)] {
+    for (id, line) in [(4, 5), (5, 2), (6, 5), (7, 2), (12, 2), (13, 2)] {
         assert_eq!(
             result(id)?.pointer("/range/start/line"),
             Some(&json!(line)),
@@ -2253,13 +2257,18 @@ fn macro_navigation_uses_call_paths_and_respects_sub_visibility() -> Result<(), 
     assert_eq!(item.get("label"), Some(&json!("choose")));
     assert_eq!(
         item.get("detail"),
-        Some(&json!("pub macro fn choose(quote value: int) -> int"))
+        Some(&json!("pub quote fn choose(value: quote<int>) -> int"))
     );
     let symbols = result(9)?.as_array().ok_or("missing document symbols")?;
     assert!(
         symbols
             .iter()
-            .any(|symbol| symbol.get("detail") == Some(&json!("macro fn")))
+            .any(|symbol| symbol["name"] == "generate" && symbol["detail"] == "meta fn")
+    );
+    assert!(
+        symbols
+            .iter()
+            .any(|symbol| symbol.get("detail") == Some(&json!("quote fn")))
     );
     assert_eq!(
         result(10)?.pointer("/items/0/label"),
@@ -2322,9 +2331,9 @@ fn macro_tools_follow_real_imports_and_rename_only_authored_macro_names() -> Res
     std::fs::write(base.join("ril.toml"), "[package]\nname = \"demo\"\n")
         .map_err(|e| e.to_string())?;
     let helper = concat!(
-        "pub macro fn bump(value: int) -> int { macro { value + 1 } }\n",
+        "pub quote fn bump(value: int) -> int { value + 1 }\n",
         "pub fn bump(value: int) -> int { value }\n",
-        "macro fn sibling() -> int { macro { 1 } }\n",
+        "quote fn sibling() -> int { 1 }\n",
     );
     let main = concat!(
         "use pkg/helper\n",
@@ -2398,7 +2407,7 @@ fn macro_tools_follow_real_imports_and_rename_only_authored_macro_names() -> Res
         result(3)?
             .pointer("/contents/value")
             .and_then(Value::as_str)
-            .is_some_and(|text| text.contains("macro fn bump") && text.contains("strict"))
+            .is_some_and(|text| text.contains("quote fn bump") && text.contains("strict"))
     );
     assert!(
         result(4)?
@@ -2430,10 +2439,10 @@ fn macro_tools_follow_real_imports_and_rename_only_authored_macro_names() -> Res
 fn macro_expansion_preserves_editor_positions_and_hides_synthetic_bindings() -> Result<(), String> {
     let uri = "file:///workspace/pkg/after_macro.ril";
     let text = concat!(
-        "macro fn combine(left: int, right: int) -> int { macro { left + right } }\n",
-        "macro fn make(meta name: str) -> Macro::Declarations {\n",
+        "quote fn combine(left: int, right: int) -> int { left + right }\n",
+        "meta fn make(name: str) -> Macro::Declarations {\n",
         "    let id = Macro::identifier(name)\n",
-        "    macro { fn macro[id]() -> int { 42 } }\n",
+        "    quote { fn quote[id]() -> int { 42 } }\n",
         "}\n",
         "macro(make(\"created\"))\n",
         "fn demo() -> int {\n",
@@ -2495,7 +2504,7 @@ fn macro_expansion_preserves_editor_positions_and_hides_synthetic_bindings() -> 
     assert!(
         result(4)?["signatures"][0]["label"]
             .as_str()
-            .is_some_and(|value| value.contains("macro fn combine"))
+            .is_some_and(|value| value.contains("quote fn combine"))
     );
     assert!(result(5)?.is_null() && result(6)?.is_null());
     assert_eq!(result(7)?["range"]["start"]["line"], 7);

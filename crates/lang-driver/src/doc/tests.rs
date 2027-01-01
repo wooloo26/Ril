@@ -16,18 +16,21 @@ fn macro_signatures_are_public_searchable_and_distinct_from_functions() -> Resul
         &entry,
         r"pub fn inspect(value: int) -> int { value }
 -- Inspect syntax without running the input.
-pub macro fn inspect(quote value: int) -> str { macro { hidden_body } }
-macro fn hidden() -> int { macro { 1 } }
+pub quote fn inspect(value: quote<int>) -> str {
+    quote[{ let hidden_body = value.view.source; quote(hidden_body) }]
+}
+quote fn hidden() -> int { 1 }
+pub meta fn generate(value: quote<int>) -> quote<int> { quote { quote[value] + 1 } }
 pub use pkg/helpers::each as repeat
 ",
     )
     .map_err(|error| error.to_string())?;
     fs::write(
         folder.join("helpers.ril"),
-        r"pub macro fn each<Element, Fragment>(
-    meta elements: []Element,
-    generate: macro fn(meta Element) -> Fragment,
-) -> Fragment { macro { hidden_body } }
+        r"pub quote fn each<Element>(
+    value: Element,
+    meta generate: fn(quote<Element>) -> quote<Element>,
+) -> Element { quote[generate(quote(value))] }
 ",
     )
     .map_err(|error| error.to_string())?;
@@ -40,11 +43,11 @@ pub use pkg/helpers::each as repeat
     let items = &report.modules.first().ok_or("missing module")?.items;
     let definition = items
         .iter()
-        .find(|item| item.qualified == "Examples::inspect" && item.kind == "macro fn")
+        .find(|item| item.qualified == "Examples::inspect" && item.kind == "quote fn")
         .ok_or("missing macro declaration")?;
     assert_eq!(
         definition.signature,
-        "pub macro fn inspect(quote value: int) -> str"
+        "pub quote fn inspect(value: quote<int>) -> str"
     );
     assert_eq!(
         definition.doc.as_deref(),
@@ -56,12 +59,14 @@ pub use pkg/helpers::each as repeat
             .any(|item| item.name == "inspect" && item.kind == "fn")
     );
     assert!(items.iter().all(|item| item.name != "hidden"));
+    assert!(items.iter().any(|item| item.kind == "meta fn"
+        && item.signature == "pub meta fn generate(value: quote<int>) -> quote<int>"));
     assert!(!report.to_text(false, true).contains("hidden_body"));
     let matches = build_path_doc(
         &compiler,
         &entry,
         &DocQuery {
-            search: Some("generate: macro fn".to_owned()),
+            search: Some("generate: fn".to_owned()),
             ..query
         },
     )?;
@@ -75,7 +80,7 @@ pub use pkg/helpers::each as repeat
         return Err("expected a single macro result".to_owned());
     };
     assert_eq!(item.qualified, "Examples::repeat");
-    assert_eq!(item.kind, "macro fn");
+    assert_eq!(item.kind, "quote fn");
     Ok(())
 }
 
@@ -94,15 +99,15 @@ fn generated_public_api_is_visible_in_docs_and_no_gc_queries() -> Result<(), Str
     fs::write(&entry, "pub use pkg/helper::answer as get_answer\n").map_err(|e| e.to_string())?;
     fs::write(
         &helper,
-        r#"pub macro fn publish(meta name: str, meta type_name: str) -> Macro::Declarations {
+        r#"pub meta fn publish(name: str, type_name: str) -> Macro::Declarations {
     let id = Macro::identifier(name)
     let label = Macro::identifier(type_name)
-    macro {
-        pub type macro[label] = .{ count: int }
-        pub fn macro[id]() -> int { 42 }
+    quote {
+        pub type quote[label] = .{ count: int }
+        pub fn quote[id]() -> int { 42 }
     }
 }
-macro(publish("answer", "Counter"))
+pub macro(publish("answer", "Counter"))
 -- Ordinary API after a generated declaration.
 pub fn after() -> int { answer() }
 "#,
@@ -124,7 +129,7 @@ pub fn after() -> int { answer() }
     assert!(
         items
             .iter()
-            .any(|item| item.name == "publish" && item.kind == "macro fn")
+            .any(|item| item.name == "publish" && item.kind == "meta fn")
     );
     assert!(items.iter().any(|item| item.name == "after"
         && item.doc.as_deref() == Some("Ordinary API after a generated declaration.")));
@@ -164,7 +169,7 @@ fn body_only_expansion_does_not_shift_filtered_documentation() -> Result<(), Str
     let entry = directory.path().join("simple.ril");
     fs::write(
         &entry,
-        r#"macro fn increment(value: int) -> int { macro { value + 1 } }
+        r#"quote fn increment(value: int) -> int { value + 1 }
 pub fn before() -> int { macro(increment(41)) }
 pub fn after() -> int { before() }
 "#,

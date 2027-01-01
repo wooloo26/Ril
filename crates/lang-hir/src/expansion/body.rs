@@ -1,6 +1,6 @@
 //! Match structured macro input without reparsing domain text as Ril.
 //! Capture only complete groups requested by the selected pattern.
-use super::{File, Origin, Writer, blocks::Block};
+use super::{File, Origin, Writer};
 use lang_source::{
     diag::{Code, Diagnostic},
     span::Span,
@@ -14,7 +14,6 @@ use lang_syntax::{
 #[derive(Default)]
 pub(super) struct Captures {
     pub inputs: Vec<Input>,
-    pub blocks: Vec<Block>,
     pub groups: Vec<(String, Vec<TokenTree>)>,
 }
 
@@ -35,13 +34,17 @@ fn trim_lines(mut content: &[TokenTree]) -> &[TokenTree] {
     content
 }
 
-fn binder(file: &File, pattern: &TokenGroup) -> Result<Option<(Token, Span)>, Diagnostic> {
-    let mut tokens = trim_lines(&pattern.content);
-    if let [TokenTree::Token(quote), rest @ ..] = tokens
-        && quote.text(file.source()) == "quote"
-    {
-        tokens = trim_lines(rest);
-    }
+fn quoted(group: &TokenGroup) -> Option<&TokenGroup> {
+    let [TokenTree::Token(keyword), TokenTree::Group(inner)] = trim_lines(&group.content) else {
+        return None;
+    };
+    (keyword.kind == Kind::Keyword(Kw::Quote)
+        && matches!(inner.open.kind, Kind::LParen | Kind::LBrace))
+    .then_some(inner)
+}
+
+fn binder(pattern: &TokenGroup) -> Result<Option<(Token, Span)>, Diagnostic> {
+    let tokens = trim_lines(&pattern.content);
     let [TokenTree::Token(keyword), rest @ ..] = tokens else {
         return Ok(None);
     };
@@ -62,7 +65,7 @@ fn binder(file: &File, pattern: &TokenGroup) -> Result<Option<(Token, Span)>, Di
             "expected a name and input type",
         ));
     }
-    let span = Span::new(file.id, colon.span.end, pattern.close.span.start);
+    let span = Span::new(colon.span.file, colon.span.end, pattern.close.span.start);
     Ok(Some((*name, span)))
 }
 
@@ -108,26 +111,18 @@ fn matches_body(
             (TokenTree::Group(expected), TokenTree::Group(group))
                 if expected.open.kind == group.open.kind =>
             {
-                let quoted = matches!(trim_lines(&expected.content).first(),
-                    Some(TokenTree::Token(token)) if token.text(file.source()) == "quote");
-                if let Some((name, ty)) = binder(file, expected)? {
-                    if trim_lines(&group.content).is_empty() {
-                        return Err(Diagnostic::error(
-                            Code::E0120,
-                            group.span(),
-                            "expected a host expression",
-                        ));
+                let pattern_input = quoted(expected);
+                if expected.open.kind == Kind::LBrace
+                    && let Some((name, ty)) = binder(pattern_input.unwrap_or(expected))?
+                {
+                    let value = quoted(group);
+                    if pattern_input.is_some() != value.is_some() {
+                        return Ok(false);
                     }
-                    match group.open.kind {
-                        Kind::LBrace => {
-                            let mut content = trim_lines(&group.content);
-                            let granted = matches!(content.first(), Some(TokenTree::Token(token)) if token.text(file.source()) == "quote" && content.len() > 1);
-                            if granted != quoted {
-                                return Ok(false);
-                            }
-                            if quoted {
-                                content = trim_lines(content.get(1..).unwrap_or_default());
-                            }
+                    let expression = match value {
+                        Some(inner) if inner.open.kind == Kind::LBrace => inner.span(),
+                        _ => {
+                            let content = trim_lines(&value.unwrap_or(group).content);
                             let (Some(first), Some(last)) = (content.first(), content.last())
                             else {
                                 return Err(Diagnostic::error(
@@ -136,40 +131,16 @@ fn matches_body(
                                     "expected a host expression",
                                 ));
                             };
-                            captures.inputs.push(Input {
-                                name: name.span,
-                                ty,
-                                expression: first.span().join(last.span()),
-                                quoted,
-                                context: 0,
-                            });
+                            first.span().join(last.span())
                         }
-                        Kind::LBracket if !quoted => {
-                            let before = file.tokens().partition_point(|token| {
-                                token.span.start < expected.open.span.start
-                            });
-                            if !matches!(before.checked_sub(1).and_then(|index|file.tokens().get(index)),Some(token) if token.kind==Kind::Keyword(Kw::Macro))
-                            {
-                                return Err(Diagnostic::error(
-                                    Code::E0405,
-                                    expected.span(),
-                                    "an inline pattern requires macro[let name: Type]",
-                                ));
-                            }
-                            captures.blocks.push(Block::expression(
-                                name.text(file.source()),
-                                ty,
-                                group.contents_span(),
-                            ));
-                        }
-                        _ => {
-                            return Err(Diagnostic::error(
-                                Code::E0120,
-                                expected.span(),
-                                "expected a brace or inline input",
-                            ));
-                        }
-                    }
+                    };
+                    captures.inputs.push(Input {
+                        name: name.span,
+                        ty,
+                        expression,
+                        quoted: value.is_some(),
+                        context: 0,
+                    });
                 } else if !matches_body(file, &expected.content, &group.content, captures)? {
                     return Ok(false);
                 }
@@ -215,7 +186,6 @@ impl Captures {
             .inputs
             .iter()
             .map(|slot| slot.name(file))
-            .chain(captures.blocks.iter().map(Block::name))
             .chain(captures.groups.iter().map(|(name, _)| name.as_str()))
         {
             if !names.insert(key) {

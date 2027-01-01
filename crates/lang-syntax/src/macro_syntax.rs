@@ -27,11 +27,46 @@ pub enum MacroPosition {
     Pattern,
 }
 impl MacroPosition {
+    pub fn from_type_name(name: &str) -> Option<Self> {
+        match name {
+            "Arms" => Some(Self::MatchArms),
+            "Variants" => Some(Self::Variants),
+            "ForeignFunctions" => Some(Self::ForeignFunctions),
+            "Statements" => Some(Self::Statements),
+            "Declarations" => Some(Self::Declarations),
+            "RecordFields" => Some(Self::RecordFields),
+            "RecordValues" => Some(Self::RecordValues),
+            "TupleTypes" => Some(Self::TupleTypes),
+            "TupleValues" => Some(Self::TupleValues),
+            "Type" => Some(Self::Type),
+            "Pattern" => Some(Self::Pattern),
+            _ => None,
+        }
+    }
+
     pub fn comma_separated(self) -> bool {
         matches!(
             self,
             Self::RecordFields | Self::RecordValues | Self::TupleTypes | Self::TupleValues
         )
+    }
+}
+
+/// A structural type describes the insertion position and its contract.
+/// An actual fragment and its lexical bindings stay with the expander.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FragmentKind {
+    Expression,
+    Position(MacroPosition),
+}
+
+impl FragmentKind {
+    pub const fn arity(self) -> usize {
+        match self {
+            Self::Expression => 1,
+            Self::Position(MacroPosition::MatchArms) => 2,
+            Self::Position(_) => 0,
+        }
     }
 }
 
@@ -246,6 +281,9 @@ pub struct MacroParameter {
 
 #[derive(Clone, Debug)]
 pub struct MacroDefinition {
+    /// A quote function supplies its template directly. A static function
+    /// producing structure computes its result in the static environment.
+    pub is_template: bool,
     pub name: Name,
     pub generics: Vec<GenericParam>,
     pub parameters: Vec<MacroParameter>,

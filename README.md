@@ -117,11 +117,15 @@ pub fn describe<T>(x: T) -> str {
 
 ## Templates and bit layouts
 
-A macro takes a piece of the program and generates ordinary Ril. Its arguments run once in source order. The template can reuse a value without repeating a call or its effects. The result goes through the same type, access and effect checks as a handwritten expression.
+A `quote fn` declares a template. Use `macro(...)` to expand it into ordinary Ril. Strict arguments run once in source order. A quoted argument carries code that runs wherever the template inserts it. The result goes through the same type, access and effect checks as a handwritten expression.
 
 ```ril
-macro fn twice(value: int) -> (int, int) {
-    macro { (value, value) }
+quote fn twice(value: int) -> (int, int) {
+    (value, value)
+}
+
+quote fn cached(value: ?int, fallback: quote<int>) -> int {
+    value ?? quote[fallback]
 }
 
 macro(bits) fn header(byte: U8) @no(gc) -> (0..2, 0..8, 0..16) {
@@ -129,6 +133,7 @@ macro(bits) fn header(byte: U8) @no(gc) -> (0..2, 0..8, 0..16) {
 }
 
 let _: (int, int) = macro(twice(21 + 21))
+let _: int = macro(cached(None, quote(21 + 21)))
 let _: bool = header(0xb5) == (1, 3, 5)
 let _: int = macro(bits { integer shift_right {-3} 1 })
 ```

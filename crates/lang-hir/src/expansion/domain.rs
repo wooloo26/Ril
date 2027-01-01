@@ -364,7 +364,7 @@ fn emit_probe(
     }
     // An unexpanded template has unknown type during partial analysis.
     // Unlike a hole, it does not cut off subsequent control flow.
-    writer.push(Kind::Keyword(Kw::Macro), "macro", false, generated);
+    writer.push(Kind::Keyword(Kw::Quote), "quote", false, generated);
     writer.punctuation(Kind::LBrace, generated);
     writer.punctuation(Kind::RBrace, generated);
     writer.punctuation(Kind::RBrace, generated);

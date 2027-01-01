@@ -377,6 +377,6 @@ pub meta fn plan(view: View) -> Plan {
 }
 
 -- Applies the fixed-width layout planner to the strict inputs of one invocation.
-pub macro fn bits(site: Macro::Call) -> Output<{ plan(site.view).limits }> {
-    Macro::layout(plan(site.view))
+pub quote fn bits(site: Macro::Call) -> Output<{ plan(site.view).limits }> {
+    quote[Macro::layout(plan(site.view))]
 }

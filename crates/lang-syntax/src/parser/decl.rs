@@ -165,7 +165,7 @@ impl Parser<'_> {
         let is_linear_type = type_modifier == Some(ContextualTypeModifier::Linear);
         let is_type_decl = self.is("type") || is_linear_type;
         let is_with_fn = self.is("with") && self.is_fn_decl_start_at(self.pos + 1);
-        let is_macro = self.is("macro") && self.next_text() == "fn";
+        let is_macro = self.is("quote") && self.next_text() == "fn";
         let function_macro = self.function_macro_prefix()?;
         let is_fn_decl = self.is_fn_decl_start_at(self.pos);
         let declaration = is_macro
@@ -222,75 +222,86 @@ impl Parser<'_> {
                     "use `where <invariant>` or local `type` declarations in a loop `where` clause",
                 ));
         }
-        let kind = match self.text() {
-            "macro" if is_macro => {
-                if !matches!(context, Context::Module | Context::Sub | Context::Snippet) {
-                    return Err(self.unexpected("macro definitions belong at module or sub level"));
+        let kind = if meta
+            && self.is("fn")
+            && matches!(context, Context::Module | Context::Sub | Context::Snippet)
+            && let Some(definition) = self.structural_function()
+        {
+            StmtKind::Macro(Box::new(definition))
+        } else {
+            match self.text() {
+                "quote" if is_macro => {
+                    if !matches!(context, Context::Module | Context::Sub | Context::Snippet) {
+                        return Err(
+                            self.unexpected("macro definitions belong at module or sub level")
+                        );
+                    }
+                    StmtKind::Macro(Box::new(self.macro_definition(true)?))
                 }
-                StmtKind::Macro(Box::new(self.macro_definition()?))
-            }
-            "with" if is_with_fn => {
-                if meta {
-                    return Err(self.error(
-                        Code::E0120,
-                        start,
-                        "'with fn' cannot be combined with 'meta'",
-                    ));
+                "with" if is_with_fn => {
+                    if meta {
+                        return Err(self.error(
+                            Code::E0120,
+                            start,
+                            "'with fn' cannot be combined with 'meta'",
+                        ));
+                    }
+                    self.bump();
+                    let write_mode = self.parse_fn_write_mode()?;
+                    if self.next_text() == "main" {
+                        return Err(self.error(
+                            Code::E0904,
+                            start,
+                            "main must be an ordinary function in the executable root",
+                        ));
+                    }
+                    StmtKind::Function(Box::new(
+                        self.function(false, false, true, write_mode, None)?,
+                    ))
                 }
-                self.bump();
-                let write_mode = self.parse_fn_write_mode()?;
-                if self.next_text() == "main" {
-                    return Err(self.error(
-                        Code::E0904,
-                        start,
-                        "main must be an ordinary function in the executable root",
-                    ));
+                _ if is_fn_decl => {
+                    let write_mode = self.parse_fn_write_mode()?;
+                    if self.next_text() == "main"
+                        && (meta
+                            || write_mode != Mode::Plain
+                            || context == Context::Sub
+                            || context == Context::Module && self.kind != FileKind::Executable)
+                    {
+                        return Err(self.error(
+                            Code::E0904,
+                            start,
+                            "main must be an ordinary function in the executable root",
+                        ));
+                    }
+                    StmtKind::Function(Box::new(self.function(
+                        meta,
+                        false,
+                        false,
+                        write_mode,
+                        function_macro,
+                    )?))
                 }
-                StmtKind::Function(Box::new(
-                    self.function(false, false, true, write_mode, None)?,
-                ))
-            }
-            _ if is_fn_decl => {
-                let write_mode = self.parse_fn_write_mode()?;
-                if self.next_text() == "main"
-                    && (meta
-                        || write_mode != Mode::Plain
-                        || context == Context::Sub
-                        || context == Context::Module && self.kind != FileKind::Executable)
+                "type" => StmtKind::Type(Box::new(self.type_decl(false)?)),
+                "linear" if is_linear_type => {
+                    self.bump();
+                    StmtKind::Type(Box::new(self.type_decl(true)?))
+                }
+                "sub" => {
+                    self.bump();
+                    let name = self.name(Some(Word::Pascal), false)?;
+                    self.open("{", "}", Layout::Block)?;
+                    let items = self.sequence(Some("}"), Context::Sub)?;
+                    self.close("}")?;
+                    StmtKind::Sub { name, items }
+                }
+                "@" if self.peek_token(1).is_some_and(|t| {
+                    t.tight_left
+                        && t.kind == Kind::Ident(IdentKind::Value)
+                        && t.text(self.file) == "no"
+                }) =>
                 {
-                    return Err(self.error(
-                        Code::E0904,
-                        start,
-                        "main must be an ordinary function in the executable root",
-                    ));
-                }
-                StmtKind::Function(Box::new(self.function(
-                    meta,
-                    false,
-                    false,
-                    write_mode,
-                    function_macro,
-                )?))
-            }
-            "type" => StmtKind::Type(Box::new(self.type_decl(false)?)),
-            "linear" if is_linear_type => {
-                self.bump();
-                StmtKind::Type(Box::new(self.type_decl(true)?))
-            }
-            "sub" => {
-                self.bump();
-                let name = self.name(Some(Word::Pascal), false)?;
-                self.open("{", "}", Layout::Block)?;
-                let items = self.sequence(Some("}"), Context::Sub)?;
-                self.close("}")?;
-                StmtKind::Sub { name, items }
-            }
-            "@" if self.peek_token(1).is_some_and(|t| {
-                t.tight_left && t.kind == Kind::Ident(IdentKind::Value) && t.text(self.file) == "no"
-            }) =>
-            {
-                if !matches!(context, Context::Module | Context::Sub | Context::Snippet) {
-                    return Err(self
+                    if !matches!(context, Context::Module | Context::Sub | Context::Snippet) {
+                        return Err(self
                         .error(
                             Code::E0120,
                             start,
@@ -299,155 +310,162 @@ impl Parser<'_> {
                         .with_help(
                             "move `@no(...)` to the top of the file or `sub` block, or attach it to a function signature",
                         ));
-                }
-                if visibility != Visibility::Private || meta {
-                    return Err(self.error(
-                        Code::E0120,
-                        start,
-                        "visibility and meta modifiers cannot be applied to '@no(...)'",
-                    ));
-                }
-                let mut forbids = Vec::new();
-                loop {
-                    let at_span = self.bump().span;
-                    self.parse_no_clause(at_span, &mut forbids)?;
-                    if self.is("@")
-                        && self.peek_token(1).is_some_and(|t| {
-                            t.tight_left
-                                && t.kind == Kind::Ident(IdentKind::Value)
-                                && t.text(self.file) == "no"
-                        })
-                    {
-                        continue;
                     }
-                    break;
-                }
-                StmtKind::ModuleForbids(forbids)
-            }
-            "eff" => self.effect()?,
-            "ffi" => {
-                if meta {
-                    return Err(self.error(
-                        Code::E0120,
-                        start,
-                        "meta modifier cannot be applied to an 'ffi' block",
-                    ));
-                }
-                if !matches!(context, Context::Module | Context::Sub | Context::Snippet) {
-                    return Err(self.error(
-                        Code::E0120,
-                        start,
-                        "'ffi' declaration is only allowed at module or sub top level",
-                    ));
-                }
-                self.ffi_block()?
-            }
-            "use" => StmtKind::Import(self.import()?),
-            "let" | "var" => self.binding(meta, top)?,
-            "defer" if !top => {
-                self.bump();
-                let guarded = self.tight_kind(Kind::Question);
-                if guarded {
-                    self.bump();
-                }
-                let target = if guarded
-                    && self.current().kind == Kind::Ident(IdentKind::Value)
-                    && self.next_text() == "{"
-                {
-                    Some(self.name(Some(Word::Value), false)?)
-                } else {
-                    None
-                };
-                let body = if self.is("{") {
-                    self.block()?
-                } else {
-                    self.expr()?
-                };
-                if guarded
-                    && target.is_none()
-                    && matches!(self.ast.expr(body).value, crate::syntax::Expr::Block { .. })
-                {
-                    return Err(self.error(
-                        Code::E0120,
-                        self.ast.expr(body).span,
-                        "a 'defer?' block requires a target binding before '{'",
-                    ));
-                }
-                StmtKind::Defer {
-                    guarded,
-                    target,
-                    body,
-                }
-            }
-            "with" if !top => {
-                self.bump();
-                let mut look = self.lookahead();
-                look.skip_newlines();
-                if look.kind() == Some(Kind::LBrace) {
-                    self.skip_lines();
-                    self.open("{", "}", Layout::Block)?;
-                    self.separators();
-                    let mut handlers = Vec::new();
-                    while !self.is("}") {
-                        if !self.is_handler_arm() {
-                            return Err(self.unexpected("expected a handler arm in 'with { ... }'"));
-                        }
-                        handlers.push(self.handler()?);
-                        if !self.separators() {
-                            break;
-                        }
-                    }
-                    if handlers.is_empty() {
-                        return Err(
-                            self.unexpected("expected at least one handler arm in 'with { ... }'")
-                        );
-                    }
-                    self.close("}")?;
-                    StmtKind::With(handlers)
-                } else if self.is_handler_arm() {
-                    StmtKind::With(vec![self.handler()?])
-                } else {
-                    let call = self.expression(
-                        2,
-                        super::expr::ExprContext {
-                            stop_at_as: true,
-                            ..super::expr::ExprContext::default()
-                        },
-                    )?;
-                    let target_expr = match &self.ast.expr(call).value {
-                        crate::syntax::Expr::Unary { op, value } if op.value == "^" => *value,
-                        _ => call,
-                    };
-                    if !matches!(
-                        self.ast.expr(target_expr).value,
-                        crate::syntax::Expr::Call { .. }
-                    ) {
+                    if visibility != Visibility::Private || meta {
                         return Err(self.error(
+                            Code::E0120,
+                            start,
+                            "visibility and meta modifiers cannot be applied to '@no(...)'",
+                        ));
+                    }
+                    let mut forbids = Vec::new();
+                    loop {
+                        let at_span = self.bump().span;
+                        self.parse_no_clause(at_span, &mut forbids)?;
+                        if self.is("@")
+                            && self.peek_token(1).is_some_and(|t| {
+                                t.tight_left
+                                    && t.kind == Kind::Ident(IdentKind::Value)
+                                    && t.text(self.file) == "no"
+                            })
+                        {
+                            continue;
+                        }
+                        break;
+                    }
+                    StmtKind::ModuleForbids(forbids)
+                }
+                "eff" => self.effect()?,
+                "ffi" => {
+                    if meta {
+                        return Err(self.error(
+                            Code::E0120,
+                            start,
+                            "meta modifier cannot be applied to an 'ffi' block",
+                        ));
+                    }
+                    if !matches!(context, Context::Module | Context::Sub | Context::Snippet) {
+                        return Err(self.error(
+                            Code::E0120,
+                            start,
+                            "'ffi' declaration is only allowed at module or sub top level",
+                        ));
+                    }
+                    self.ffi_block()?
+                }
+                "use" => StmtKind::Import(self.import()?),
+                "let" | "var" => self.binding(meta, top)?,
+                "defer" if !top => {
+                    self.bump();
+                    let guarded = self.tight_kind(Kind::Question);
+                    if guarded {
+                        self.bump();
+                    }
+                    let target = if guarded
+                        && self.current().kind == Kind::Ident(IdentKind::Value)
+                        && self.next_text() == "{"
+                    {
+                        Some(self.name(Some(Word::Value), false)?)
+                    } else {
+                        None
+                    };
+                    let body = if self.is("{") {
+                        self.block()?
+                    } else {
+                        self.expr()?
+                    };
+                    if guarded
+                        && target.is_none()
+                        && matches!(self.ast.expr(body).value, crate::syntax::Expr::Block { .. })
+                    {
+                        return Err(self.error(
+                            Code::E0120,
+                            self.ast.expr(body).span,
+                            "a 'defer?' block requires a target binding before '{'",
+                        ));
+                    }
+                    StmtKind::Defer {
+                        guarded,
+                        target,
+                        body,
+                    }
+                }
+                "with" if !top => {
+                    self.bump();
+                    let mut look = self.lookahead();
+                    look.skip_newlines();
+                    if look.kind() == Some(Kind::LBrace) {
+                        self.skip_lines();
+                        self.open("{", "}", Layout::Block)?;
+                        self.separators();
+                        let mut handlers = Vec::new();
+                        while !self.is("}") {
+                            if !self.is_handler_arm() {
+                                return Err(
+                                    self.unexpected("expected a handler arm in 'with { ... }'")
+                                );
+                            }
+                            handlers.push(self.handler()?);
+                            if !self.separators() {
+                                break;
+                            }
+                        }
+                        if handlers.is_empty() {
+                            return Err(self.unexpected(
+                                "expected at least one handler arm in 'with { ... }'",
+                            ));
+                        }
+                        self.close("}")?;
+                        StmtKind::With(handlers)
+                    } else if self.is_handler_arm() {
+                        StmtKind::With(vec![self.handler()?])
+                    } else {
+                        let call = self.expression(
+                            2,
+                            super::expr::ExprContext {
+                                stop_at_as: true,
+                                ..super::expr::ExprContext::default()
+                            },
+                        )?;
+                        let target_expr = match &self.ast.expr(call).value {
+                            crate::syntax::Expr::Unary { op, value } if op.value == "^" => *value,
+                            _ => call,
+                        };
+                        if !matches!(
+                            self.ast.expr(target_expr).value,
+                            crate::syntax::Expr::Call { .. }
+                        ) {
+                            return Err(self.error(
                             Code::E0120,
                             self.ast.expr(call).span,
                             "with statement requires explicit call parentheses (e.g. 'with Io::host()')",
                         ));
+                        }
+                        self.continue_lines(|rest| {
+                            rest.first()
+                                .is_some_and(|t| t.kind == Kind::Keyword(Kw::As))
+                        });
+                        let binding = if self.eat("as") {
+                            self.skip_lines();
+                            Some(self.pattern_for_with()?)
+                        } else {
+                            None
+                        };
+                        StmtKind::WithCall { call, binding }
                     }
-                    self.continue_lines(|rest| {
-                        rest.first()
-                            .is_some_and(|t| t.kind == Kind::Keyword(Kw::As))
-                    });
-                    let binding = if self.eat("as") {
-                        self.skip_lines();
-                        Some(self.pattern_for_with()?)
-                    } else {
-                        None
-                    };
-                    StmtKind::WithCall { call, binding }
                 }
+                "meta" | "macro"
+                    if top
+                        && (visibility == Visibility::Private || self.is("macro"))
+                        && attrs.is_empty() =>
+                {
+                    StmtKind::Expr(self.atom(super::expr::ExprContext::default())?)
+                }
+                _ if !top && visibility == Visibility::Private && attrs.is_empty() => {
+                    StmtKind::Expr(self.expr()?)
+                }
+                _ => return Err(self.unexpected("expected a declaration")),
             }
-            "meta" | "macro" if top && visibility == Visibility::Private && attrs.is_empty() => {
-                StmtKind::Expr(self.atom(super::expr::ExprContext::default())?)
-            }
-            _ if !top && visibility == Visibility::Private && attrs.is_empty() => {
-                StmtKind::Expr(self.expr()?)
-            }
-            _ => return Err(self.unexpected("expected a declaration")),
         };
         if !attrs.is_empty()
             && (matches!(

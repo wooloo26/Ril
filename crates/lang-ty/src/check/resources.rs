@@ -6,7 +6,6 @@ use std::collections::{BTreeMap, HashSet};
 use lang_hir::{DefinitionId, File, Intrinsic, Program};
 use lang_source::span::{FileId, Span};
 use lang_syntax::{
-    macro_syntax::MacroExpression,
     parser::{self, FileKind},
     syntax::{Ast, Expr, Pattern, StmtKind, Visibility},
 };
@@ -105,9 +104,11 @@ fn templates(hir: &Program, file: &File, edges: &mut References, reads: &mut Vec
         };
         // Direct calls in the generator and free names in the returned
         // template share the definition's lexical scope.
-        let implementation = bindings(&body);
-        let mut collect = |tree: &Ast, opaque: &[Span]| {
-            let local = bindings(tree);
+        let mut locals: BTreeMap<String, Vec<std::ops::Range<usize>>> = BTreeMap::new();
+        parser::visit_macro_syntax(file.source(), &body, |tree, opaque| {
+            for (name, ranges) in bindings(tree) {
+                locals.entry(name.to_owned()).or_default().extend(ranges);
+            }
             let mut targets = BTreeMap::new();
             for node in tree.expressions() {
                 let Expr::Path(path) = &node.value else {
@@ -124,10 +125,8 @@ fn templates(hir: &Program, file: &File, edges: &mut References, reads: &mut Vec
                     || opaque
                         .iter()
                         .any(|span| span.start <= node.span.start && node.span.end <= span.end)
-                    || [&implementation, &local].iter().any(|scope| {
-                        scope.get(head.as_str()).is_some_and(|ranges| {
-                            ranges.iter().any(|range| range.contains(&node.span.start))
-                        })
+                    || locals.get(head.as_str()).is_some_and(|ranges| {
+                        ranges.iter().any(|range| range.contains(&node.span.start))
                     })
                 {
                     continue;
@@ -141,20 +140,7 @@ fn templates(hir: &Program, file: &File, edges: &mut References, reads: &mut Vec
                 }
             }
             literal_reads(hir, tree, |path| targets.get(&path.span).copied(), reads);
-        };
-        let opaque = parser::opaque_macro_inputs(&body);
-        collect(&body, &opaque);
-        for node in body.expressions() {
-            if let Expr::Macro(expression) = &node.value
-                && let MacroExpression::Template(group) = expression.as_ref()
-                && !opaque
-                    .iter()
-                    .any(|span| span.start <= node.span.start && node.span.end <= span.end)
-                && let Ok(template) = parser::parse_macro_group(file.source(), group)
-            {
-                collect(&template, &parser::opaque_macro_inputs(&template));
-            }
-        }
+        });
     }
 }
 

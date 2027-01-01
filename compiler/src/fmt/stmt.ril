@@ -351,7 +351,7 @@ pkg fn print_stmt(id: StmtId) @Fmt -> DocId {
             }
             Context::concat(ref segs)
         }
-        StmtKind::ExprStmt(expr_id) -> FmtExpr::print_expr(expr_id)
+        StmtKind::ExprStmt(expr_id) -> Context::concat([vis, FmtExpr::print_expr(expr_id)])
         StmtKind::Error -> Context::raw_text(Tokens::raw_slice(Fmt::source(), stmt_span))
     }
     Array::push(mut parts, body)

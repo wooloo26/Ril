@@ -3,7 +3,7 @@
 //! closures, compiler identities or access permissions.
 use crate::{DefinitionId, File, Program};
 use lang_source::{diag::Diagnostic, span::Span};
-use lang_syntax::syntax::Path;
+use lang_syntax::syntax::{Path, TypeId};
 use num_bigint::BigInt;
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -20,8 +20,16 @@ type Handler = dyn Fn(Span, &Path, Vec<TemplateData>, &mut u64) -> Result<Templa
     + Send
     + Sync;
 
+/// Keep ordinary type identity at the same boundary as static evaluation.
+/// The caller's arena is supplied explicitly since imports are expanded into
+/// it and their TypeIds are not indices in the provisional program.
+pub trait TemplateTypes: Send + Sync {
+    fn same_input(&self, file: &File, actual: TypeId, expected: TypeId) -> Option<bool>;
+    fn accepts_data(&self, file: &File, expected: TypeId, value: &TemplateData) -> Option<bool>;
+}
+
 #[derive(Clone)]
-pub(crate) struct StaticEvaluator(pub Arc<Handler>);
+pub(crate) struct StaticEvaluator(pub Arc<Handler>, pub Arc<dyn TemplateTypes>);
 
 impl std::fmt::Debug for StaticEvaluator {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -32,12 +40,13 @@ impl std::fmt::Debug for StaticEvaluator {
 impl File {
     pub fn bind_static_evaluator(
         &mut self,
+        types: impl TemplateTypes + 'static,
         evaluate: impl Fn(Span, &Path, Vec<TemplateData>, &mut u64) -> Result<TemplateData, Diagnostic>
         + Send
         + Sync
         + 'static,
     ) {
-        self.static_evaluator = Some(StaticEvaluator(Arc::new(evaluate)));
+        self.static_evaluator = Some(StaticEvaluator(Arc::new(evaluate), Arc::new(types)));
     }
 }
 

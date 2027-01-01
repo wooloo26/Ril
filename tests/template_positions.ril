@@ -5,12 +5,10 @@
 use std/test::assert
 
 -- @case statement_sequence_has_scoped_bindings_and_one_input_evaluation run-pass backend=both
-macro fn check_value(value: int) -> Macro::Statements {
-    macro {
+quote fn check_value(value: int) -> Macro::Statements {
         let next = value + 1
         if next != 8 { panic("bad input") }
     }
-}
 
 mut fn read(mut seen: []int) -> int {
     Array::push(mut seen, 7)
@@ -25,24 +23,24 @@ fn main() -> () {
 }
 
 -- @case statement_sequence_does_not_replace_an_expression compile-fail E0301
-macro fn initialize() -> Macro::Statements { macro { let value = 2 } }
+quote fn initialize() -> Macro::Statements { let value = 2 }
 fn bad() -> () {
     let value = macro(initialize())
 }
 
 -- @case ordinary_expression_macro_may_be_the_block_tail run-pass backend=both
-macro fn answer() -> int { macro { 42 } }
+quote fn answer() -> int { 42 }
 fn answer_value() -> int { macro(answer()) }
 fn main() -> () { assert(answer_value() == 42) }
 
 -- @case generated_declarations_use_explicit_names_and_normal_resolution run-pass backend=both
-macro fn factory(meta type_name: str, meta function_name: str) -> Macro::Declarations {
+meta fn factory(type_name: str, function_name: str) -> Macro::Declarations {
     let record = Macro::identifier(type_name)
     let make = Macro::identifier(function_name)
-    macro {
-        type macro[record] = .{ count: int }
-        fn macro[make](value: int) -> macro[record] {
-            macro[record].{ count: value }
+    quote {
+        type quote[record] = .{ count: int }
+        fn quote[make](value: int) -> quote[record] {
+            quote[record].{ count: value }
         }
     }
 }
@@ -55,37 +53,33 @@ fn main() -> () {
 }
 
 -- @case generated_declarations_cannot_change_dependencies compile-fail E0810
-macro fn extra() -> Macro::Declarations {
-    macro { use std/io }
-}
+quote fn extra() -> Macro::Declarations { use std/io }
 macro(extra())
 
 -- @case generated_declarations_do_not_publish_an_implicit_name compile-fail E0810
-macro fn extra() -> Macro::Declarations {
-    macro { fn helper() -> int { 42 } }
-}
+quote fn extra() -> Macro::Declarations { fn helper() -> int { 42 } }
 macro(extra())
 
 -- @case generated_declarations_reject_duplicate_names compile-fail E0203
-macro fn make(meta name: str) -> Macro::Declarations {
+meta fn make(name: str) -> Macro::Declarations {
     let identifier = Macro::identifier(name)
-    macro { fn macro[identifier]() -> int { 1 } }
+    quote { fn quote[identifier]() -> int { 1 } }
 }
 macro(make("answer"))
 macro(make("answer"))
 
 -- @case record_macro_members_preserve_order_and_empty_segments run-pass backend=both
-use std/template
-macro fn fields(meta keys: []str) -> Macro::RecordFields {
-    keys |> Template::each(\key -> {
+use std/macro
+meta fn fields(keys: []str) -> Macro::RecordFields {
+    keys |> Macro::each(\key -> {
         let name = Macro::identifier(key)
-        macro { macro[name]: int }
+        quote { quote[name]: int }
     })
 }
-macro fn values(meta keys: []str) -> Macro::RecordValues {
-    keys |> Template::each(\key -> {
+meta fn values(keys: []str) -> Macro::RecordValues {
+    keys |> Macro::each(\key -> {
         let name = Macro::identifier(key)
-        macro { macro[name]: 7 }
+        quote { quote[name]: 7 }
     })
 }
 type Config = .{ macro(fields([])), title: str, macro(fields(["x", "y"])), size: int }
@@ -97,21 +91,21 @@ fn main() -> () {
 }
 
 -- @case record_macro_members_reject_duplicate_fields compile-fail E0210
-macro fn fields() -> Macro::RecordFields { macro { id: int } }
+quote fn fields() -> Macro::RecordFields { id: int }
 type Bad = .{ id: str, macro(fields()) }
 
 -- @case record_macro_members_preserve_field_restrictions compile-fail E0120
-macro fn fields() -> Macro::RecordFields { macro { sub hidden: int } }
+quote fn fields() -> Macro::RecordFields { sub hidden: int }
 type Bad = .{ macro(fields()) }
 
 -- @case record_macro_must_not_spread compile-fail E0301
-macro fn fields() -> Macro::RecordValues { macro { ..source } }
+quote fn fields() -> Macro::RecordValues { ..source }
 fn bad() -> .{ id: int } { .{ macro(fields()) } }
 
 -- @case tuple_macro_elements_preserve_tuple_boundaries run-pass backend=both
-macro fn types() -> Macro::TupleTypes { macro { int, (int, bool) } }
-macro fn values() -> Macro::TupleValues { macro { 2, (40, true) } }
-macro fn scalar() -> int { macro { 1 } }
+quote fn types() -> Macro::TupleTypes { int, (int, bool) }
+quote fn values() -> Macro::TupleValues { 2, (40, true) }
+quote fn scalar() -> int { 1 }
 type Pair = (macro(types()),)
 fn main() -> () {
     let pair: Pair = (macro(values()),)
@@ -120,13 +114,13 @@ fn main() -> () {
 }
 
 -- @case tuple_macro_fold_preserves_empty_prefix_and_filtered_items run-pass backend=both
-use std/template
-macro fn numbers(meta inputs: []int) -> Macro::TupleValues {
-    inputs |> Template::each(\value -> {
-        if value == 0 { macro {} } else { macro { value } }
+use std/macro
+meta fn numbers(inputs: []int) -> Macro::TupleValues {
+    inputs |> Macro::each(\value -> {
+        if value == 0 { quote {} } else { quote { value } }
     })
 }
-macro fn empty() -> Macro::TupleTypes { macro {} }
+quote fn empty() -> Macro::TupleTypes {}
 type NoneLeft = (macro(empty()),)
 fn main() -> () {
     let empty: NoneLeft = (macro(numbers([])),)
@@ -135,20 +129,20 @@ fn main() -> () {
 }
 
 -- @case tuple_macro_does_not_flatten_arguments compile-fail E0301
-macro fn numbers() -> Macro::TupleValues { macro { 1, 2 } }
+quote fn numbers() -> Macro::TupleValues { 1, 2 }
 fn take(a: int, b: int) -> int { a + b }
 fn bad() -> int { take(macro(numbers())) }
 
 -- @case single_element_tuple_type_rejected_after_macro compile-fail E0312
-macro fn none() -> Macro::TupleTypes { macro {} }
+quote fn none() -> Macro::TupleTypes {}
 type Bad = (macro(none()), int)
 
 -- @case single_element_tuple_value_rejected_after_macro compile-fail E0312
-macro fn one() -> Macro::TupleValues { macro { 42 } }
+quote fn one() -> Macro::TupleValues { 42 }
 fn bad() -> int { (macro(one()),) }
 
 -- @case generated_single_type_occupies_one_slot run-pass backend=both
-macro fn pair() -> Macro::Type { macro { (int, int) } }
+quote fn pair() -> Macro::Type { (int, int) }
 type Items = (macro(pair()), bool)
 fn main() -> () {
     let pair: macro(pair()) = (2, 40)
@@ -157,20 +151,20 @@ fn main() -> () {
 }
 
 -- @case single_type_macro_cannot_inject_second_item compile-fail E0120
-macro fn broken() -> Macro::Type { macro { int, bool } }
+quote fn broken() -> Macro::Type { int, bool }
 type Bad = (macro(broken()), int)
 
 -- @case single_type_macro_rejects_empty_result compile-fail E0301
-macro fn broken() -> Macro::Type { macro {} }
+quote fn broken() -> Macro::Type {}
 type Bad = macro(broken())
 
 -- @case single_type_macro_respects_alias_cycle_detection compile-fail E0313
-macro fn loop_type() -> Macro::Type { macro { Loop } }
+quote fn loop_type() -> Macro::Type { Loop }
 type Loop = macro(loop_type())
 
 -- @case single_pattern_and_whole_arms_are_distinct run-pass backend=both
-macro fn number(meta expected: int) -> Macro::Pattern { macro { expected } }
-macro fn remainder() -> Macro::Arms<int, int> { macro { _ -> 0 } }
+quote fn number(meta expected: int) -> Macro::Pattern { expected }
+quote fn remainder() -> Macro::Arms<int, int> { _ -> 0 }
 fn classify(input: int) -> int {
     match input {
         macro(number(0)) -> 1
@@ -184,9 +178,9 @@ fn main() -> () {
 }
 
 -- @case single_pattern_exports_only_an_explicit_binding run-pass backend=both
-macro fn present(meta name: str) -> Macro::Pattern {
+meta fn present(name: str) -> Macro::Pattern {
     let binding = Macro::identifier(name)
-    macro { Some(macro[binding]) }
+    quote { Some(quote[binding]) }
 }
 fn score(input: ?int) -> int {
     match input {
@@ -197,9 +191,9 @@ fn score(input: ?int) -> int {
 fn main() -> () { assert(score(Some(42)) == 42 && score(None) == 0) }
 
 -- @case single_pattern_at_let_site_checks_tuple_bindings run-pass backend=both
-macro fn second(meta name: str) -> Macro::Pattern {
+meta fn second(name: str) -> Macro::Pattern {
     let binding = Macro::identifier(name)
-    macro { (_, macro[binding]) }
+    quote { (_, quote[binding]) }
 }
 fn main() -> () {
     let macro(second("saved")) = (0, 42)
@@ -207,41 +201,69 @@ fn main() -> () {
 }
 
 -- @case single_pattern_forbids_cross_template_implicit_name compile-fail E0810
-macro fn present() -> Macro::Pattern { macro { Some(number) } }
+quote fn present() -> Macro::Pattern { Some(number) }
 fn broken(input: ?int) -> int {
     match input { macro(present()) -> number; _ -> 0 }
 }
 
 -- @case single_pattern_cannot_use_expression_as_pattern compile-fail E0301
-macro fn value() -> int { macro { 1 } }
+quote fn value() -> int { 1 }
 fn bad(n: int) -> int { match n { macro(value()) -> 1; _ -> 0 } }
 
 -- @case single_pattern_must_not_extend_its_parent compile-fail E0120
-macro fn extra() -> Macro::Pattern { macro { 0, 1 } }
+quote fn extra() -> Macro::Pattern { 0, 1 }
 fn bad(pair: (int, int)) -> int {
     match pair { (macro(extra()), _) -> 0; _ -> 1 }
 }
 
 -- @case single_pattern_must_not_be_empty compile-fail E0301
-macro fn empty() -> Macro::Pattern { macro {} }
+quote fn empty() -> Macro::Pattern {}
 fn bad(n: int) -> int { match n { macro(empty()) -> 1; _ -> 0 } }
 
 -- @case inline_forward_preserves_caller_binding_and_control_flow run-pass backend=both
-macro fn receive(action: Macro::Block<int>) -> int {
-    macro { let saved = 0; macro[action] }
-}
-macro fn relay(action: Macro::Block<int>) -> int {
-    macro { macro(receive { macro[action] }) }
-}
-fn read(saved: ?int) -> ?int { Some(macro(relay { ^saved })) }
+quote fn receive(action: quote<int>) -> int { let saved = 0; quote[action] }
+quote fn relay(action: quote<int>) -> int { macro(receive(quote { quote[action] })) }
+fn read(saved: ?int) -> ?int { Some(macro(relay(quote { ^saved }))) }
 fn main() -> () {
     assert(read(Some(42)) == Some(42))
     assert(read(None) == None)
 }
 
--- @case inline_forward_cannot_duplicate_the_caller_block compile-fail E0549
-macro fn receive(action: Macro::Block<int>) -> int { macro { macro[action] } }
-macro fn relay(action: Macro::Block<int>) -> int {
-    macro { macro(receive { macro[action] }) + macro[action] }
+-- @case inline_forward_can_repeat_a_quotation run-pass backend=both
+quote fn receive(action: quote<int>) -> int { quote[action] }
+quote fn relay(action: quote<int>) -> int { macro(receive(quote { quote[action] })) + quote[action] }
+fn main() -> () { assert(macro(relay(quote { 42 })) == 84) }
+
+-- @case public_generator_cannot_export_from_a_private_call compile-fail E0201
+sub Names {
+    meta fn publish(name: str) -> Macro::Declarations {
+        let identifier = Macro::identifier(name)
+        quote { pub fn quote[identifier]() -> int { 42 } }
+    }
+    macro(publish("answer"))
 }
-fn bad() -> int { macro(relay { 42 }) }
+fn invalid() -> int { Names::answer() }
+
+-- @case generated_public_names_require_visible_invocations run-pass backend=both
+sub Names {
+    meta fn publish(name: str) -> Macro::Declarations {
+        let identifier = Macro::identifier(name)
+        quote { pub fn quote[identifier]() -> int { 42 } }
+    }
+    pub macro(publish("answer"))
+    pkg macro(publish("local_answer"))
+}
+fn main() -> () {
+    assert(Names::answer() == 42)
+    assert(Names::local_answer() == 42)
+}
+
+-- @case public_call_does_not_export_private_helpers compile-fail E0201
+sub Names {
+    meta fn helper(name: str) -> Macro::Declarations {
+        let identifier = Macro::identifier(name)
+        quote { fn quote[identifier]() -> int { 42 } }
+    }
+    pub macro(helper("answer"))
+}
+fn invalid() -> int { Names::answer() }

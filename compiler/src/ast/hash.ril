@@ -35,8 +35,11 @@ use pkg/ast/nodes::(
     Handler,
     ImportTarget,
     InTarget,
+    InputKind,
+    InputType,
     MatchArm,
     MacroExpression,
+    MacroParameterType,
     MacroPosition,
     Member,
     Obligations,
@@ -578,6 +581,15 @@ mut fn hash_variant(via ast: Ast, mut h: Hasher, v: Variant) -> () {
     }
 }
 
+mut fn hash_macro_input(via ast: Ast, mut h: Hasher, input: InputType) -> () {
+    mix(mut h, match input.kind {
+        InputKind::Value -> 0
+        InputKind::Static -> 1
+        InputKind::Quote -> 2
+    })
+    hash_ty(ast, mut h, input.ty)
+}
+
 mut fn hash_stmt(via ast: Ast, mut h: Hasher, id: StmtId) -> () {
     let node = Arena::stmt(ast, id)
     mix_span(mut h, node._.span)
@@ -585,9 +597,32 @@ mut fn hash_stmt(via ast: Ast, mut h: Hasher, id: StmtId) -> () {
     mix_vis(mut h, st.visibility)
     hash_exprs(ast, mut h, st.attrs)
     match st.kind {
-        StmtKind::Macro(_) -> {
+        StmtKind::Macro(declaration) -> {
             mix(mut h, 16)
-            mix_macro_tokens(mut h, node._.span)
+            mix_bool(mut h, declaration.is_template)
+            mix_name(mut h, declaration.name)
+            hash_generic_params(ast, mut h, declaration.generics)
+            mix(mut h, len(declaration.parameters))
+            per declaration.parameters as parameter {
+                mix_name(mut h, parameter.name)
+                match parameter.ty {
+                    MacroParameterType::Input(input) -> {
+                        mix(mut h, 0)
+                        hash_macro_input(ast, mut h, input)
+                    }
+                    MacroParameterType::Generator(inputs, result) -> {
+                        mix(mut h, 1)
+                        mix(mut h, len(inputs))
+                        per inputs as input {
+                            hash_macro_input(ast, mut h, input)
+                        }
+                        hash_ty(ast, mut h, result)
+                    }
+                }
+            }
+            hash_ty(ast, mut h, declaration.result)
+            mix_span(mut h, declaration.body)
+            mix_macro_tokens(mut h, declaration.body)
         }
         StmtKind::Function(f) -> {
             mix(mut h, 1)
@@ -966,8 +1001,34 @@ mut fn hash_expr(via ast: Ast, mut h: Hasher, id: ExprId) -> () {
     match node._.value {
         Expr::Macro(expression) -> {
             mix(mut h, 43)
-            if let MacroExpression::FunctionBody(path, _) = expression {
-                hash_path(ast, mut h, path)
+            match expression {
+                MacroExpression::Call(path, arguments, body) -> {
+                    mix(mut h, 0)
+                    hash_path(ast, mut h, path)
+                    mix(mut h, len(arguments))
+                    per arguments as input {
+                        mix_bool(mut h, input.quote_span != None)
+                        if let Some(span) = input.quote_span { mix_span(mut h, span) }
+                        mix_opt_name(mut h, input.argument.name)
+                        mix_mode(mut h, input.argument.mode)
+                        hash_expr(ast, mut h, input.argument.value)
+                    }
+                    mix_bool(mut h, body != None)
+                    if let Some(span) = body { mix_span(mut h, span) }
+                }
+                MacroExpression::FunctionBody(path, body) -> {
+                    mix(mut h, 1)
+                    hash_path(ast, mut h, path)
+                    mix_span(mut h, body)
+                }
+                MacroExpression::Template(group) -> {
+                    mix(mut h, 2)
+                    mix_span(mut h, group)
+                }
+                MacroExpression::Splice(group) -> {
+                    mix(mut h, 3)
+                    mix_span(mut h, group)
+                }
             }
             mix_macro_tokens(mut h, node._.span)
         }

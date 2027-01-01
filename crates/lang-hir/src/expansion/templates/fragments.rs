@@ -26,8 +26,17 @@ impl Evaluator<'_> {
         nested: bool,
     ) -> Result<Value> {
         let span = self.file.ast.ty(result).span;
-        let Value::Fragment(fragment) = value else {
-            return Err(error(span, "a macro must return a template"));
+        let fragment = match value {
+            Value::Fragment(index) => index,
+            Value::Quoted { expression, .. } => {
+                let mut pieces = Vec::new();
+                self.splice_input(self.file.ast.expr(expression).span, &mut pieces)?;
+                let index = self.fragments.len();
+                self.fragments.push(pieces);
+                self.observed_fragments.insert(index, value.clone());
+                index
+            }
+            _ => return Err(error(span, "a generator must return a typed fragment")),
         };
         let position = super::result_position(&self.file.ast, result);
         if position == Some(MacroPosition::MatchArms) {
@@ -73,6 +82,9 @@ impl Evaluator<'_> {
         ]);
         let index = self.fragments.len();
         self.fragments.push(pieces);
+        if let Some(value) = self.observed_fragments.get(&fragment).cloned() {
+            self.observed_fragments.insert(index, value);
+        }
         Ok(Value::Fragment(index))
     }
 
@@ -117,6 +129,25 @@ impl Evaluator<'_> {
         Ok(Value::Fragment(index))
     }
 
+    /// Each insertion copies syntax with the caller's lexical identities.
+    /// Ordinary checking sees separate execution sites for the same input.
+    fn splice_input(&mut self, span: Span, output: &mut Vec<Piece>) -> Result<()> {
+        let source = self.file.tokens_in(span);
+        self.spend(span, source.len())?;
+        let origin = self.file.origin(span);
+        output.push(Piece::Inserted(Kind::LParen, "(".into(), false, origin));
+        for &token in source {
+            output.push(Piece::Inserted(
+                token.kind,
+                token.text(self.file.source()).into(),
+                token.tight_left,
+                self.file.origin(token.span),
+            ));
+        }
+        output.push(Piece::Inserted(Kind::RParen, ")".into(), true, origin));
+        Ok(())
+    }
+
     pub(super) fn render(
         &mut self,
         mut input: &[TokenTree],
@@ -128,7 +159,7 @@ impl Evaluator<'_> {
         while let Some((node, rest)) = input.split_first() {
             self.spend(node.span(), 1)?;
             if let TokenTree::Token(marker) = node
-                && marker.kind == Kind::Keyword(Kw::Macro)
+                && marker.kind == Kind::Keyword(Kw::Quote)
                 && let [TokenTree::Group(group), tail @ ..] = rest
                 && group.open.kind == Kind::LBracket
             {
@@ -146,28 +177,15 @@ impl Evaluator<'_> {
                         }
                         output.push(Piece::Nested(fragment));
                     }
-                    Value::Inline(index) => {
-                        let origin = self.origin(marker.span, context);
-                        let block = self
-                            .inline
-                            .get(index)
-                            .ok_or_else(|| error(marker.span, "unknown inline input"))?;
-                        output.extend([
-                            Piece::Inserted(
-                                Kind::Keyword(Kw::Macro),
-                                "macro".into(),
-                                false,
-                                origin,
-                            ),
-                            Piece::Inserted(Kind::LBracket, "[".into(), true, origin),
-                            Piece::Inserted(
-                                Kind::Ident(IdentKind::Value),
-                                block.name().into(),
-                                true,
-                                origin,
-                            ),
-                            Piece::Inserted(Kind::RBracket, "]".into(), true, origin),
-                        ]);
+                    Value::Quoted { expression, .. } => {
+                        self.splice_input(self.file.ast.expr(expression).span, output)?;
+                    }
+                    Value::Captured {
+                        expression,
+                        quoted: true,
+                        ..
+                    } => {
+                        self.splice_input(expression, output)?;
                     }
                     Value::DeferredIdentifier(expression) => {
                         output.push(Piece::Inserted(
@@ -340,7 +358,29 @@ impl Evaluator<'_> {
     ) -> Result<()> {
         use lang_syntax::{macro_syntax::MacroPosition, parser::FileKind, syntax::StmtKind};
 
+        use lang_syntax::syntax::{Expr, Visibility};
         let declarations = self.position == Some(MacroPosition::Declarations);
+        // A caller can opt into exporting declarations, never promote a
+        // private helper from another module. Limit the outer items only.
+        let limit = if declarations {
+            self.file
+                .ast
+                .statements()
+                .find_map(|node| {
+                    let StmtKind::Expr(id) = node.value.kind else {
+                        return None;
+                    };
+                    let expr = self.file.ast.expr(id);
+                    (matches!(expr.value, Expr::Macro(_))
+                        && expr.span.start <= call.start
+                        && call.end <= expr.span.end)
+                        .then_some(node.value.visibility)
+                })
+                .unwrap_or(Visibility::Private)
+        } else {
+            Visibility::Private
+        };
+        let mut restricted = std::collections::BTreeSet::new();
         let mut pending = Writer::default();
         self.write(&mut pending, fragment)?;
         pending.push(Kind::Eof, "", false, self.generated);
@@ -367,6 +407,17 @@ impl Evaluator<'_> {
                         ));
                     }
                 };
+                if node.value.visibility > limit {
+                    let Some(modifier) = temporary
+                        .tokens_in(node.span)
+                        .iter()
+                        .take_while(|token| token.span.start < name.span.start)
+                        .find(|token| matches!(token.kind, Kind::Keyword(Kw::Pkg | Kw::Pub)))
+                    else {
+                        return Err(error(node.span, "expected declaration visibility"));
+                    };
+                    restricted.insert(modifier.span);
+                }
                 if !self
                     .explicit_names
                     .contains(&temporary.origin(name.span).authored)
@@ -391,7 +442,16 @@ impl Evaluator<'_> {
             if token.kind == Kind::Keyword(Kw::Use) {
                 return Err(error(call, "a template cannot generate an import"));
             }
-            if token.kind != Kind::Eof {
+            if restricted.contains(&token.span) {
+                if limit == Visibility::Package {
+                    writer.push(
+                        Kind::Keyword(Kw::Pkg),
+                        "pkg",
+                        false,
+                        temporary.origin(token.span),
+                    );
+                }
+            } else if token.kind != Kind::Eof {
                 writer.copy(&temporary, token);
             }
         }

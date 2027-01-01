@@ -342,13 +342,15 @@ fn macro_body_changes_in_an_interface_invalidate_downstream_checks() {
         package.entry = PathBuf::from("pkg/library.ril");
         package.insert(
             package.entry.clone(),
-            format!("pub macro fn label() -> str {{ {body} }}\npub fn value() -> int {{ 1 }}\n")
-                .into_bytes(),
+            format!(
+                "pub meta fn label() -> quote<str> {{ {body} }}\npub fn value() -> int {{ 1 }}\n"
+            )
+            .into_bytes(),
         );
         Driver.interface(&package).unwrap()
     };
-    let first = library("macro { \"text\" }");
-    let revised = library("macro { -- comment\n\"text\" }");
+    let first = library("quote { \"text\" }");
+    let revised = library("quote { -- comment\n\"text\" }");
     assert_eq!(first.abi_hash, revised.abi_hash);
     assert_ne!(first.eval_hash, revised.eval_hash);
     let compiler = Driver.incremental(CompileOptions::default());

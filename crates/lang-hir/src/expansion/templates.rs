@@ -52,6 +52,7 @@ enum Value {
     String(Rc<str>),
     Record(Rc<BTreeMap<String, Value>>),
     Observed(ExprId),
+    View(Rc<Value>),
     Body(Rc<TokenGroup>),
     Call(Rc<call::Call>),
     Captured {
@@ -60,7 +61,6 @@ enum Value {
         context: usize,
         quoted: bool,
     },
-    Inline(usize),
     Quoted {
         expression: ExprId,
         ty: TypeId,
@@ -111,10 +111,11 @@ struct Evaluator<'a> {
     parsed: BTreeMap<Span, (Arc<Ast>, ExprId)>,
     active: Vec<Invocation>,
     fragments: Vec<Vec<fragments::Piece>>,
+    observed_fragments: BTreeMap<usize, Value>,
     reserved_names: Option<BTreeSet<&'a str>>,
     explicit_names: BTreeSet<Span>,
     domain_inputs: Vec<super::body::Input>,
-    inline: Vec<super::blocks::Block>,
+    static_helpers: BTreeMap<Span, Path>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -137,10 +138,11 @@ pub(super) fn expand(
         parsed: BTreeMap::new(),
         active: Vec::new(),
         fragments: Vec::new(),
+        observed_fragments: BTreeMap::new(),
         reserved_names: None,
         explicit_names: BTreeSet::new(),
         domain_inputs: Vec::new(),
-        inline: Vec::new(),
+        static_helpers: BTreeMap::new(),
     };
     let expected = result_position(&file.ast, definition.result);
     if expected != position && !evaluator.generic_parameter(definition.result) {
@@ -222,12 +224,29 @@ pub(super) fn expand(
                 if let Some(reference) = evaluator.static_parameter(span, ty.ty) {
                     reference
                 } else {
-                    evaluator.evaluate(
-                        &file.ast,
-                        input.argument.value,
-                        &Environment::new(),
-                        generated.context,
-                    )?
+                    evaluator
+                        .evaluate(
+                            &file.ast,
+                            input.argument.value,
+                            &Environment::new(),
+                            generated.context,
+                        )
+                        .map_err(|issue| {
+                            if issue.code == Some(Code::E0204)
+                                && matches!(
+                                    file.ast.expr(input.argument.value).value,
+                                    lang_syntax::syntax::Expr::Path(_)
+                                )
+                            {
+                                Diagnostic::error(
+                                    Code::E0814,
+                                    span,
+                                    "expected a statically known argument",
+                                )
+                            } else {
+                                issue
+                            }
+                        })?
                 }
             }
             _ => evaluator.evaluate(
@@ -241,6 +260,7 @@ pub(super) fn expand(
         environment.insert(parameter.name.value.clone(), value);
     }
     let value = evaluator.invoke(definition, environment, types, generated.context)?;
+    writer.static_helpers.append(&mut evaluator.static_helpers);
     let Value::Fragment(fragment) = value else {
         return Err(error(
             definition.body.span(),
@@ -269,22 +289,13 @@ pub(super) fn expand(
             });
             slot.bind(writer, file, generated);
         }
-        writer
-            .macro_inputs
-            .extend(evaluator.inline.iter().map(|block| block.trace_input(file)));
-    } else if !evaluator.domain_inputs.is_empty() || !evaluator.inline.is_empty() {
+    } else if !evaluator.domain_inputs.is_empty() {
         return Err(error(
             call.path.span,
             "runtime inputs require a value insertion",
         ));
     }
-    if !evaluator.inline.is_empty() {
-        let mut pending = Writer::default();
-        pending.punctuation(Kind::LBrace, generated);
-        evaluator.write(&mut pending, fragment)?;
-        pending.punctuation(Kind::RBrace, generated);
-        super::blocks::Block::insert_rendered(&evaluator.inline, writer, file, pending, generated)?;
-    } else if matches!(
+    if matches!(
         position,
         Some(MacroPosition::Declarations | MacroPosition::Statements)
     ) {
@@ -318,20 +329,7 @@ pub(super) fn result_position(tree: &Ast, result: TypeId) -> Option<MacroPositio
     if namespace.name.value != "Macro" {
         return None;
     }
-    match name.name.value.as_str() {
-        "Arms" => Some(MacroPosition::MatchArms),
-        "Variants" => Some(MacroPosition::Variants),
-        "ForeignFunctions" => Some(MacroPosition::ForeignFunctions),
-        "Statements" => Some(MacroPosition::Statements),
-        "Declarations" => Some(MacroPosition::Declarations),
-        "RecordFields" => Some(MacroPosition::RecordFields),
-        "RecordValues" => Some(MacroPosition::RecordValues),
-        "TupleTypes" => Some(MacroPosition::TupleTypes),
-        "TupleValues" => Some(MacroPosition::TupleValues),
-        "Type" => Some(MacroPosition::Type),
-        "Pattern" => Some(MacroPosition::Pattern),
-        _ => None,
-    }
+    MacroPosition::from_type_name(&name.name.value)
 }
 
 fn error(span: Span, message: &str) -> Diagnostic {
@@ -405,18 +403,30 @@ impl Evaluator<'_> {
                 "template computation nesting limit exceeded",
             ));
         }
-        let (body, expression) = self.parse(span)?;
-        self.check_shapes(definition, &body, expression, &environment)?;
+        let computation = if definition.is_template {
+            if matches!(result_position(&self.file.ast,definition.result),Some(MacroPosition::Type|MacroPosition::Pattern))
+                && definition.body.content.iter().all(|item|matches!(item,lang_syntax::macro_syntax::TokenTree::Token(token) if token.kind==Kind::Newline)) {
+                return Err(Diagnostic::error(Code::E0301,span,"expected one complete template element"));
+            }
+            None
+        } else {
+            let (tree, expression) = self.parse(span)?;
+            self.check_shapes(definition, &tree, expression, &environment)?;
+            Some((tree, expression))
+        };
         self.active.push(Invocation {
             span,
             context,
             types,
         });
-        let result = self
-            .evaluate(&body, expression, &environment, context)
-            .and_then(|value| {
-                self.finish_fragment(value, definition.result, self.active.len() > 1)
-            });
+        let generated = if let Some((body, expression)) = computation {
+            self.evaluate(&body, expression, &environment, context)
+        } else {
+            self.template(&definition.body, &environment, context)
+        };
+        let result = generated.and_then(|value| {
+            self.finish_fragment(value, definition.result, self.active.len() > 1)
+        });
         self.active.pop();
         result
     }
@@ -467,6 +477,10 @@ impl Evaluator<'_> {
             }
             InputKind::Quote => {
                 matches!(value, Value::Quoted { ty, .. } if self.compatible_type(*ty, input.ty))
+                    || matches!(
+                        value,
+                        Value::Fragment(_) | Value::Captured { quoted: true, .. }
+                    )
             }
             InputKind::Static => self.matches_static(input.ty, value),
         }
@@ -476,14 +490,21 @@ impl Evaluator<'_> {
         if actual == expected || self.generic_parameter(expected) {
             return true;
         }
-        let tokens = |ty| {
-            self.file
-                .tokens_in(self.file.ast.ty(ty).span)
-                .iter()
-                .filter(|token| token.kind != Kind::Newline)
-                .map(|token| token.text(self.file.source()))
-        };
-        tokens(actual).eq(tokens(expected))
+        if let Some(checker) = &self.file.static_evaluator
+            && let Some(same) = checker.1.same_input(self.file, actual, expected)
+        {
+            return same;
+        }
+        let tree = &self.file.ast;
+        match (&tree.ty(actual).value,&tree.ty(expected).value) {
+            (Type::Array(left,a),Type::Array(right,b)) if left.is_plain() && right.is_plain()=>self.compatible_type(*a,*b),
+            (Type::Unit,Type::Unit)=>true,
+            (Type::Named(a),Type::Named(b)) => a.segments.len()==b.segments.len() &&
+                a.segments.iter().zip(&b.segments).all(|(x,y)|x.name.value==y.name.value
+                && x.arguments.len()==y.arguments.len() && x.arguments.iter().zip(&y.arguments).all(|(left,right)|
+                    matches!((left.as_type_id(),right.as_type_id()),(Some(a),Some(b)) if self.compatible_type(a,b)))),
+            _ => false,
+        }
     }
 
     fn generic_parameter(&self, ty: TypeId) -> bool {
@@ -503,7 +524,29 @@ impl Evaluator<'_> {
 
     fn matches_static(&self, ty: TypeId, value: &Value) -> bool {
         let node = self.file.ast.ty(ty);
+        if matches!(&node.value,Type::Named(path) if path.segments.first().is_some_and(|segment|segment.name.value.starts_with(char::is_uppercase)))
+            && !self.generic_parameter(ty)
+            && let Some(checker) = &self.file.static_evaluator
+            && let Ok(data) = value.data(node.span)
+            && let Some(valid) = checker.1.accepts_data(self.file, ty, &data)
+        {
+            return valid;
+        }
         match (&node.value, value) {
+            (Type::Record { fields, tail: None }, Value::Record(record)) => {
+                fields.len() == record.len()
+                    && fields.iter().all(|field| {
+                        record
+                            .get(&field.name.value)
+                            .is_some_and(|value| self.matches_static(field.ty, value))
+                    })
+            }
+            (Type::Tuple(types), Value::Sequence(values)) => {
+                types.len() == values.len()
+                    && types.iter().zip(values.iter()).all(|((mode, ty), value)| {
+                        mode.is_plain() && self.matches_static(*ty, value)
+                    })
+            }
             (Type::Array(storage, _), Value::DeferredSequence(_)) => storage.is_plain(),
             (Type::Named(_), Value::Deferred(_)) => {
                 self.generic_parameter(ty)
@@ -532,6 +575,7 @@ impl Evaluator<'_> {
                                     | Value::Integer(_)
                                     | Value::Boolean(_)
                                     | Value::Variant { .. }
+                                    | Value::Record(_)
                                     | Value::Sequence(_)
                             )
                     }
@@ -596,6 +640,12 @@ impl Evaluator<'_> {
         self.render(&group.content, environment, context, &mut pieces)?;
         let id = self.fragments.len();
         self.fragments.push(pieces);
+        if let [lang_syntax::macro_syntax::TokenTree::Token(name)] = group.content.as_slice()
+            && let Some(value @ (Value::Slot { .. } | Value::Captured { .. })) =
+                environment.get(name.text(self.file.source()))
+        {
+            self.observed_fragments.insert(id, value.clone());
+        }
         Ok(Value::Fragment(id))
     }
 }
