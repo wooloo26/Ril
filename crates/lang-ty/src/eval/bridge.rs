@@ -20,7 +20,7 @@ use crate::{
 
 enum StaticCaller<'a> {
     External,
-    Template(&'a [Ty]),
+    Template(&'a [Ty], Option<&'a lang_hir::File>),
 }
 
 impl TypedProgram {
@@ -287,7 +287,7 @@ impl TypedProgram {
         arguments: Vec<Value>,
         remaining: &mut u64,
     ) -> Result<Value, Vec<Diagnostic>> {
-        self.evaluate_template_helper_with_types(caller, path, &[], arguments, remaining)
+        self.evaluate_template_helper_with_types(caller, path, &[], None, arguments, remaining)
     }
 
     /// The expander resolves explicit types in its own lexical environment.
@@ -297,6 +297,7 @@ impl TypedProgram {
         caller: Span,
         path: &lang_syntax::syntax::Path,
         types: &[Ty],
+        file: Option<&lang_hir::File>,
         arguments: Vec<Value>,
         remaining: &mut u64,
     ) -> Result<Value, Vec<Diagnostic>> {
@@ -311,7 +312,7 @@ impl TypedProgram {
             caller,
             function,
             arguments,
-            StaticCaller::Template(types),
+            StaticCaller::Template(types, file),
             remaining,
         )
     }
@@ -411,7 +412,8 @@ impl TypedProgram {
         let mut budget = Budget::new(limit);
         let evaluate = || -> Eval<Option<Value>> {
             let mut generics = checker.call_argument_types(&mut environment, function, &[], caller);
-            if let StaticCaller::Template(types) = origin {
+            if let StaticCaller::Template(types, file) = origin {
+                checker.staging.observation_file = file;
                 if types.len() > declaration.generics.len() {
                     return Err(Signal::Error(
                         Code::E0340,
@@ -466,7 +468,14 @@ impl TypedProgram {
             }
             for (argument, parameter) in arguments.iter().zip(&signature.parameters) {
                 let ty = checker.substitute_ty(&parameter.ty, &generics);
-                checker.check_static_data(self, argument, &ty, caller, &mut budget)?;
+                if checker.staging.observation_file.is_some()
+                    && matches!(argument, Value::Observation(_, Some(_)))
+                {
+                    let actual = checker.value_static_ty(&environment, argument);
+                    checker.require(&environment, caller, &actual, &ty);
+                } else {
+                    checker.check_static_data(self, argument, &ty, caller, &mut budget)?;
+                }
             }
             if !checker.diagnostics.is_empty() {
                 return Ok(None);

@@ -2,6 +2,7 @@
 //! expression handle is not a fragment. Looking at an operand or reordering
 //! the returned data never grants permission to evaluate that operand.
 use super::{Evaluator, Result, Value, error};
+use crate::{ExpressionView, File};
 use lang_source::{
     diag::{Code, Diagnostic},
     span::Span,
@@ -57,9 +58,32 @@ impl Evaluator<'_> {
             ("column", Value::Integer(location.column.into())),
         ]))
     }
+}
 
-    fn syntax_shape(&mut self, expression: ExprId) -> Result<Value> {
-        let node = self.file.ast.expr(expression);
+impl ExpressionView {
+    fn authored(self, file: &File) -> Span {
+        file.origin(file.ast.expr(file.forwarded_input(self.0)).span)
+            .authored
+    }
+
+    pub fn source(self, file: &File) -> Option<&str> {
+        let original = self.authored(file);
+        if original.file != file.id {
+            return None;
+        }
+        file.original()
+            .source_text()
+            .get(original.start..original.end)
+    }
+
+    pub fn location(self, file: &File) -> Option<(Span, lang_source::span::Location)> {
+        file.original()
+            .source()
+            .observed_location(self.authored(file))
+    }
+
+    pub fn shape(self, file: &File) -> (&'static str, &str, Vec<Self>) {
+        let node = file.ast.expr(file.forwarded_input(self.0));
         let mut operator = "";
         let mut children = Vec::new();
         let kind = match &node.value {
@@ -111,27 +135,41 @@ impl Evaluator<'_> {
             Expr::Macro(_) => "macro",
             _ => "expression",
         };
+        (kind, operator, children.into_iter().map(Self).collect())
+    }
+}
+
+impl Evaluator<'_> {
+    fn syntax_shape(&mut self, expression: ExprId) -> Result<Value> {
+        let (kind, operator, children) = ExpressionView(expression).shape(self.file);
+        let node = self.file.ast.expr(expression);
         self.spend(node.span, children.len())?;
         Ok(Value::record([
             ("kind", Value::text(kind)),
             ("operator", Value::text(operator)),
             (
                 "children",
-                Value::Sequence(children.into_iter().map(Value::Observed).collect()),
+                Value::Sequence(
+                    children
+                        .into_iter()
+                        .map(|child| Value::Observed(child.0))
+                        .collect(),
+                ),
             ),
         ]))
     }
-
+}
+impl File {
     // Only a reference to an actual generated input binding is transparent.
     // A newly computed expression, including a user-written alias, has its
     // own source. Walk backwards so every step precedes the previous one.
     fn forwarded_input(&self, mut expression: ExprId) -> ExprId {
-        let tree = &self.file.ast;
+        let tree = &self.ast;
         while let Expr::Path(path) = &tree.expr(expression).value {
             let [segment] = path.segments.as_slice() else {
                 break;
             };
-            let mark = self.file.origin(segment.name.span).context;
+            let mark = self.origin(segment.name.span).context;
             if mark == 0 || !segment.arguments.is_empty() {
                 break;
             }
@@ -146,21 +184,23 @@ impl Evaluator<'_> {
                     };
                     (node.span.end <= path.span.start
                         && name.value == segment.name.value
-                        && self.file.origin(name.span).context == mark)
+                        && self.origin(name.span).context == mark)
                         .then_some((node.span, binding.value))
                 })
                 .max_by_key(|(span, _)| span.start);
             let Some((span, Some(value))) = binding else {
                 break;
             };
-            if !self.file.origin(span).strict {
+            if !self.origin(span).strict {
                 break;
             }
             expression = value;
         }
         expression
     }
+}
 
+impl Evaluator<'_> {
     pub(super) fn observe(&mut self, query: &str, argument: &Value, span: Span) -> Result<Value> {
         if let Value::Captured { expression, .. } = argument {
             return match query {
@@ -183,7 +223,7 @@ impl Evaluator<'_> {
                 ));
             }
         };
-        let expression = self.forwarded_input(expression);
+        let expression = self.file.forwarded_input(expression);
         let original = self.file.ast.expr(expression).span;
         match query {
             "source" => self.source(original),

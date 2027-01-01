@@ -184,7 +184,7 @@ impl Evaluator<'_> {
         )
     }
 
-    fn same_callback_type(&self, left: &TypeBinding, right: &TypeBinding) -> bool {
+    pub(super) fn same_callback_type(&self, left: &TypeBinding, right: &TypeBinding) -> bool {
         if Arc::ptr_eq(&left.tree, &self.file.ast) && Arc::ptr_eq(&right.tree, &self.file.ast) {
             return self.compatible_type(left.ty, right.ty);
         }

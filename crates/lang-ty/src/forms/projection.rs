@@ -6,7 +6,10 @@ use lang_source::{
     fix::{Fix, FixKind, FixSafety, TextEdit},
     span::{FileId, Span},
 };
-use lang_syntax::syntax::{self, Member as Coordinate, Mode};
+use lang_syntax::{
+    macro_syntax::FragmentKind,
+    syntax::{self, Member as Coordinate, Mode},
+};
 
 use crate::{
     AdtKind, GenericValue, Member, Ty, Value,
@@ -240,6 +243,39 @@ impl Checker<'_> {
             }
         };
         match (&ty, coordinate) {
+            (Ty::Fragment(kind, _), Some(Value::Str(name)))
+                if !type_level && env.ctx.phase == Phase::MetaValue =>
+            {
+                let view = || Ty::Fragment(FragmentKind::View, Vec::new());
+                let field = |key: &str, value| (key.to_owned(), Member::plain(value));
+                match (kind, name.as_str()) {
+                    (FragmentKind::Expression, "view") => view(),
+                    (FragmentKind::View, "source") => Ty::Str,
+                    (FragmentKind::View, "span") => Ty::Record(
+                        ["start", "end", "line", "column"]
+                            .map(|key| field(key, Ty::Int))
+                            .into(),
+                        false,
+                    ),
+                    (FragmentKind::View, "shape") => Ty::Record(
+                        [
+                            field("kind", Ty::Str),
+                            field("operator", Ty::Str),
+                            field("children", Ty::Array(Box::new(Member::plain(view())))),
+                        ]
+                        .into(),
+                        false,
+                    ),
+                    _ => {
+                        self.error(
+                            Code::E0337,
+                            span,
+                            format!("unknown expression projection {name}"),
+                        );
+                        Ty::Unknown
+                    }
+                }
+            }
             (Ty::Record(fields, open), Some(Value::Str(name))) => {
                 fields.get(&name).map(|m| m.ty.clone()).unwrap_or_else(|| {
                     if !open {

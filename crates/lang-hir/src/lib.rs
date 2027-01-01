@@ -13,7 +13,8 @@ mod prelude;
 pub mod resources;
 mod template_data;
 pub use template_data::{
-    TemplateArgument, TemplateCall, TemplateData, TemplateTypeBindings, TemplateTypes,
+    ExpressionView, TemplateArgument, TemplateCall, TemplateData, TemplateInput,
+    TemplateTypeBindings, TemplateTypes,
 };
 mod walk;
 

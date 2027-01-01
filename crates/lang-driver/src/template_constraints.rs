@@ -3,7 +3,7 @@
 //! re-enters the driver. Only errors inside independent template contracts
 //! are reported from the provisional program.
 
-use lang_hir::{File, TemplateArgument, TemplateData};
+use lang_hir::{File, TemplateArgument, TemplateData, TemplateInput};
 use lang_session::VirtualPackage;
 use lang_source::span::FileId;
 use lang_source::{
@@ -173,10 +173,35 @@ pub(super) fn prepare(
                                     })
                             })
                             .collect::<Result<Vec<_>, _>>()?;
-                        let arguments = arguments.into_iter().map(to_static).collect();
+                        let arguments = arguments
+                            .into_iter()
+                            .map(|argument| match argument {
+                                TemplateInput::Data(data) => Ok(to_static(data)),
+                                TemplateInput::Quoted(ty, view) => {
+                                    // The contract belongs to the original input, even when
+                                    // another generator shadows a type parameter of its own.
+                                    let outer = call.bindings.get(..1).unwrap_or_default();
+                                    let contract = signatures
+                                        .type_in(call.file, &call.file.ast, ty, outer)
+                                        .ok_or_else(|| {
+                                            Diagnostic::error(
+                                                Code::E0344,
+                                                site,
+                                                "cannot infer the observed input's type",
+                                            )
+                                        })?;
+                                    Ok(Value::Observation(view, Some(Arc::new(contract))))
+                                }
+                            })
+                            .collect::<Result<Vec<_>, Diagnostic>>()?;
                         let result = program
                             .evaluate_template_helper_with_types(
-                                site, call.path, &types, arguments, remaining,
+                                site,
+                                call.path,
+                                &types,
+                                Some(call.file),
+                                arguments,
+                                remaining,
                             )
                             .map_err(|issues| {
                                 issues.into_iter().next().unwrap_or_else(|| {
@@ -432,6 +457,7 @@ impl Signatures {
                     return false;
                 };
                 match kind {
+                    FragmentKind::View => false,
                     FragmentKind::Expression => self
                         .signature_type(file, generator.result)
                         .is_some_and(|ty| arguments.first() == Some(&ty)),

@@ -1,9 +1,9 @@
-//! The data-only boundary between structural expansion and ordinary static
-//! evaluation. This type has no representation for code, input slots,
-//! closures, compiler identities or access permissions.
+//! Ordinary static helpers return plain data. A quoted input may additionally
+//! carry an opaque view of the caller's expression for read-only inspection.
+//! No code, runtime access path or closure can cross this boundary.
 use crate::{DefinitionId, File, Program};
 use lang_source::{diag::Diagnostic, span::Span};
-use lang_syntax::syntax::{Ast, Path, TypeId};
+use lang_syntax::syntax::{Ast, ExprId, Path, TypeId};
 use num_bigint::BigInt;
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -15,6 +15,16 @@ pub enum TemplateData {
     Sequence(Vec<Self>),
     Tuple(Vec<Self>),
     Record(BTreeMap<String, Self>),
+}
+
+/// A read-only cursor in the current expansion. Its expression is private to
+/// HIR. The static evaluator can project it but cannot turn it into code.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ExpressionView(pub(crate) ExprId);
+
+pub enum TemplateInput {
+    Data(TemplateData),
+    Quoted(TypeId, ExpressionView),
 }
 
 pub type TemplateTypeBindings<'a> = BTreeMap<&'a str, (&'a Ast, TypeId)>;
@@ -31,7 +41,7 @@ pub struct TemplateCall<'a> {
     pub bindings: Vec<TemplateTypeBindings<'a>>,
 }
 
-type Handler = dyn Fn(TemplateCall<'_>, Vec<TemplateData>, &mut u64) -> Result<TemplateData, Diagnostic>
+type Handler = dyn Fn(TemplateCall<'_>, Vec<TemplateInput>, &mut u64) -> Result<TemplateData, Diagnostic>
     + Send
     + Sync;
 
@@ -87,7 +97,7 @@ impl File {
         types: impl TemplateTypes + 'static,
         evaluate: impl Fn(
             TemplateCall<'_>,
-            Vec<TemplateData>,
+            Vec<TemplateInput>,
             &mut u64,
         ) -> Result<TemplateData, Diagnostic>
         + Send

@@ -57,6 +57,8 @@ impl MacroPosition {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FragmentKind {
     Expression,
+    /// The unnamed result of projecting a quoted expression's read-only view.
+    View,
     Position(MacroPosition),
 }
 
@@ -65,7 +67,7 @@ impl FragmentKind {
         match self {
             Self::Expression => 1,
             Self::Position(MacroPosition::MatchArms) => 2,
-            Self::Position(_) => 0,
+            Self::Position(_) | Self::View => 0,
         }
     }
 }

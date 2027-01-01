@@ -621,7 +621,7 @@ impl<'a> Evaluator<'a> {
                 && !inputs
                     .iter()
                     .zip(&values)
-                    .all(|(input, value)| self.matches_input(input, value))
+                    .all(|(input, value)| self.matches_input(input, value, None))
             {
                 return Err(Diagnostic::error(
                     Code::E0301,

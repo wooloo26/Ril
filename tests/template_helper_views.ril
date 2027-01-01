@@ -1,0 +1,175 @@
+-- @suite template_helper_views
+-- @default_stage access
+
+-- @prelude
+use std/test::assert
+
+-- @case source_and_range_are_the_callers run-pass backend=both
+meta fn describe(value: quote<int>) -> str { value.view.source }
+meta fn width(value: quote<int>) -> int {
+    let position = value.view.span
+    position.end - position.start
+}
+meta fn label(value: quote<int>) -> quote<(str, int)> {
+    let text = describe(value)
+    let size = width(value)
+    quote { (text, size) }
+}
+fn main() -> () { assert(macro(label(quote(20  +  22))) == ("20  +  22", 9)) }
+
+-- @case strict_slot_wrap_is_observable_without_replaying_it run-pass backend=both
+meta fn describe(value: quote<int>) -> str { value.view.source }
+quote fn inspect(value: int) -> (str, int) {
+    quote[{
+        let text = describe(quote(value))
+        quote { (text, value) }
+    }]
+}
+mut fn record(mut trace: []int) -> int {
+    Array::push(mut trace, 1)
+    42
+}
+fn main() -> () {
+    let mut trace: []int = []
+    assert(macro(inspect(record(mut trace))) == ("record(mut trace)", 42))
+    assert(trace == [1])
+}
+
+-- @case generic_helper_inspects_nested_children run-pass backend=both
+meta fn describe<T>(value: quote<T>) -> str {
+    let shape = value.view.shape
+    if shape.kind == "binary" && shape.operator == "+" && len(shape.children) == 2 {
+        let nested = shape.children[0].shape
+        if nested.operator == "*" && len(nested.children) == 2 {
+            nested.children[1].source
+        } else {
+            "wrong inner shape"
+        }
+    } else {
+        "wrong outer shape"
+    }
+}
+meta fn label(value: quote<int>) -> quote<str> {
+    let text = describe(value)
+    quote(text)
+}
+fn main() -> () { assert(macro(label(quote(4 * 10 + 2))) == "10") }
+
+-- @case data_helper_rejects_different_quote_contract compile-fail E0301
+meta fn describe(value: quote<str>) -> str { value.view.source }
+meta fn label(value: quote<int>) -> quote<str> {
+    let text = describe(value)
+    quote(text)
+}
+fn run() -> str { macro(label(quote(42))) }
+
+-- @case data_helper_rejects_fabricated_quote compile-fail E0301
+meta fn describe(value: quote<int>) -> str { value.view.source }
+quote fn label() -> str {
+    quote[{
+        let text = describe(.{ view: .{ source: "42" } })
+        quote(text)
+    }]
+}
+fn run() -> str { macro(label()) }
+
+-- @case data_helper_checks_body_even_without_use compile-fail E0301
+meta fn describe(value: quote<int>) -> int { value.view.source }
+
+-- @case child_observation_cannot_become_quote compile-fail E0301
+meta fn describe(value: quote<int>) -> str { value.view.source }
+meta fn child(value: quote<int>) -> str {
+    let operands = value.view.shape.children
+    if len(operands) > 0 { describe(operands[0]) } else { "" }
+}
+
+-- @case explicit_outer_contract_survives_a_nested_generic run-pass backend=both
+meta fn describe(value: quote<int>) -> str { value.view.source }
+meta fn inner<Element, T>(value: quote<Element>) -> quote<str> {
+    let text = describe(value)
+    quote(text)
+}
+quote fn outer<T>(value: quote<T>) -> str { quote[inner<int, str>(value)] }
+fn main() -> () { assert(macro(outer<int>(quote(2 + 3))) == "2 + 3") }
+
+-- @case observed_generic_contract_is_checked_without_evaluation run-pass backend=both
+meta fn describe<T>(value: quote<T>) -> str {
+    if <T> == <int> { value.view.source } else { "different type" }
+}
+meta fn label<T>(value: quote<T>) -> quote<str> {
+    let text = describe(value)
+    quote(text)
+}
+fn main() -> () { assert(macro(label<int>(quote(40 + 2))) == "40 + 2") }
+
+-- @case read_only_helper_can_be_passed_as_a_static_callback run-pass backend=both
+meta fn describe(value: quote<int>) -> str { value.view.source }
+quote fn label(value: quote<int>, meta inspect: fn(quote<int>) -> str) -> str {
+    quote[{
+        let text = inspect(value)
+        quote(text)
+    }]
+}
+fn main() -> () { assert(macro(label(quote(20 + 22), describe)) == "20 + 22") }
+
+-- @case concrete_helper_accepts_an_explicit_outer_type run-pass backend=both
+meta fn describe(value: quote<int>) -> str { value.view.source }
+meta fn label(value: quote<int>) -> quote<str> {
+    let text = describe(value)
+    quote(text)
+}
+quote fn relay<Element>(value: quote<Element>) -> str { quote[label(value)] }
+fn main() -> () { assert(macro(relay<int>(quote(6 * 7))) == "6 * 7") }
+
+-- @case explicit_inner_type_rejects_a_different_source_even_when_ignored compile-fail E0301
+meta fn inner<T>(value: quote<T>) -> quote<int> { quote(1) }
+quote fn outer<T>(value: quote<T>) -> int { quote[inner<str>(value)] }
+fn run() -> int { macro(outer<int>(quote(42))) }
+
+-- @case observer_that_needs_a_type_before_expansion compile-fail E0344
+meta fn describe<T>(value: quote<T>) -> str {
+    if <T> == <int> { value.view.source } else { "different type" }
+}
+meta fn label<T>(value: quote<T>) -> quote<str> {
+    let text = describe(value)
+    quote(text)
+}
+fn run() -> str { macro(label(quote(42))) }
+--                      ^ E0344
+
+-- @case passing_a_quote_to_a_record_parameter_does_not_project_it compile-fail E0301
+type Descriptor = .{ view: .{ source: str } }
+meta fn describe(value: Descriptor) -> str { value.view.source }
+meta fn label(value: quote<int>) -> quote<str> {
+    let text = describe(value)
+    quote(text)
+}
+fn run() -> str { macro(label(quote(42))) }
+
+-- @case reading_an_unevaluated_quoted_call_cannot_consume_the_resource run-pass backend=both
+linear type nom Ticket(int)
+fn consume(ticket: Ticket) -> int {
+    let Ticket::(value) = ticket
+    value
+}
+meta fn describe(value: quote<int>) -> str { value.view.source }
+meta fn label(value: quote<int>) -> quote<str> {
+    let text = describe(value)
+    quote(text)
+}
+fn main() -> () {
+    let ticket = Ticket::(7)
+    assert(macro(label(quote(consume(ticket)))) == "consume(ticket)")
+    assert(consume(ticket) == 7)
+}
+
+-- @case helper_name_resolves_in_the_defining_module run-pass backend=both
+sub Observer {
+    pub meta fn describe(value: quote<int>) -> str { value.view.source }
+}
+meta fn describe(value: quote<int>) -> str { "other" }
+meta fn label(value: quote<int>) -> quote<str> {
+    let text = Observer::describe(value)
+    quote(text)
+}
+fn main() -> () { assert(macro(label(quote(21 * 2))) == "21 * 2") }

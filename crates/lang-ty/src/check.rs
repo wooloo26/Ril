@@ -650,6 +650,8 @@ pub meta fn answer(value: int) -> int {
 
 #[derive(Default)]
 pub(super) struct CheckerStagingTables<'a> {
+    /// The expansion arena is borrowed only for a template's static call.
+    pub(super) observation_file: Option<&'a lang_hir::File>,
     pub(super) static_values: CowMap<'a, Span, Value>,
     pub(super) meta_calls: HashMap<Span, super::staging::MetaCall>,
     pub(super) static_folds: HashMap<Span, super::staging::StaticFold>,

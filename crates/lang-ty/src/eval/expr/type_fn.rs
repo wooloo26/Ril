@@ -48,6 +48,13 @@ impl Checker<'_> {
             }
             Value::Type(inner) => Ty::TypeValue(Some(inner.clone())),
             Value::Entity(entity) => Ty::Entity(Some(entity.clone())),
+            Value::Observation(_, contract) => {
+                use lang_syntax::macro_syntax::FragmentKind;
+                match contract {
+                    Some(ty) => Ty::Fragment(FragmentKind::Expression, vec![ty.as_ref().clone()]),
+                    None => Ty::Fragment(FragmentKind::View, vec![]),
+                }
+            }
             _ => Ty::Unknown,
         }
     }

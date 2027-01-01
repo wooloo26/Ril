@@ -1,5 +1,5 @@
 use super::{Evaluator, Result, Value, error};
-use crate::{TemplateCall, TemplateData};
+use crate::{ExpressionView, TemplateCall, TemplateData, TemplateInput};
 use lang_source::{
     diag::{Code, Diagnostic},
     span::Span,
@@ -106,10 +106,36 @@ impl Evaluator<'_> {
                 "expected a resolved macro or static helper",
             ));
         };
-        let inputs = values
-            .iter()
-            .map(|input| input.data(path.span))
-            .collect::<Result<_>>()?;
+        let mut inputs = Vec::with_capacity(values.len());
+        let mut has_views = false;
+        for input in values {
+            let observed = match input {
+                Value::Quoted { .. } => Some(input),
+                Value::Fragment(index) => self.observed_fragments.get(index),
+                _ => None,
+            };
+            if let Some(Value::Quoted { expression, ty } | Value::Slot { expression, ty, .. }) =
+                observed
+            {
+                if self.generic_parameter(*ty)
+                    && self.active.first().is_none_or(|root| root.types.is_empty())
+                {
+                    return Err(Diagnostic::error(
+                        Code::E0344,
+                        self.site,
+                        "supply the template type argument for this quoted input",
+                    )
+                    .with_label(
+                        path.span,
+                        "this static helper needs the type before expansion",
+                    ));
+                }
+                inputs.push(TemplateInput::Quoted(*ty, ExpressionView(*expression)));
+                has_views = true;
+            } else {
+                inputs.push(TemplateInput::Data(input.data(path.span)?));
+            }
+        }
         let site = self.file.origin(path.span).authored;
         let mut target = path.clone();
         let mut types = Vec::new();
@@ -121,7 +147,7 @@ impl Evaluator<'_> {
                 types.push(ty);
             }
         }
-        let bindings = if types.is_empty() {
+        let bindings = if types.is_empty() && !has_views {
             Vec::new()
         } else {
             self.active

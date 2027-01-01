@@ -104,11 +104,18 @@ impl Budget {
     }
 
     pub(super) fn step(&mut self, span: Span) -> Eval<()> {
-        self.remaining = self.remaining.checked_sub(1).ok_or(Signal::Error(
-            Code::E0811,
-            span,
-            "compile-time step budget exhausted",
-        ))?;
+        self.spend(span, 1)
+    }
+
+    fn spend(&mut self, span: Span, amount: usize) -> Eval<()> {
+        self.remaining = self
+            .remaining
+            .checked_sub(amount as u64)
+            .ok_or(Signal::Error(
+                Code::E0811,
+                span,
+                "compile-time step budget exhausted",
+            ))?;
         Ok(())
     }
 
@@ -536,6 +543,55 @@ impl Checker<'_> {
             Coordinate::Computed(expr) => self.evaluate(env, slots, *expr, fuel)?,
         };
         match (base, coordinate) {
+            (Value::Observation(view, Some(_)), Value::Str(key)) if key == "view" => {
+                Ok(Value::Observation(view, None))
+            }
+            (Value::Observation(view, None), Value::Str(key)) => {
+                let file = self
+                    .staging
+                    .observation_file
+                    .ok_or_else(|| nonstatic(span))?;
+                match key.as_str() {
+                    "source" => {
+                        let source = view.source(file).ok_or_else(|| {
+                            defect(span, "the source of this input is unavailable")
+                        })?;
+                        fuel.spend(span, source.len())?;
+                        Ok(Value::Str(source.to_owned()))
+                    }
+                    "span" => {
+                        let (original, location) = view.location(file).ok_or_else(|| {
+                            defect(span, "the position of this input is unavailable")
+                        })?;
+                        Ok(Value::Record(
+                            [
+                                ("start".into(), Value::Int(original.start.into())),
+                                ("end".into(), Value::Int(original.end.into())),
+                                ("line".into(), Value::Int(location.line.into())),
+                                ("column".into(), Value::Int(location.column.into())),
+                            ]
+                            .into(),
+                        ))
+                    }
+                    "shape" => {
+                        let (kind, operator, children) = view.shape(file);
+                        fuel.spend(span, children.len())?;
+                        let children = children
+                            .into_iter()
+                            .map(|child| Value::Observation(child, None))
+                            .collect();
+                        Ok(Value::Record(
+                            [
+                                ("kind".into(), Value::Str(kind.to_owned())),
+                                ("operator".into(), Value::Str(operator.to_owned())),
+                                ("children".into(), Value::Array(children)),
+                            ]
+                            .into(),
+                        ))
+                    }
+                    _ => Err(defect(span, "unknown expression observation")),
+                }
+            }
             (Value::Record(mut fields), Value::Str(key)) => fields
                 .remove(&key)
                 .ok_or_else(|| defect(span, "unknown static field")),

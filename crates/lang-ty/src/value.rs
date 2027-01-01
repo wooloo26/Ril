@@ -47,6 +47,9 @@ pub enum Value {
     Tag(String, Vec<Self>),
     Type(Box<Ty>),
     Entity(QuotedEntity),
+    /// The quoted input retains its contract. Descending into its view
+    /// strips the contract, so children can only be inspected.
+    Observation(lang_hir::ExpressionView, Option<Arc<Ty>>),
     Closure(Box<StaticCallable>),
     Range {
         lo: Option<Box<Self>>,
@@ -280,6 +283,7 @@ pub fn render(value: &Value) -> String {
         }
         Value::TypeFnRef(_) => "<type-fn>".into(),
         Value::Entity(_) => "<entity>".into(),
+        Value::Observation(..) => "<expression view>".into(),
     }
 }
 

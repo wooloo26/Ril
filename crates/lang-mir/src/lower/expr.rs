@@ -1727,6 +1727,7 @@ impl<'a> Builder<'_, 'a> {
             }
             Value::Type(_)
             | Value::Entity(_)
+            | Value::Observation(..)
             | Value::Closure(_)
             | Value::Range { .. }
             | Value::TypeFnRef(_) => {

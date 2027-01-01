@@ -313,6 +313,7 @@ impl Display<'_> {
                 use lang_syntax::macro_syntax::{FragmentKind, MacroPosition};
                 match kind {
                     FragmentKind::Expression => f.write_str("quote"),
+                    FragmentKind::View => f.write_str("expression view"),
                     FragmentKind::Position(MacroPosition::MatchArms) => f.write_str("Macro::Arms"),
                     FragmentKind::Position(position) => write!(f, "Macro::{position:?}"),
                 }?;

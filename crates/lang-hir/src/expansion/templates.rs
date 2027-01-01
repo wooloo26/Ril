@@ -523,23 +523,55 @@ impl Evaluator<'_> {
         Ok(types)
     }
 
-    fn matches_input(&self, input: &InputType, value: &Value) -> bool {
+    fn matches_input(
+        &self,
+        input: &InputType,
+        value: &Value,
+        bindings: Option<&TypeBindings>,
+    ) -> bool {
+        let compatible = |actual| {
+            // Strict and quoted inputs come from the outer invocation. A
+            // nested helper may independently bind the same parameter name.
+            if actual == input.ty {
+                return true;
+            }
+            let outer = self.active.first().map(|frame| &frame.types);
+            let actual = self.bound_input(actual, outer);
+            let expected = self.bound_input(input.ty, bindings);
+            self.same_callback_type(&actual, &expected)
+        };
         match input.kind {
             InputKind::Value => {
-                matches!(value, Value::Slot { ty, .. } if self.compatible_type(*ty, input.ty))
+                matches!(value, Value::Slot { ty, .. } if compatible(*ty))
             }
             InputKind::Quote => match value {
-                Value::Quoted { ty, .. } => self.compatible_type(*ty, input.ty),
+                Value::Quoted { ty, .. } => compatible(*ty),
                 Value::Fragment(index) => match self.observed_fragments.get(index) {
-                    Some(Value::Slot { ty, .. } | Value::Quoted { ty, .. }) => {
-                        self.compatible_type(*ty, input.ty)
-                    }
+                    Some(Value::Slot { ty, .. } | Value::Quoted { ty, .. }) => compatible(*ty),
                     _ => true,
                 },
                 Value::Captured { quoted: true, .. } => true,
                 _ => false,
             },
             InputKind::Static => self.matches_static(input.ty, value),
+        }
+    }
+
+    fn bound_input(&self, ty: TypeId, bindings: Option<&TypeBindings>) -> TypeBinding {
+        let tree = &self.file.ast;
+        let node = tree.ty(ty);
+        if let Some(bindings) = bindings
+            && let Type::Named(path) = &node.value
+            && let [name] = path.segments.as_slice()
+            && let Some(binding) = bindings.get(&name.name.value)
+            && self.generic_parameter(ty)
+        {
+            return binding.clone();
+        }
+        TypeBinding {
+            tree: Arc::clone(tree),
+            ty,
+            span: node.span,
         }
     }
 
@@ -658,7 +690,9 @@ impl Evaluator<'_> {
         span: Span,
     ) -> Result<()> {
         let valid = match (parameter, value) {
-            (MacroParameterType::Input(input), value) => self.matches_input(input, value),
+            (MacroParameterType::Input(input), value) => {
+                self.matches_input(input, value, Some(types))
+            }
             (MacroParameterType::Generator { inputs, result, .. }, Value::Generator(callback)) => {
                 let valid = callback.parameters.len() == inputs.len()
                     && callback.signature.as_ref().is_none_or(|(previous, _)| {
