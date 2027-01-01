@@ -119,6 +119,9 @@ impl Parser<'_> {
     // A complete call alone supplies arms. A guard or arrow after the
     // closing parenthesis belongs to an ordinary arm with a macro pattern.
     pub(super) fn macro_pattern_ahead(&self) -> bool {
+        if self.template_patterns && self.next_text() == "{" {
+            return true;
+        }
         let mut look = self.lookahead();
         look.advance();
         if look.kind() != Some(Kind::LParen) {

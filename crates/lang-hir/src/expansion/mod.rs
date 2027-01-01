@@ -261,24 +261,14 @@ fn expand_call(
         ));
     }
     writer.punctuation(Kind::LBrace, generated);
-    let mut selected = None;
     let mut block = None;
     if let Some(input) = &call.body {
         let parameter = definition
             .parameters
             .last()
             .ok_or_else(|| Diagnostic::error(Code::E0301, input.span(), "unexpected macro body"))?;
-        match body::view_kind(file, parameter) {
-            Some("Body") if body::is_match(&definition.body) => {
-                selected = Some(body::Body::select(
-                    file,
-                    parameter,
-                    &definition.body,
-                    input,
-                )?);
-            }
-            Some(_) => {}
-            None => block = Some(blocks::Block::bind(file, parameter, input)?),
+        if body::view_kind(file, parameter).is_none() && !computed {
+            block = Some(blocks::Block::bind(file, parameter, input)?);
         }
     }
     let bindings = arguments(definition, call, call.body.is_some())?;
@@ -331,9 +321,6 @@ fn expand_call(
         writer.punctuation(Kind::RParen, generated);
         writer.punctuation(Kind::Semi, generated);
     }
-    if let Some(body) = &selected {
-        body.bind_values(writer, file, generated);
-    }
     if position == Some(MacroPosition::Statements) {
         templates::expand(
             writer,
@@ -375,9 +362,7 @@ fn expand_call(
         invocation,
     )?;
     writer.punctuation(Kind::Eq, generated);
-    if let Some(body) = selected {
-        blocks::Block::insert_all(&body.blocks, writer, file, body.template, generated)?;
-    } else {
+    {
         match (template, block) {
             (Some(template), Some(block)) => {
                 blocks::Block::insert_all(&[block], writer, file, template, generated)?;

@@ -100,6 +100,29 @@ impl Evaluator<'_> {
                         }
                         output.push(Piece::Nested(fragment));
                     }
+                    Value::Inline(index) => {
+                        let origin = self.origin(marker.span, context);
+                        let block = self
+                            .inline
+                            .get(index)
+                            .ok_or_else(|| error(marker.span, "unknown inline input"))?;
+                        output.extend([
+                            Piece::Inserted(
+                                Kind::Keyword(Kw::Macro),
+                                "macro".into(),
+                                false,
+                                origin,
+                            ),
+                            Piece::Inserted(Kind::LBracket, "[".into(), true, origin),
+                            Piece::Inserted(
+                                Kind::Ident(IdentKind::Value),
+                                block.name().into(),
+                                true,
+                                origin,
+                            ),
+                            Piece::Inserted(Kind::RBracket, "]".into(), true, origin),
+                        ]);
+                    }
                     Value::DeferredIdentifier(expression) => {
                         output.push(Piece::Inserted(
                             Kind::TemplateIdentifier,
@@ -210,7 +233,13 @@ impl Evaluator<'_> {
             }
             Value::Integer(number) => (Kind::Int, number.to_string()),
             Value::Boolean(value) => (Kind::Bool, value.to_string()),
-            Value::Slot { name, context, .. } => {
+            Value::Captured {
+                binding: name,
+                context,
+                quoted: false,
+                ..
+            }
+            | Value::Slot { name, context, .. } => {
                 let spelling = self
                     .file
                     .source_text()

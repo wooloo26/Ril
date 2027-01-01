@@ -228,7 +228,11 @@ impl Parser<'_> {
             return Ok(base);
         }
         let kind = match self.text() {
-            "macro" if self.next_text() == "(" => Pattern::Macro(self.macro_expression()?),
+            "macro"
+                if self.next_text() == "(" || self.template_patterns && self.next_text() == "{" =>
+            {
+                Pattern::Macro(self.macro_expression()?)
+            }
             "_" => {
                 self.bump();
                 Pattern::Wildcard

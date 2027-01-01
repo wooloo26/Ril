@@ -2,10 +2,7 @@
 //! expression handle is not a fragment. Looking at an operand or reordering
 //! the returned data never grants permission to evaluate that operand.
 use super::{Evaluator, Result, Value, error};
-use lang_source::{
-    diag::{Code, Diagnostic},
-    span::Span,
-};
+use lang_source::span::Span;
 use lang_syntax::{
     lexer::Kind,
     macro_syntax::{MacroParameter, TokenGroup, TokenTree},
@@ -123,6 +120,16 @@ impl Evaluator<'_> {
     }
 
     pub(super) fn observe(&mut self, query: &str, argument: &Value, span: Span) -> Result<Value> {
+        if let Value::Captured { expression, .. } = argument {
+            return match query {
+                "source" => self.source(*expression),
+                "span" => self.location(*expression),
+                _ => Err(error(
+                    span,
+                    "expected an expression with a resolved syntax tree",
+                )),
+            };
+        }
         let expression = match argument {
             Value::Slot { expression, .. }
             | Value::Quoted { expression, .. }
@@ -150,20 +157,29 @@ impl Evaluator<'_> {
     ) -> Result<Value> {
         match super::super::body::view_kind(self.file, parameter) {
             Some("Text") => self.source(body.contents_span()),
-            Some("Body") => Ok(Value::record([
-                ("view", self.group_view(&body.content)?),
-                ("text", self.source(body.contents_span())?),
-                ("span", self.location(body.span())?),
-            ])),
-            _ => Err(Diagnostic::error(
-                Code::E0405,
-                parameter.name.span,
-                "expected a domain body parameter",
-            )),
+            Some("Body") => Ok(Value::Body(Rc::new(body.clone()))),
+            _ => {
+                let block = super::super::blocks::Block::bind(self.file, parameter, body)?;
+                Ok(self.bind_inline(block))
+            }
         }
     }
 
-    fn group_view(&mut self, content: &[TokenTree]) -> Result<Value> {
+    pub(super) fn body_member(
+        &mut self,
+        body: &TokenGroup,
+        field: &str,
+        span: Span,
+    ) -> Result<Value> {
+        match field {
+            "view" => self.group_view(&body.content),
+            "text" => self.source(body.contents_span()),
+            "span" => self.location(body.span()),
+            _ => Err(error(span, "unknown body projection")),
+        }
+    }
+
+    pub(super) fn group_view(&mut self, content: &[TokenTree]) -> Result<Value> {
         let mut terms = Vec::new();
         for node in content {
             let (kind, children) = match node {

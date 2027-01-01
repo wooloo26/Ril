@@ -93,6 +93,7 @@ fn new_parser<'a>(file: &'a SourceFile, tokens: &'a [Token], kind: FileKind) -> 
         kind,
         depth: 0,
         recover: false,
+        template_patterns: false,
         allow_record_field_vis: false,
         angles: AngleState::default(),
         diagnostics: Vec::new(),
@@ -109,6 +110,16 @@ pub fn parse(file: &SourceFile, tokens: &[Token], kind: FileKind) -> Result<Ast>
             decl::Context::Module
         },
     )?;
+    Ok(parser.ast)
+}
+
+/// Parse the static computation of a macro. Its match patterns admit
+/// balanced domain templates. Ordinary match expressions accept only
+/// pattern-producing invocations at those positions.
+pub fn parse_macro_computation(file: &SourceFile, tokens: &[Token]) -> Result<Ast> {
+    let mut parser = new_parser(file, tokens, FileKind::Snippet);
+    parser.template_patterns = true;
+    parser.ast.items = parser.sequence(None, decl::Context::Snippet)?;
     Ok(parser.ast)
 }
 
@@ -235,6 +246,7 @@ struct Parser<'a> {
     kind: FileKind,
     depth: usize,
     recover: bool,
+    template_patterns: bool,
     allow_record_field_vis: bool,
     angles: AngleState,
     diagnostics: Vec<Diagnostic>,

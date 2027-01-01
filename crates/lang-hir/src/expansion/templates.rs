@@ -5,6 +5,7 @@ mod bit_operations;
 mod deferred;
 mod evaluate;
 mod fragments;
+mod matching;
 mod shapes;
 mod views;
 pub(super) use shapes::returns_sequence;
@@ -17,7 +18,7 @@ use lang_source::{
 use lang_syntax::{
     lexer::{Kind, Token},
     macro_syntax::{InputKind, InputType, MacroParameterType, MacroPosition, TokenGroup},
-    parser::{self, FileKind},
+    parser,
     syntax::{Ast, ExprId, Mode, Path, StmtKind, Type, TypeId},
 };
 use std::{
@@ -34,6 +35,14 @@ enum Value {
     String(Rc<str>),
     Record(Rc<BTreeMap<&'static str, Value>>),
     Observed(ExprId),
+    Body(Rc<TokenGroup>),
+    Captured {
+        expression: Span,
+        binding: Span,
+        context: usize,
+        quoted: bool,
+    },
+    Inline(usize),
     Quoted {
         expression: ExprId,
         ty: TypeId,
@@ -86,6 +95,8 @@ struct Evaluator<'a> {
     fragments: Vec<Vec<fragments::Piece>>,
     reserved_names: Option<BTreeSet<&'a str>>,
     explicit_names: BTreeSet<Span>,
+    domain_inputs: Vec<super::body::Input>,
+    inline: Vec<super::blocks::Block>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -110,6 +121,8 @@ pub(super) fn expand(
         fragments: Vec::new(),
         reserved_names: None,
         explicit_names: BTreeSet::new(),
+        domain_inputs: Vec::new(),
+        inline: Vec::new(),
     };
     let expected = result_position(&file.ast, definition.result);
     if expected != position && !evaluator.generic_parameter(definition.result) {
@@ -198,8 +211,25 @@ pub(super) fn expand(
     };
     if position.is_none() {
         writer.punctuation(Kind::LBrace, generated);
+        evaluator
+            .domain_inputs
+            .sort_by_key(|slot| slot.expression.start);
+        for slot in &evaluator.domain_inputs {
+            slot.bind(writer, file, generated);
+        }
+    } else if !evaluator.domain_inputs.is_empty() || !evaluator.inline.is_empty() {
+        return Err(error(
+            call.path.span,
+            "runtime inputs require a value insertion",
+        ));
     }
-    if matches!(
+    if !evaluator.inline.is_empty() {
+        let mut pending = Writer::default();
+        pending.punctuation(Kind::LBrace, generated);
+        evaluator.write(&mut pending, fragment)?;
+        pending.punctuation(Kind::RBrace, generated);
+        super::blocks::Block::insert_rendered(&evaluator.inline, writer, file, pending, generated)?;
+    } else if matches!(
         position,
         Some(MacroPosition::Declarations | MacroPosition::Statements)
     ) {
@@ -284,10 +314,9 @@ impl Evaluator<'_> {
             span: Span::new(span.file, span.end, span.end),
             tight_left: false,
         });
-        let tree = Arc::new(parser::parse(
+        let tree = Arc::new(parser::parse_macro_computation(
             self.file.source(),
             &tokens,
-            FileKind::Snippet,
         )?);
         let [item] = tree.items.as_slice() else {
             return Err(error(span, "expected one expression"));

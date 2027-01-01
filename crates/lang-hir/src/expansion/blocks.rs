@@ -16,17 +16,17 @@ use lang_syntax::{
     visit::{self, AstVisitor},
 };
 
-pub(super) struct Block<'a> {
-    name: &'a str,
+pub(super) struct Block {
+    name: String,
     ty: Span,
     input: Span,
 }
 
-impl<'a> Block<'a> {
+impl Block {
     pub(super) fn bind(
         file: &File,
-        parameter: &'a MacroParameter,
-        input: &'a TokenGroup,
+        parameter: &MacroParameter,
+        input: &TokenGroup,
     ) -> Result<Self, Diagnostic> {
         let invalid = || {
             Diagnostic::error(
@@ -58,18 +58,26 @@ impl<'a> Block<'a> {
         // this input. Semantic checks happen in the actual control flow.
         parse_block(file, input)?;
         Ok(Self {
-            name: &parameter.name.value,
+            name: parameter.name.value.clone(),
             ty: file.ast.ty(*result).span,
             input: input.span(),
         })
     }
 
-    pub(super) fn expression(name: &'a str, ty: Span, input: Span) -> Self {
-        Self { name, ty, input }
+    pub(super) fn expression(name: &str, ty: Span, input: Span) -> Self {
+        Self {
+            name: name.into(),
+            ty,
+            input,
+        }
     }
 
     pub(super) fn name(&self) -> &str {
-        self.name
+        &self.name
+    }
+
+    pub(super) fn rename(&mut self, index: usize) {
+        self.name = format!("macro_inline{index}");
     }
 
     pub(super) fn insert_all(
@@ -80,6 +88,49 @@ impl<'a> Block<'a> {
         generated: Origin,
     ) -> Result<(), Diagnostic> {
         let tree = parse_block(file, template)?;
+        Self::substitute(
+            blocks,
+            writer,
+            file,
+            file,
+            &tree,
+            template.span(),
+            generated,
+        )
+    }
+
+    pub(super) fn insert_rendered(
+        blocks: &[Self],
+        writer: &mut Writer,
+        file: &File,
+        mut pending: Writer,
+        generated: Origin,
+    ) -> Result<(), Diagnostic> {
+        pending.push(Kind::Eof, "", false, generated);
+        let mut rendered = file.clone();
+        rendered.kind = FileKind::Snippet;
+        pending.finish(&mut rendered)?;
+        let span = rendered.source().span(0, rendered.source_text().len());
+        Self::substitute(
+            blocks,
+            writer,
+            file,
+            &rendered,
+            &rendered.ast,
+            span,
+            generated,
+        )
+    }
+
+    fn substitute(
+        blocks: &[Self],
+        writer: &mut Writer,
+        file: &File,
+        rendered: &File,
+        tree: &Ast,
+        template: Span,
+        generated: Origin,
+    ) -> Result<(), Diagnostic> {
         let mut insertions = Vec::new();
         let mut needs_scope = false;
         let emit = |writer: &mut Writer, span| {
@@ -90,16 +141,25 @@ impl<'a> Block<'a> {
                 generated.invocation.unwrap_or(generated.authored),
             );
         };
+        let copy = |writer: &mut Writer, span: Span| {
+            if std::ptr::eq(rendered, file) {
+                emit(writer, span);
+            } else {
+                for &token in rendered.tokens_in(span) {
+                    writer.copy(rendered, token);
+                }
+            }
+        };
         for block in blocks {
             let mut uses = Uses {
-                file,
-                name: block.name,
+                file: rendered,
+                name: &block.name,
                 positions: Vec::new(),
                 count: 0,
                 barrier: false,
                 error: None,
             };
-            uses.visit_ast(&tree);
+            uses.visit_ast(tree);
             if let Some(error) = uses.error {
                 return Err(error);
             }
@@ -139,9 +199,9 @@ impl<'a> Block<'a> {
             }
         }
         insertions.sort_unstable_by_key(|(position, _)| position.start);
-        let mut cursor = template.span().start;
+        let mut cursor = template.start;
         for (position, block) in insertions {
-            emit(writer, Span::new(file.id, cursor, position.start));
+            copy(writer, Span::new(file.id, cursor, position.start));
             writer.punctuation(Kind::LBrace, generated);
             writer.punctuation(Kind::Keyword(Kw::Let), generated);
             writer.binding("macro_block_value", generated);
@@ -158,7 +218,7 @@ impl<'a> Block<'a> {
             writer.punctuation(Kind::RBrace, generated);
             cursor = position.end;
         }
-        emit(writer, Span::new(file.id, cursor, template.span().end));
+        copy(writer, Span::new(file.id, cursor, template.end));
         if needs_scope {
             writer.punctuation(Kind::RBrace, generated);
         }

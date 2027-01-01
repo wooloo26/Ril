@@ -239,6 +239,7 @@ impl<'a> Evaluator<'a> {
                 Value::Deferred(_) => self
                     .defer_expression(span, environment, context)
                     .map(Value::Deferred),
+                Value::Body(body) => self.body_member(&body, &name.value, span),
                 value => value.member(&name.value, span),
             },
             Expr::Binary { left, op, right } => {
@@ -269,6 +270,10 @@ impl<'a> Evaluator<'a> {
                     ">=" => ordering.is_ge(),
                     _ => return Err(unsupported()),
                 }))
+            }
+            Expr::Match { value, arms, .. } => {
+                let subject = self.evaluate(tree, *value, environment, context)?;
+                self.select(tree, subject, arms, environment, context, span)
             }
             Expr::If {
                 condition, yes, no, ..
@@ -503,7 +508,7 @@ impl<'a> Evaluator<'a> {
                 }
                 ("Meta", "compile_error", [Value::String(message)]) => {
                     return Err(Diagnostic::error(
-                        Code::E0830,
+                        Code::E0832,
                         self.generated.invocation.unwrap_or(span),
                         message.to_string(),
                     ));
