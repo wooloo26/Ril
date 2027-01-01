@@ -525,12 +525,25 @@ fn parse_binding(is_meta: bool, top: bool) @Parser -> new !<StmtKind, Diagnostic
 fn parse_defer_stmt() @Parser -> new !<StmtKind, Diagnostic> {
     State::bump_span()
     let guarded = State::tight_kind(Kind::Question) && State::eat_kind(Kind::Question)
+    let target = if guarded && State::current()._.kind == Kind::Ident(IdentKind::Value) &&
+        State::peek_token(1)?._.kind == Some(Kind::LeftBrace) {
+        Some(^State::parse_name(Some(Word::Value), false))
+    } else {
+        None
+    }
     let body = if State::is_text("{{") {
         ^Control::parse_block()
     } else {
         ^ParseExpr::parse_expr()
     }
-    Ok(StmtKind::Defer(guarded, body))
+    if guarded && target == None && let Expr::Block(..) = Parser::expr(body)._.value {
+        return Err(Diag::error(
+            Code::E0120,
+            Parser::expr(body)._.span,
+            "a 'defer?' block requires a target binding before '{{'",
+        ))
+    }
+    Ok(StmtKind::Defer(guarded, target, body))
 }
 
 fn parse_with_group() @Parser -> new !<[]Handler, Diagnostic> {

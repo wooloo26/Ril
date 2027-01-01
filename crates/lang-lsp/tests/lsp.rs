@@ -2161,3 +2161,49 @@ fn lsp_hover_on_expression_hole_renders_interactive_probe_card()
     );
     Ok(())
 }
+
+#[test]
+fn guarded_cleanup_hover_reports_binding_and_disarm_rule() -> Result<(), Box<dyn std::error::Error>>
+{
+    let uri = "file:///cleanup_hover.ril";
+    let source = "linear type nom Ticket(int)\nfn close(ticket: Ticket) -> () { let Ticket::(_) = ticket }\nfn main() -> () {\n    let ticket = Ticket::(3)\n    defer? ticket { close(ticket) }\n}\n";
+    let mut input = Vec::new();
+    for message in [
+        json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}),
+        json!({"jsonrpc": "2.0", "method": "textDocument/didOpen",
+            "params": {"textDocument": {"uri": uri, "languageId":"ril", "version":1, "text":source}}}),
+        json!({"jsonrpc":"2.0", "id":2, "method":"textDocument/hover",
+            "params":{"textDocument":{"uri":uri}, "position":{"line":4,"character":8}}}),
+        json!({"jsonrpc":"2.0", "id":3, "method":"textDocument/definition",
+            "params":{"textDocument":{"uri":uri}, "position":{"line":4,"character":12}}}),
+        json!({"jsonrpc":"2.0","id":4,"method":"shutdown","params":null}),
+        json!({"jsonrpc":"2.0","method":"exit"}),
+    ] {
+        input.extend(frame_lsp(&message));
+    }
+    let mut output = Vec::new();
+    lang_lsp::handle_session(Cursor::new(input), &mut output)?;
+    let frames = parse_lsp_frames(&output)?;
+    let text = frames
+        .iter()
+        .find(|frame| frame["id"] == 2)
+        .and_then(|frame| frame.pointer("/result/contents/value"))
+        .and_then(Value::as_str)
+        .ok_or("missing guarded cleanup hover")?;
+    assert!(
+        text.contains("ticket") && text.contains("disarmed"),
+        "{text}"
+    );
+    let definition = frames
+        .iter()
+        .find(|frame| frame["id"] == 3)
+        .ok_or("missing target definition")?;
+    assert_eq!(
+        definition
+            .pointer("/result/range/start/line")
+            .or_else(|| definition.pointer("/result/0/range/start/line")),
+        Some(&json!(3)),
+        "{definition}"
+    );
+    Ok(())
+}

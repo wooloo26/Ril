@@ -5009,7 +5009,7 @@ fn run_with_finish(id: int, fail: bool) @Trace -> !<int, str> {
 
 fn run_with_match_and_multi_stmt(id: int, fail: bool) @Trace -> !<int, str> {
     let h = Handle::(id)
-    defer? {
+    defer? h {
         Trace::emit(99)
         close_handle(h)
     }
@@ -6496,7 +6496,7 @@ mut fn close(t: Ticket, mut log: []int) -> () {
 }
 mut fn acquire(keep: bool, mut log: []int) -> ?Ticket {
     let h = Ticket::(42)
-    defer? {
+    defer? h {
         Array::push(mut log, 0)
         let local = Ticket::(1)
         close(local, mut log)
@@ -6522,7 +6522,7 @@ linear type nom Item(int)
 fn close(h: Item) -> () { let Item::(_) = h }
 fn bad(flag: bool) -> () {
     let h = Item::(1)
-    defer? { if flag { close(h) } }
+    defer? h { if flag { close(h) } }
 }
 
 -- @case conditional_cleanup_rejects_an_extra_consumption_on_one_path compile-fail E0625
@@ -6531,7 +6531,7 @@ fn close(h: Item) -> () { let Item::(_) = h }
 fn bad(flag: bool) -> () {
     let a = Item::(1)
     let b = Item::(2)
-    defer? { close(a); if flag { close(b) } }
+    defer? a { close(a); if flag { close(b) } }
     close(a)
     close(b)
 }
@@ -6541,11 +6541,29 @@ linear type nom Item(int)
 fn close(h: Item) -> () { let Item::(_) = h }
 fn bad() -> () {
     let token = Item::(1)
-    defer? {
+    defer? token {
         let token = Item::(2)
         close(token)
     }
     close(token)
+}
+
+-- @case conditional_cleanup_target_must_equal_consumed_binding compile-fail E0625
+linear type nom Ticket(int)
+fn close(ticket: Ticket) -> () { let Ticket::(_) = ticket }
+fn bad() -> () {
+    let first = Ticket::(1)
+    let second = Ticket::(2)
+    defer? first { close(second) }
+    close(first)
+}
+
+-- @case conditional_cleanup_named_target_is_not_a_new_binding compile-fail E0204
+linear type nom Ticket(int)
+fn close(ticket: Ticket) -> () { let Ticket::(_) = ticket }
+fn bad() -> () {
+    let ticket = Ticket::(1)
+    defer? missing { close(ticket) }
 }
 
 -- @case conditional_cleanup_handles_single_composite_owner compile-pass
@@ -6553,7 +6571,7 @@ linear type nom Item(int)
 fn close(h: Item) -> () { let Item::(_) = h }
 fn good() -> () {
     let pair = (Item::(1), Item::(2))
-    defer? {
+    defer? pair {
         let (a, b) = pair
         close(a)
         close(b)

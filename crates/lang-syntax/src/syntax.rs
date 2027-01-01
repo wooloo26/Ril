@@ -644,6 +644,7 @@ pub enum StmtKind {
     Binding(Box<Binding>),
     Defer {
         guarded: bool,
+        target: Option<Name>,
         body: ExprId,
     },
     With(Vec<Handler>),

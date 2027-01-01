@@ -331,12 +331,34 @@ impl Parser<'_> {
                 if guarded {
                     self.bump();
                 }
+                let target = if guarded
+                    && self.current().kind == Kind::Ident(IdentKind::Value)
+                    && self.next_text() == "{"
+                {
+                    Some(self.name(Some(Word::Value), false)?)
+                } else {
+                    None
+                };
                 let body = if self.is("{") {
                     self.block()?
                 } else {
                     self.expr()?
                 };
-                StmtKind::Defer { guarded, body }
+                if guarded
+                    && target.is_none()
+                    && matches!(self.ast.expr(body).value, crate::syntax::Expr::Block { .. })
+                {
+                    return Err(self.error(
+                        Code::E0120,
+                        self.ast.expr(body).span,
+                        "a 'defer?' block requires a target binding before '{'",
+                    ));
+                }
+                StmtKind::Defer {
+                    guarded,
+                    target,
+                    body,
+                }
             }
             "with" if !top => {
                 self.bump();

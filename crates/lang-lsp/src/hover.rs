@@ -22,6 +22,26 @@ pub(crate) fn hover(state: &mut LspState, params: &Value) -> Option<Value> {
     let file = typed.hir.files().find(|f| f.path == ws.entry_logical)?;
     let file_id = file.id;
 
+    // Use the resolved identity even when the cleanup target is inferred from a call.
+    for (statement, target) in &typed.defer_targets {
+        if statement.file == file_id
+            && (statement.start..statement.start + "defer?".len()).contains(&offset)
+        {
+            let name = &typed.hir.definition(*target).name;
+            let declaration = file.source().location(name.span.start)?;
+            let marker = file
+                .source()
+                .span(statement.start, statement.start + "defer?".len());
+            return Some(json!({
+                "contents": { "kind": "markdown", "value": format!(
+                    "Cleanup for `{}` (line {}). The whole action is disarmed when this binding is consumed, destructured or returned.",
+                    name.value, declaration.line
+                ) },
+                "range": span_to_file_range(file.source(), marker)
+            }));
+        }
+    }
+
     // 1. Direct definition under cursor.
     for (def_id, def) in typed.hir.definitions() {
         if def.name.span.file == file_id

@@ -571,9 +571,15 @@ fn invalid() -> []int { meta [1, 2] }
 fn cleanup() -> () {
     defer? close(h)
     defer? b |> close
-    defer? { release(c) }
+    defer? c { release(c) }
     defer ordinary()
 }
+
+-- @case conditional_cleanup_block_requires_target compile-fail E0120 stage=parse
+fn bad() -> () { defer? { close(resource) } }
+
+-- @case conditional_cleanup_grouped_block_requires_target compile-fail E0120 stage=parse
+fn bad() -> () { defer? ({ close(resource) }) }
 
 -- @case conditional_cleanup_marker_cannot_detach compile-fail E0120 stage=parse
 fn bad() -> () { defer ? close(h) }

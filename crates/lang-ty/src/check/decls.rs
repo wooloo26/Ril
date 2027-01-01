@@ -2416,7 +2416,11 @@ impl Checker<'_> {
                     self.check_decl_fn_item(env, &target_name, decl_item);
                 }
             }
-            StmtKind::Defer { body, guarded } => {
+            StmtKind::Defer {
+                body,
+                guarded,
+                target: explicit,
+            } => {
                 self.check_defer_stmt(env, *body);
                 if *guarded && !env.flags.shadow {
                     // Use the union of potential consuming uses here. A branch
@@ -2426,7 +2430,26 @@ impl Checker<'_> {
                     if consumed.len() == 1
                         && let Some(&target) = consumed.iter().next()
                     {
-                        self.defer_targets.insert(node.span, target);
+                        if let Some(name) = explicit
+                            && self
+                                .hir
+                                .resolve(name.span)
+                                .and_then(|resolution| resolution.definition())
+                                != Some(target)
+                        {
+                            self.defer_targets.remove(&node.span);
+                            self.error(
+                                Code::E0625,
+                                name.span,
+                                format!(
+                                    "defer? names '{}' but the cleanup consumes '{}'",
+                                    name.value,
+                                    self.hir.definition(target).name.value
+                                ),
+                            );
+                        } else {
+                            self.defer_targets.insert(node.span, target);
+                        }
                     } else {
                         self.defer_targets.remove(&node.span);
                     }

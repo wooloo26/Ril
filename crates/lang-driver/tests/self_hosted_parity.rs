@@ -650,9 +650,14 @@ impl AstHasher {
                 self.hash_opt_expr(ast, b.fallback);
                 self.mix_bool(b.is_meta);
             }
-            StmtKind::Defer { guarded, body } => {
+            StmtKind::Defer {
+                guarded,
+                target,
+                body,
+            } => {
                 self.mix(8);
                 self.mix_bool(*guarded);
+                self.mix_opt_name(target.as_ref());
                 self.hash_expr(ast, *body);
             }
             StmtKind::With(hds) => {
@@ -1779,6 +1784,7 @@ fn formatting_preserves_expression_structure_and_control_flow() {
         "fn shared() -> () { buf |> ^mut ^share }",
         "fn defer_call() -> () { defer? finalize(stmt) }",
         "fn defer_pipe() -> () { defer? stmt |> finalize }",
+        "fn defer_block() -> () { defer? resource { record(1); close(resource) } }",
         "fn calc() -> int { meta([1, 2])[0] + meta((2, 3)).1 }",
         "meta [Tag] fn label() -> str { meta(item.key) }",
         "fn label() -> str { meta(item).key }",

@@ -149,7 +149,7 @@ impl Analyzer<'_> {
                     self.discard(ledger, &value);
                 }
             }
-            StmtKind::Defer { guarded, body } => {
+            StmtKind::Defer { guarded, body, .. } => {
                 let mut guard_decl = None;
                 let mut auto_disarm = Vec::new();
                 let mut arm_ledger = None;

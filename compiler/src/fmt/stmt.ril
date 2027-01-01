@@ -311,8 +311,11 @@ pkg fn print_stmt(id: StmtId) @Fmt -> DocId {
         StmtKind::ModuleForbids(forbids) -> Ty::print_forbids(forbids)
         StmtKind::Import(imp) -> print_import(vis, imp, stmt_span)
         StmtKind::Binding(binding) -> print_binding(vis, binding)
-        StmtKind::Defer(guarded, expr_id) -> {
-            let kw = Context::text(if guarded { "defer? " } else { "defer " })
+        StmtKind::Defer(guarded, target, expr_id) -> {
+            let kw = Context::text(match target {
+                Some(name) -> "defer? {name._.value} "
+                None -> if guarded { "defer? " } else { "defer " }
+            })
             let e = FmtExpr::print_expr(expr_id)
             Context::concat([kw, e])
         }

@@ -661,6 +661,9 @@ fn formats_at_ctl_ops_and_handlers_canonically() -> () {
     let defer_src = lines([
         "fn cleanup(x: int) -> () {{",
         "    defer? drop(x)",
+        "    defer? x {{",
+        "        drop(x)",
+        "    }}",
         "    defer {{",
         "        drop(x)",
         "    }}",

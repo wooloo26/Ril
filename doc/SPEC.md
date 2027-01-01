@@ -2971,7 +2971,7 @@ Multi-core data parallelism (`std/parallel`), memory-ordered atomics (`std/sys::
 
 ### Deferred Cleanup Statements (`defer`)
 
-`defer` or `defer?` followed by a block or expression registers a block-scoped cleanup statement evaluated lazily at block exit in strict LIFO order alongside sibling `with` statements:
+A `defer` or `defer?` statement registers a block-scoped cleanup statement evaluated lazily at block exit in strict LIFO order alongside sibling `with` statements:
 
 ```ril
 use std/io
@@ -3037,12 +3037,13 @@ let _: bool = run_with_cleanup(\-> ()) == ["body", "cleanup"]
 | Provenance & LIFO checking (`E0549`, `E0535`, `E0553`, `E0604`, `E0527`, `E0625`) | Checked in reverse (LIFO) order at every exit edge. Does not lock sequential `ref`/`mut` uses in the body; `defer close(mut conn)` satisfies `E0527`. Once armed, the body and later `defer`s cannot freeze (`E0535`), escape (`E0604`), share via `^mut` (`E0510`/`E0604`), or reassign a `var mut` slot (`E0553`). Plain `defer body` always runs unconditionally at every scope exit (subsequent consumption of a linear binding consumed by `body` fails `E0549`). Conditional `defer? body` infers the unique outer linear binding consumed by the body. See the rules below.
 | Unwinding & `with` stacking | Shares one block LIFO stack with statement `with` (`with` above `defer` covers it). Runs once per reached registration on normal exit, `return`, `recur(...)` iteration tail jump (after evaluating next-iteration arguments and before binding the next state), `^`, panic unwinding, and `Ctl::unwind`. Because `defer` carries implicit `@no(ctl, panic)` (`E0628`), cleanup cannot trigger a double-panic abort |
 
-`defer?` requires exactly one live, non-reassignable outer linear binding. All normal paths of the cleanup consume that same binding in full, and none consume another outer binding (`E0625`). Borrowing another live resource or consuming resources created inside the cleanup is permitted. An already consumed binding fails `E0549`. A second guard on the same binding fails `E0625`. The question mark attaches to `defer`.
+`defer?` requires exactly one live, non-reassignable outer linear binding. All normal paths of the cleanup consume that same binding in full, and none consume another outer binding (`E0625`). Borrowing another live resource or consuming resources created inside the cleanup is permitted. An already consumed binding fails `E0549`. A second guard on the same binding fails `E0625`. The question mark attaches to `defer`. A guarded block, even when parenthesized, must name its target, as in `defer? handle { close(handle) }`. The name refers to an existing binding before the block opens. It must resolve to the binding consumed by the cleanup. For an expression such as a direct or piped call, the compiler infers the target from consumption, independently of argument order.
 
 `defer? close(h)` and `defer? h |> close` are equivalent. The whole cleanup is disarmed when `h` is consumed, destructured or returned. In `finish(h, ^check())`, failure in `check` still runs the cleanup. Once `finish` receives `h`, an error from `finish` leaves the cleanup disarmed. Ordinary success without transferring `h` also runs an armed cleanup. Merging live branches with different consumption states fails `E0625`. No runtime liveness flag is required.
 
 ```ebnf
-DeferStatement ::= ( "defer" | "defer?" ) ( Block | Expression )
+DeferStatement ::= "defer" ( Block | Expression )
+                 | "defer?" ( ValueName Block | Expression )
 ```
 
 ### Mandatory Inspection of Fallible Results and Must-Consume Linear Values

@@ -471,7 +471,7 @@ fn work() -> () {
 eff Yield { fn step() @ctl -> () }
 mut fn work(mut log: []int) -> () {
     with @ctl Yield::step = \k -> {
-        defer? {
+        defer? k {
             Array::push(mut log, 1)
             Ctl::unwind(k)
         }
@@ -483,7 +483,7 @@ mut fn work(mut log: []int) -> () {
 -- @case defer_guard_rejects_non_linear_binding compile-fail E0625
 fn bad() -> () {
     let x = 1
-    defer? { let _ = x }
+    defer? x { let _ = x }
     --    ^ E0625
 }
 
@@ -512,7 +512,7 @@ fn close(t: Tok) -> () { let Tok::(_) = t }
 fn bad() -> () {
     let a = Tok::(1)
     let b = Tok::(2)
-    defer? { close(a); close(b) }
+    defer? a { close(a); close(b) }
     -- ^ E0625
     close(a)
 }

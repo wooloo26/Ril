@@ -72,7 +72,7 @@ fn increment(n: int) -> !<int, str> {
 }
 ```
 
-An unconditional `defer close(h)` consumes `h` on scope exit. Use `defer? close(h)` or `defer? h |> close` if another path can return or consume the resource. The compiler identifies the resource from the cleanup and disarms the entire action on transfer. Both forms participate in the same LIFO cleanup order.
+An unconditional `defer close(h)` consumes `h` on scope exit. Use `defer? close(h)` or `defer? h |> close` if another path can return or consume the resource. For a cleanup block, name the existing binding explicitly, as in `defer? handle { close(handle) }`. The compiler infers the resource for a direct or piped call and disarms the entire action on transfer. Both forms participate in the same LIFO cleanup order.
 
 ### Structured loops (`per`, `loop`, `recur`, `leave`, `onward`), phases, and proofs
 

@@ -278,7 +278,7 @@ pub type sum StmtKind {
     ModuleForbids([]Path)
     Import(Import)
     Binding(Binding)
-    Defer(bool, ExprId)
+    Defer(bool, ?Name, ExprId)
     With([]Handler)
     WithCall(ExprId, ?PatternId)
     ExprStmt(ExprId)
