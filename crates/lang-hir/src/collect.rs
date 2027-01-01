@@ -123,8 +123,11 @@ fn lower_impl(
             Ok(()) => {
                 // The provisional checker belongs only to expansion.
                 expanded.static_evaluator = None;
+                expanded.layout_planners = Default::default();
                 if let Some(original) = expanded.original.as_mut() {
-                    std::sync::Arc::make_mut(original).static_evaluator = None;
+                    let original = std::sync::Arc::make_mut(original);
+                    original.static_evaluator = None;
+                    original.layout_planners = Default::default();
                 }
                 program.files.insert(id, expanded);
             }

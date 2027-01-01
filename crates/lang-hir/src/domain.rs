@@ -15,9 +15,18 @@ use lang_syntax::{
 };
 use std::collections::BTreeMap;
 
+/// Two generated layouts can share an outer invocation. Use the lexical
+/// source and expansion context as well as the user-visible call position.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub struct Invocation {
+    pub(crate) caller: Span,
+    pub(crate) reference: Span,
+    pub(crate) context: usize,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct ProbeInput {
-    pub invocation: Span,
+    pub invocation: Invocation,
     pub index: usize,
     /// Span of the original input, independent of intermediate expansion positions.
     pub expression: Span,
@@ -30,12 +39,12 @@ pub(crate) struct Width {
     pub uninitialized: bool,
 }
 
-pub(crate) type InputWidths = BTreeMap<(Span, usize), Width>;
+pub(crate) type InputWidths = BTreeMap<(Invocation, usize), Width>;
 
 impl File {
     pub fn set_input_widths(
         &mut self,
-        invocation: Span,
+        invocation: Invocation,
         index: usize,
         width: Option<usize>,
         required_width: Option<usize>,
@@ -50,7 +59,7 @@ impl File {
         );
     }
 
-    pub fn mark_uninitialized_input(&mut self, invocation: Span, index: usize) {
+    pub fn mark_uninitialized_input(&mut self, invocation: Invocation, index: usize) {
         std::sync::Arc::make_mut(&mut self.input_widths)
             .entry((invocation, index))
             .or_default()
@@ -66,12 +75,43 @@ pub fn plan_independent_inputs(
     crate::expansion::domain::plan_independent_inputs(file, target, planner);
 }
 
-pub fn probe(
-    file: &File,
-    target: lang_source::target::CompileTarget,
-    planner: Planner,
-) -> Result<Option<(File, Vec<ProbeInput>)>, Diagnostic> {
-    crate::expansion::domain::probe(file, target, planner)
+impl File {
+    /// The source may introduce layouts only after an ordinary template is
+    /// expanded. Do not start a speculative check if no such tokens exist.
+    pub fn may_request_widths(&self) -> bool {
+        use lang_syntax::lexer::Kw;
+        self.tokens()
+            .iter()
+            .any(|token| token.kind == Kind::Keyword(Kw::Macro))
+            && (!self.layout_planners.is_empty()
+                || self.tokens().iter().any(|token| {
+                    matches!(token.kind, Kind::Ident(_))
+                        && crate::expansion::imports::prelude_macros()
+                            .contains_key(token.text(self.source()))
+                }))
+    }
+
+    pub fn begin_layout_probe(&mut self, planner: Planner) {
+        self.domain_planner = Some(planner);
+        self.layout_probes = Some(Vec::new());
+    }
+
+    pub fn has_layout_probes(&self) -> bool {
+        self.layout_probes
+            .as_ref()
+            .is_some_and(|items| !items.is_empty())
+    }
+
+    /// Probe bindings are identified by the origin of their generated
+    /// keyword. No user name or temporary AST index crosses a rewrite.
+    pub fn layout_probe(&self, statement: Span) -> Option<ProbeInput> {
+        let probes = self.layout_probes.as_ref()?;
+        let marker = self.origin(self.tokens_in(statement).first()?.span);
+        let input = probes.get(marker.context)?;
+        (marker.authored == input.invocation.reference
+            && marker.invocation == Some(input.invocation.caller))
+        .then_some(*input)
+    }
 }
 
 /// A compiler client can supply a planner without making name resolution

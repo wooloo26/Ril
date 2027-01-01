@@ -210,3 +210,21 @@ quote fn invalid(site: Macro::Call) -> BitLayout::ComputedOutput<{ forged(site.v
 }
 
 fn bad(number: int) -> int { macro(invalid { {number} }) }
+
+-- @case generated_layouts_keep_independent_widths run-pass backend=both
+quote fn fields(byte: U8) -> (0..2, 0..8, 0..16) {
+    macro(bits(byte) { byte -> 1 | 3 | 4 })
+}
+quote fn pair(byte: U8, word: U16) -> (U8, U16) {
+    (macro(bits(byte) { byte }), macro(bits(word) { word }))
+}
+fn main() -> () {
+    assert(macro(fields(0x9a)) == (1, 1, 10))
+    assert(macro(pair(8, 513)) == (8, 513))
+}
+
+-- @case generated_layouts_require_valid_bounds compile-fail E0832
+quote fn unbounded(value: int) -> int {
+    macro(bits(value) { value })
+}
+fn invalid(value: int) -> int { macro(unbounded(value)) }

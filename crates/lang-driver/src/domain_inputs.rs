@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use lang_access::iface::Export;
 use lang_hir::{File, domain::ProbeInput};
 use lang_session::VirtualPackage;
-use lang_source::span::{FileId, Span};
+use lang_source::span::FileId;
 use lang_syntax::syntax::{Expr, ExprId, StmtKind};
 use lang_ty::{BoundExpr, ImportedTypeMeta, Ty, TypeRefinement, TypedProgram, Value};
 
@@ -95,12 +95,6 @@ impl ValueType {
     }
 }
 
-#[derive(Default)]
-struct Site {
-    inputs: Vec<ProbeInput>,
-    expressions: Vec<ExprId>,
-}
-
 struct Observation {
     position: usize,
     input: ProbeInput,
@@ -172,33 +166,12 @@ fn observe(
     files: &[File],
     context: &Context<'_>,
 ) -> Vec<Observation> {
-    let mut probes = Vec::new();
-    let mut sites: BTreeMap<usize, BTreeMap<Span, Site>> = BTreeMap::new();
-    for (position, file) in files.iter().enumerate() {
-        let Ok(Some((probe, inputs))) =
-            lang_hir::domain::probe(file, package.target, crate::domain_plan::build)
-        else {
-            continue;
-        };
-        for input in inputs {
-            sites
-                .entry(position)
-                .or_default()
-                .entry(input.invocation)
-                .or_default()
-                .inputs
-                .push(input);
-        }
-        probes.push((position, probe));
-    }
-    if sites.is_empty() {
+    if !files.iter().any(File::may_request_widths) {
         return Vec::new();
     }
     let mut temporary = files.to_vec();
-    for (position, probe) in probes {
-        if let Some(file) = temporary.get_mut(position) {
-            *file = probe;
-        }
+    for file in &mut temporary {
+        file.begin_layout_probe(crate::domain_plan::build);
     }
     // Call the lower layers directly. Re-entering the driver would probe
     // recursively and risk publishing a speculative program to its cache.
@@ -209,6 +182,9 @@ fn observe(
         context.package_names.clone(),
         package.dep_mounts.clone(),
     );
+    if !program.files().any(File::has_layout_probes) {
+        return Vec::new();
+    }
     let forward_references: Vec<_> = diagnostics
         .iter()
         .filter(|issue| issue.code == Some(lang_source::diag::Code::E0207))
@@ -225,28 +201,16 @@ fn observe(
     );
     let (typed, _) = lang_ty::check_partial_with_imports(program, package.budget, imports);
     let mut observations = Vec::new();
-    for (position, mut requests) in sites {
-        let Some(original) = files.get(position) else {
-            continue;
-        };
+    for (position, original) in files.iter().enumerate() {
         let file = typed.hir.file(original.id);
-        // A preceding ordinary macro can move every temporary expression.
-        // Recover the bindings by invocation and source order, never by name.
+        if !file.has_layout_probes() {
+            continue;
+        }
         for statement in file.ast.statements() {
             if let StmtKind::Binding(binding) = &statement.value.kind
                 && let Some(value) = binding.value
-                && let Some(site) = requests.get_mut(&file.authored_span(statement.span))
+                && let Some(input) = file.layout_probe(statement.span)
             {
-                site.expressions.push(value);
-            }
-        }
-        for mut site in requests.into_values() {
-            if site.inputs.len() != site.expressions.len() {
-                continue;
-            }
-            site.expressions
-                .sort_by_key(|&value| file.ast.expr(value).span.start);
-            for (input, value) in site.inputs.into_iter().zip(site.expressions) {
                 // Forward and self references cannot gain a type in a later
                 // round. Preserve only this dependency status. Final lowering
                 // diagnoses it on the original operand.
