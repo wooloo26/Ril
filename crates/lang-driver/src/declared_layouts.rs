@@ -11,9 +11,7 @@ use lang_source::{
 };
 use lang_ty::TypedProgram;
 
-use super::{
-    bit_layout, build_imported_tables, build_resource_context, domain_inputs::Context, domain_plan,
-};
+use super::{bit_layout, build_imported_tables, domain_inputs::Context, domain_plan};
 
 fn check_signature(
     program: &TypedProgram,
@@ -93,10 +91,7 @@ pub(super) fn prepare(
         package.dep_mounts.clone(),
     );
     program.target_triple = package.triple.clone();
-    program.set_resource_context(build_resource_context(
-        package,
-        context.interface_blobs.clone(),
-    ));
+    program.set_resource_context(context.resources.clone());
     let imports = build_imported_tables(
         &program,
         context.imports,

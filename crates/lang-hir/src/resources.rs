@@ -2,7 +2,7 @@ use std::{
     collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Mutex, PoisonError},
 };
 
 /// Maximum size of a single embedded resource file (4 MiB).
@@ -22,6 +22,7 @@ pub struct ResourceContext {
     pub preloaded: BTreeMap<(String, PathBuf), Arc<[u8]>>,
     pub resource_errors: BTreeMap<(String, String), String>,
     pub interface_blobs: BTreeMap<(String, String), Arc<[u8]>>,
+    pub disk_reads: Option<DiskResourceReads>,
 }
 
 /// Validates and normalizes a resource path against the hard denylist and allowlist.
@@ -104,6 +105,39 @@ pub fn verify_case_sensitive_path(root: &Path, normalized_rel: &str) -> Result<(
 /// Resolved resource `(normalized_path_or_blob, raw_bytes)`.
 pub type LoadedResource = (String, Arc<[u8]>);
 
+pub type ResourceRead = Result<LoadedResource, (bool, String)>;
+
+type ResourceKey = (String, String);
+type Reads = BTreeMap<ResourceKey, (usize, ResourceRead)>;
+
+/// A single compilation sees a stable resource snapshot, including failed
+/// disk reads. The order lets a subsequent query stop at the first change
+/// before loading resources selected by an obsolete branch.
+#[derive(Clone, Debug, Default)]
+pub struct DiskResourceReads(Arc<Mutex<Reads>>);
+
+impl DiskResourceReads {
+    pub fn entries(&self) -> Vec<(ResourceKey, ResourceRead)> {
+        let reads = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut entries = reads.iter().collect::<Vec<_>>();
+        entries.sort_unstable_by_key(|(_, (order, _))| *order);
+        entries
+            .into_iter()
+            .map(|(key, (_, read))| (key.clone(), read.clone()))
+            .collect()
+    }
+
+    fn capture(&self, key: ResourceKey, load: impl FnOnce() -> ResourceRead) -> ResourceRead {
+        let mut reads = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let order = reads.len();
+        reads
+            .entry(key)
+            .or_insert_with(|| (order, load()))
+            .1
+            .clone()
+    }
+}
+
 impl ResourceContext {
     /// Resolves an embedded resource path for `mount` (either `.rili` blob, preloaded virtual
     /// resource, or sandboxed on-disk file under `package_roots[mount]`).
@@ -176,6 +210,15 @@ impl ResourceContext {
             return Ok((normalized, Arc::clone(raw_bytes)));
         }
 
+        if let Some(reads) = &self.disk_reads {
+            return reads.capture((mount.to_owned(), normalized.clone()), || {
+                self.read_disk(mount, normalized)
+            });
+        }
+        self.read_disk(mount, normalized)
+    }
+
+    fn read_disk(&self, mount: &str, normalized: String) -> ResourceRead {
         if let Some(pkg_root) = self.package_roots.get(mount) {
             let canon_root = pkg_root.canonicalize().map_err(|_| {
                 (

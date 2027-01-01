@@ -16,7 +16,7 @@ use lang_syntax::{
 use lang_ty::Value;
 use std::sync::Arc;
 
-use super::{build_imported_tables, build_resource_context, domain_inputs::Context};
+use super::{build_imported_tables, domain_inputs::Context};
 
 fn descriptors() -> [Value; TEMPLATE_SHAPES.len()] {
     TEMPLATE_SHAPES.map(|(kind, minimum, can_append)| {
@@ -75,10 +75,7 @@ pub(super) fn prepare(
         package.dep_mounts.clone(),
     );
     program.target_triple = package.triple.clone();
-    program.set_resource_context(build_resource_context(
-        package,
-        context.interface_blobs.clone(),
-    ));
+    program.set_resource_context(context.resources.clone());
     let imports = build_imported_tables(
         &program,
         context.imports,

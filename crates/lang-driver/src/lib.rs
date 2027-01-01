@@ -535,7 +535,7 @@ impl Compiler {
         let must_consume = prepared.must_consume_types.clone();
         let must_consume_params = prepared.must_consume_params.clone();
         let type_meta = prepared.type_meta.clone();
-        let interface_blobs = prepared.interface_blobs.clone();
+        let resources = prepared.resources.clone();
         let package_names = prepared.package_names.clone();
         let mut diagnostics = prepared.diagnostics.clone();
 
@@ -626,7 +626,7 @@ impl Compiler {
             };
         }
 
-        hir_prog.set_resource_context(build_resource_context(pkg, interface_blobs));
+        hir_prog.set_resource_context(resources);
         let imported_tables = build_imported_tables(
             &hir_prog,
             &prepared.imports,
@@ -702,7 +702,7 @@ impl Compiler {
         let must_consume = prepared.must_consume_types.clone();
         let must_consume_params = prepared.must_consume_params.clone();
         let type_meta = prepared.type_meta.clone();
-        let interface_blobs = prepared.interface_blobs.clone();
+        let resources = prepared.resources.clone();
         let package_names = prepared.package_names.clone();
         let mut diagnostics = prepared.diagnostics.clone();
 
@@ -775,7 +775,7 @@ impl Compiler {
         hir_prog.target_triple = pkg.triple.clone();
         let had_hir_errors = !hir_diags.is_empty();
         diagnostics.extend(hir_diags);
-        hir_prog.set_resource_context(build_resource_context(pkg, interface_blobs));
+        hir_prog.set_resource_context(resources);
         let imported_tables = build_imported_tables(
             &hir_prog,
             &imports,
@@ -1191,7 +1191,7 @@ struct PreparedInputs {
     must_consume_types: BTreeSet<String>,
     must_consume_params: BTreeMap<String, Vec<usize>>,
     type_meta: BTreeMap<String, ty::ImportedTypeMeta>,
-    interface_blobs: BTreeMap<(String, String), Arc<[u8]>>,
+    resources: hir::ResourceContext,
     package_names: BTreeMap<String, String>,
     diagnostics: Vec<Diagnostic>,
     package_key: PackageKey,
@@ -1373,6 +1373,26 @@ fn prepare_inputs(pkg: &VirtualPackage, cache: Option<&IncrementalCache>) -> Pre
             hash: sha256(bytes),
         });
     }
+    let mut package_key = PackageKey::new(
+        pkg.unit,
+        pkg.target,
+        pkg.no,
+        pkg.triple.clone(),
+        pkg.entry.clone(),
+        fingerprints,
+        pkg.allow_resources,
+        pkg.resource_roots.clone(),
+        pkg.resource_errors.clone(),
+        package_names.clone(),
+        pkg.dep_mounts.clone(),
+    );
+    let mut resources = build_resource_context(pkg, interface_blobs);
+    if let Some(cache) = cache
+        && pkg.allow_resources
+        && !pkg.package_roots.is_empty()
+    {
+        cache.observe_resources(&mut package_key, &mut resources, pkg.budget);
+    }
     PreparedInputs {
         sources,
         valid,
@@ -1382,22 +1402,10 @@ fn prepare_inputs(pkg: &VirtualPackage, cache: Option<&IncrementalCache>) -> Pre
         must_consume_types,
         must_consume_params,
         type_meta,
-        interface_blobs,
-        package_names: package_names.clone(),
+        resources,
+        package_names,
         diagnostics,
-        package_key: PackageKey::new(
-            pkg.unit,
-            pkg.target,
-            pkg.no,
-            pkg.triple.clone(),
-            pkg.entry.clone(),
-            fingerprints,
-            pkg.allow_resources,
-            pkg.resource_roots.clone(),
-            pkg.resource_errors.clone(),
-            package_names,
-            pkg.dep_mounts.clone(),
-        ),
+        package_key,
         codegen_hashes,
     }
 }
@@ -1436,7 +1444,7 @@ fn run_frontend_full(
         must_consume_types,
         must_consume_params,
         type_meta,
-        interface_blobs,
+        resources,
         package_names,
         mut diagnostics,
         ..
@@ -1535,7 +1543,7 @@ fn run_frontend_full(
         &mut parsed,
         domain_inputs::Context {
             package_names: &package_names,
-            interface_blobs: &interface_blobs,
+            resources: &resources,
             imports: &imports,
             must_consume: &must_consume_types,
             must_consume_params: &must_consume_params,
@@ -1553,7 +1561,7 @@ fn run_frontend_full(
         pkg.dep_mounts.clone(),
     )?;
     program.target_triple = pkg.triple.clone();
-    program.set_resource_context(build_resource_context(pkg, interface_blobs));
+    program.set_resource_context(resources);
     Ok((
         sources,
         Some(program),
@@ -1576,6 +1584,7 @@ fn build_resource_context(
         preloaded: pkg.resources.clone(),
         resource_errors: pkg.resource_errors.clone(),
         interface_blobs,
+        disk_reads: None,
     }
 }
 

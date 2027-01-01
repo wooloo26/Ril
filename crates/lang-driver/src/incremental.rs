@@ -1,3 +1,5 @@
+mod resources;
+
 use std::{
     collections::{BTreeMap, HashMap},
     fs,
@@ -84,6 +86,7 @@ pub(crate) enum FileFingerprint {
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq, Serialize)]
 pub(crate) struct PackageKey {
+    observed: resources::ResourceInputs,
     pub(crate) unit: String,
     pub(crate) target: CompileTarget,
     pub(crate) no: NoProfile,
@@ -92,9 +95,9 @@ pub(crate) struct PackageKey {
     pub(crate) files: Vec<FileFingerprint>,
     pub(crate) allow_resources: bool,
     pub(crate) resource_roots: BTreeMap<String, Vec<String>>,
-    pub(crate) resource_errors: BTreeMap<(String, String), String>,
+    pub(crate) resource_errors: Vec<((String, String), String)>,
     pub(crate) package_names: BTreeMap<String, String>,
-    pub(crate) dep_mounts: BTreeMap<(String, String), String>,
+    pub(crate) dep_mounts: Vec<((String, String), String)>,
 }
 
 impl PackageKey {
@@ -119,6 +122,7 @@ impl PackageKey {
             Unit::Snippet => "snippet",
         };
         Self {
+            observed: resources::ResourceInputs::default(),
             unit: unit.into(),
             target,
             no,
@@ -127,9 +131,9 @@ impl PackageKey {
             files,
             allow_resources,
             resource_roots,
-            resource_errors,
+            resource_errors: resource_errors.into_iter().collect(),
             package_names,
-            dep_mounts,
+            dep_mounts: dep_mounts.into_iter().collect(),
         }
     }
 }
@@ -268,6 +272,7 @@ impl<K: Eq + std::hash::Hash + Clone, V> LruCache<K, V> {
 }
 
 struct CacheState {
+    resource_paths: LruCache<ContentDigest, Vec<resources::Dependency>>,
     stats: QueryStats,
     decoded_interfaces: LruCache<ContentDigest, Result<Arc<Interface>, String>>,
     parsed_files: LruCache<ParseKey, Result<hir::File, Vec<Diagnostic>>>,
@@ -288,6 +293,7 @@ struct CacheState {
 impl Default for CacheState {
     fn default() -> Self {
         Self {
+            resource_paths: LruCache::new(64),
             stats: QueryStats::default(),
             decoded_interfaces: LruCache::new(128),
             parsed_files: LruCache::new(512),
@@ -444,7 +450,8 @@ impl IncrementalCache {
         None
     }
 
-    pub(crate) fn put_check(&self, key: CheckKey, sources: SourceMap, result: CheckResult) {
+    pub(crate) fn put_check(&self, mut key: CheckKey, sources: SourceMap, result: CheckResult) {
+        self.seal_resources(&mut key.package);
         self.lock().checks.insert(key, (sources, result));
     }
 
@@ -467,7 +474,12 @@ impl IncrementalCache {
     }
 
     pub(crate) fn write_disk_check(&self, key: &CheckKey, result: &CheckResult) {
-        let Some(path) = self.disk_path("check", "json", key) else {
+        if self.disk_dir.is_none() {
+            return;
+        }
+        let mut key = key.clone();
+        self.seal_resources(&mut key.package);
+        let Some(path) = self.disk_path("check", "json", &key) else {
             return;
         };
         let entry = DiskCheckEntry::from(result);
@@ -486,7 +498,8 @@ impl IncrementalCache {
         None
     }
 
-    pub(crate) fn put_typed(&self, key: TypeKey, value: TypedResult) {
+    pub(crate) fn put_typed(&self, mut key: TypeKey, value: TypedResult) {
+        self.seal_resources(&mut key.package);
         self.lock().typed.insert(key, value);
     }
 
@@ -500,7 +513,8 @@ impl IncrementalCache {
         None
     }
 
-    pub(crate) fn put_analysis(&self, key: TypeKey, value: AnalysisResult) {
+    pub(crate) fn put_analysis(&self, mut key: TypeKey, value: AnalysisResult) {
+        self.seal_resources(&mut key.package);
         self.lock().analysis.insert(key, value);
     }
 
@@ -536,9 +550,10 @@ impl IncrementalCache {
 
     pub(crate) fn put_interface(
         &self,
-        key: TypeKey,
+        mut key: TypeKey,
         value: Result<Arc<Interface>, Vec<Diagnostic>>,
     ) {
+        self.seal_resources(&mut key.package);
         if let Ok(interface) = &value
             && let Some(path) = self.disk_path("iface", "rili", &key)
             && let Ok(bytes) = interface.encode()
@@ -563,7 +578,12 @@ impl IncrementalCache {
     }
 
     #[cfg(feature = "native")]
-    pub(crate) fn put_mir(&self, key: MirKey, value: Result<Arc<mir::Program>, Vec<Diagnostic>>) {
+    pub(crate) fn put_mir(
+        &self,
+        mut key: MirKey,
+        value: Result<Arc<mir::Program>, Vec<Diagnostic>>,
+    ) {
+        self.seal_resources(&mut key.access.package);
         self.lock().mir.insert(key, value);
     }
 
@@ -599,9 +619,10 @@ impl IncrementalCache {
     #[cfg(feature = "native")]
     pub(crate) fn put_mir_disk(
         &self,
-        key: MirKey,
+        mut key: MirKey,
         value: Result<Arc<mir::Program>, Vec<Diagnostic>>,
     ) {
+        self.seal_resources(&mut key.access.package);
         if let Ok(program) = &value
             && let Some(path) = self.disk_path("mir", "json", &key)
             && let Ok(bytes) = serde_json::to_vec(&**program)
@@ -643,7 +664,8 @@ impl IncrementalCache {
     }
 
     #[cfg(feature = "native")]
-    pub(crate) fn put_clif(&self, key: MirKey, value: Result<Arc<String>, Vec<Diagnostic>>) {
+    pub(crate) fn put_clif(&self, mut key: MirKey, value: Result<Arc<String>, Vec<Diagnostic>>) {
+        self.seal_resources(&mut key.access.package);
         self.lock().clif.insert(key, value);
     }
 
@@ -670,7 +692,8 @@ impl IncrementalCache {
     }
 
     #[cfg(feature = "native")]
-    pub(crate) fn put_object(&self, key: MirKey, value: Result<Arc<Vec<u8>>, Vec<Diagnostic>>) {
+    pub(crate) fn put_object(&self, mut key: MirKey, value: Result<Arc<Vec<u8>>, Vec<Diagnostic>>) {
+        self.seal_resources(&mut key.access.package);
         if let Ok(bytes) = &value
             && let Some(path) = self.disk_path("obj", "o", &key)
         {
@@ -705,7 +728,8 @@ impl IncrementalCache {
         Some(report)
     }
 
-    pub(crate) fn put_lint(&self, key: LintKey, value: Arc<lang_lint::LintReport>) {
+    pub(crate) fn put_lint(&self, mut key: LintKey, value: Arc<lang_lint::LintReport>) {
+        self.seal_resources(&mut key.type_key.package);
         if let Some(path) = self.disk_path("lint", "json", &key)
             && let Ok(bytes) = serde_json::to_vec(&*value)
         {
@@ -719,7 +743,8 @@ impl IncrementalCache {
         self.lock().partial_analyses.get(key).cloned()
     }
 
-    pub(crate) fn put_partial(&self, key: (TypeKey, u8), value: crate::PartialAnalysis) {
+    pub(crate) fn put_partial(&self, mut key: (TypeKey, u8), value: crate::PartialAnalysis) {
+        self.seal_resources(&mut key.0.package);
         self.lock().partial_analyses.insert(key, value);
     }
 

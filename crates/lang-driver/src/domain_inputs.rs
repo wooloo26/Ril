@@ -2,10 +2,7 @@
 //! The result is layout metadata. Only the subsequently expanded program
 //! supplies diagnostics, runtime operations, or proof certificates.
 
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    sync::Arc,
-};
+use std::collections::{BTreeMap, BTreeSet};
 
 use lang_access::iface::Export;
 use lang_hir::{File, domain::ProbeInput};
@@ -14,11 +11,11 @@ use lang_source::span::{FileId, Span};
 use lang_syntax::syntax::{Expr, ExprId, StmtKind};
 use lang_ty::{BoundExpr, ImportedTypeMeta, Ty, TypeRefinement, TypedProgram, Value};
 
-use super::{PreparedInputs, build_imported_tables, build_resource_context};
+use super::{PreparedInputs, build_imported_tables};
 
 pub(super) struct Context<'a> {
     pub package_names: &'a BTreeMap<String, String>,
-    pub interface_blobs: &'a BTreeMap<(String, String), Arc<[u8]>>,
+    pub resources: &'a lang_hir::ResourceContext,
     pub imports: &'a BTreeMap<String, Export>,
     pub must_consume: &'a BTreeSet<String>,
     pub must_consume_params: &'a BTreeMap<String, Vec<usize>>,
@@ -29,7 +26,7 @@ impl<'a> From<&'a PreparedInputs> for Context<'a> {
     fn from(prepared: &'a PreparedInputs) -> Self {
         Self {
             package_names: &prepared.package_names,
-            interface_blobs: &prepared.interface_blobs,
+            resources: &prepared.resources,
             imports: &prepared.imports,
             must_consume: &prepared.must_consume_types,
             must_consume_params: &prepared.must_consume_params,
@@ -212,10 +209,7 @@ fn observe(
         .filter_map(|issue| issue.primary)
         .collect();
     program.target_triple = package.triple.clone();
-    program.set_resource_context(build_resource_context(
-        package,
-        context.interface_blobs.clone(),
-    ));
+    program.set_resource_context(context.resources.clone());
     let imports = build_imported_tables(
         &program,
         context.imports,
