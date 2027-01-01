@@ -36,13 +36,9 @@ sub Block {
     }
 
     fn lz4_hash4(b0: U8, b1: U8, b2: U8, b3: U8) -> U62 {
-        let u0: U32 = b0
-        let u1: U32 = b1
-        let u2: U32 = b2
-        let u3: U32 = b3
-        let v: U32 = u0 | (u1 << 8) | (u2 << 16) | (u3 << 24)
-        let mixed = Bits::wrapping_mul_u32(v, 2654435761)
-        (mixed >> 24) & 0xFF
+        let word = macro(bits(b0, b1, b2, b3) { b3 | b2 | b1 | b0 })
+        let mixed = Bits::wrapping_mul_u32(word, 2654435761)
+        macro(bits(mixed) { mixed[24..32] })
     }
 
     mut fn write_ext_len(mut dst: [n]U8, start_pos: U62, count: U62)
@@ -61,7 +57,7 @@ sub Block {
                 rem -= c255
                 recur()
             }
-            let b: U8 = rem & 0xFF
+            let b: U8 = macro(bits { integer and {rem} 0xFF })
             dst[dp] = b
             dp += 1
             leave
@@ -91,7 +87,7 @@ sub Block {
             dp += 1
             dp = ^write_ext_len(mut dst, dp, lit_len - c15)
         } else {
-            let tok: U8 = (lit_len << 4) & 0xF0
+            let tok: U8 = macro(bits { integer and (shift_left {lit_len} 4) 0xF0 })
             dst[dp] = tok
             dp += 1
         }
@@ -180,9 +176,21 @@ sub Block {
                 return Err(Compress::WireError::BufferTooSmall)
             }
             let c15: U62 = 15
-            let lit_nib: U8 = if lit_len >= c15 { 15 } else { lit_len & 0x0F }
-            let mat_nib: U8 = if mlen_minus4 >= c15 { 15 } else { mlen_minus4 & 0x0F }
-            dst[dp] = (lit_nib << 4) | mat_nib
+            let lit_nib: U8 = if lit_len >= c15 {
+                15
+            } else {
+                macro(bits { integer and {lit_len} 0x0F })
+            }
+            let mat_nib: U8 = if mlen_minus4 >= c15 {
+                15
+            } else {
+                macro(bits {
+                integer and
+                    {mlen_minus4}
+                    0x0F
+            })
+            }
+            dst[dp] = macro(bits { integer or (shift_left {lit_nib} 4) {mat_nib} })
             dp += 1
 
             if lit_len >= c15 {
@@ -199,8 +207,8 @@ sub Block {
             if cap - dp < 2 {
                 return Err(Compress::WireError::BufferTooSmall)
             }
-            let off_lo: U8 = offset & 0xFF
-            let off_hi: U8 = (offset >> 8) & 0xFF
+            let off_lo: U8 = macro(bits { integer and {offset} 0xFF })
+            let off_hi: U8 = macro(bits { integer and (shift_right {offset} 8) 0xFF })
             dst[dp] = off_lo
             dst[dp + 1] = off_hi
             dp += 2
@@ -252,7 +260,7 @@ sub Block {
             let token = src[sp]
             sp += 1
 
-            var lit_len: U62 = (token >> 4) & 0x0F
+            var lit_len: U62 = macro(bits { integer and (shift_right {token} 4) 0x0F })
             if lit_len == c15 {
                 loop {
                     if sp >= slen {
@@ -295,12 +303,12 @@ sub Block {
             let lo: U62 = src[sp]
             let hi: U62 = src[sp + 1]
             sp += 2
-            let match_off = lo | (hi << 8)
+            let match_off = macro(bits { integer or {lo} (shift_left {hi} 8) })
             if match_off == 0 || match_off > dp {
                 return Err(Compress::WireError::InvalidOffset)
             }
 
-            let mat_nib: U62 = token & 0x0F
+            let mat_nib: U62 = macro(bits { integer and {token} 0x0F })
             var match_len: U62 = mat_nib + LZ4_MIN_MATCH
             if mat_nib == c15 {
                 loop {
@@ -350,8 +358,7 @@ sub Block {
 -- Compresses `src` into a raw LZ4 block.
 pub fn compress_block(src: bytes) -> !<bytes, Compress::Error> {
     let mut dst: []U8 = [per 0..max_compressed_bound(len(src)) -> 0]
-    let written = compress_block_slice(src, mut dst)
-        |> ^Result::map_error(\e -> Compress::Error::Wire(e))
+    let written = compress_block_slice(src, mut dst) |> ^Result::map_error(Compress::Error::Wire)
     if written > len(ref dst) {
         return Err(Compress::Error::BufferTooSmall)
     }
@@ -362,7 +369,7 @@ fn decode_block(src: bytes, offset: U62, capacity: U62) -> !<bytes, Compress::Er
 where offset <= Len<src> {
     let mut dst: []U8 = [per 0..capacity -> 0]
     let written = decompress_block_range(src, offset, len(src) - offset, mut dst)
-        |> ^Result::map_error(\e -> Compress::Error::Wire(e))
+        |> ^Result::map_error(Compress::Error::Wire)
     if written > len(ref dst) {
         return Err(Compress::Error::BufferTooSmall)
     }

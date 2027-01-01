@@ -10,17 +10,17 @@ pub meta let MAX_LEN_64: U62 = 10
 pub fn zigzag_encode(v: I64) -> U64 {
     if v >= 0 {
         let u: 0..=I64_MAX = v
-        u << 1
+        macro(bits { integer shift_left {u} 1 })
     } else {
         let mag: 0..=I64_MAX = 0 - (v + 1)
-        (mag << 1) | 1
+        macro(bits { integer or (shift_left {mag} 1) 1 })
     }
 }
 
 -- Inverts `zigzag_encode`, recovering the original `I64`.
 pub fn zigzag_decode(v: U64) -> I64 {
-    let half: 0..=I64_MAX = v >> 1
-    if (v & 1) == 0 {
+    let half: 0..=I64_MAX = macro(bits { integer shift_right {v} 1 })
+    if macro(bits { integer and {v} 1 }) == 0 {
         half
     } else {
         (-1) - half
@@ -35,7 +35,7 @@ pub fn encoded_len_u64(v: U64) -> U62 {
         if cur < 0x80 {
             return count
         }
-        cur >>= 7
+        cur = macro(bits { integer shift_right {cur} 7 })
         count += 1
     }
     count
@@ -55,9 +55,9 @@ pub mut fn encode_u64(v: U64, mut dst: [n]U8, offset: U62 = 0) -> !<U62, Codec::
     }
     var cur = v
     per 0..need as i {
-        let low7: U8 = cur & 0x7F
-        cur >>= 7
-        let byte: U8 = if i + 1 < need { low7 | 0x80 } else { low7 }
+        let low7: U8 = macro(bits { integer and {cur} 0x7F })
+        cur = macro(bits { integer shift_right {cur} 7 })
+        let byte: U8 = if i + 1 < need { macro(bits { integer or {low7} 0x80 }) } else { low7 }
         dst[offset + i] = byte
     }
     Ok(need)
@@ -81,14 +81,14 @@ pub ref fn decode_u64(ref src: []U8, offset: U62 = 0) -> !<(U64, U62), Codec::Er
                 return Err(Codec::Error::Overflow)
             }
             if b == 1 {
-                acc |= 0x8000000000000000
+                acc = macro(bits { integer or {acc} 0x8000000000000000 })
             }
             return Ok(acc, 10)
         }
-        let low7: 0..=127 = b & 0x7F
+        let low7: 0..=127 = macro(bits { integer and {b} 0x7F })
         let shift: 0..=56 = i * 7
-        acc |= (low7 << shift)
-        if (b & 0x80) == 0 {
+        acc = macro(bits { integer or {acc} (shift_left {low7} {shift}) })
+        if macro(bits { integer and {b} 0x80 }) == 0 {
             return Ok(acc, i + 1)
         }
     }
@@ -113,18 +113,18 @@ pub ref fn decode_u64_parts(ref src: []U8, offset: U62 = 0) -> !<(U32, U32, U62)
                 return Err(Codec::Error::Overflow)
             }
             if b == 1 {
-                acc |= 0x8000000000000000
+                acc = macro(bits { integer or {acc} 0x8000000000000000 })
             }
-            let lo: U32 = acc & 0xFFFFFFFF
-            let hi: U32 = (acc >> 32) & 0xFFFFFFFF
+            let lo: U32 = macro(bits { integer and {acc} 0xFFFFFFFF })
+            let hi: U32 = macro(bits { integer and (shift_right {acc} 32) 0xFFFFFFFF })
             return Ok(lo, hi, 10)
         }
-        let low7: 0..=127 = b & 0x7F
+        let low7: 0..=127 = macro(bits { integer and {b} 0x7F })
         let shift: 0..=56 = i * 7
-        acc |= (low7 << shift)
-        if (b & 0x80) == 0 {
-            let lo: U32 = acc & 0xFFFFFFFF
-            let hi: U32 = (acc >> 32) & 0xFFFFFFFF
+        acc = macro(bits { integer or {acc} (shift_left {low7} {shift}) })
+        if macro(bits { integer and {b} 0x80 }) == 0 {
+            let lo: U32 = macro(bits { integer and {acc} 0xFFFFFFFF })
+            let hi: U32 = macro(bits { integer and (shift_right {acc} 32) 0xFFFFFFFF })
             return Ok(lo, hi, i + 1)
         }
     }
@@ -135,17 +135,17 @@ pub ref fn decode_u64_parts(ref src: []U8, offset: U62 = 0) -> !<(U32, U32, U62)
 pub fn zigzag_encode_i32(v: I32) -> U32 {
     if v >= 0 {
         let u: 0..=I32_MAX = v
-        u << 1
+        macro(bits { integer shift_left {u} 1 })
     } else {
         let mag: 0..=I32_MAX = 0 - (v + 1)
-        (mag << 1) | 1
+        macro(bits { integer or (shift_left {mag} 1) 1 })
     }
 }
 
 -- Inverts `zigzag_encode_i32`, recovering the original `I32` (`@no(gc)` C11 unboxed).
 pub fn zigzag_decode_i32(v: U32) -> I32 {
-    let half: 0..=I32_MAX = v >> 1
-    if (v & 1) == 0 {
+    let half: 0..=I32_MAX = macro(bits { integer shift_right {v} 1 })
+    if macro(bits { integer and {v} 1 }) == 0 {
         half
     } else {
         (-1) - half
@@ -161,13 +161,13 @@ pub mut fn encode_u32(v: U32, mut dst: [n]U8, offset: U62 = 0) -> !<U62, Codec::
         if pos >= dst_len {
             return Err(Codec::Error::BufferTooSmall)
         }
-        let low7: U8 = cur & 0x7F
-        cur >>= 7
+        let low7: U8 = macro(bits { integer and {cur} 0x7F })
+        cur = macro(bits { integer shift_right {cur} 7 })
         if cur == 0 {
             dst[pos] = low7
             return Ok(i + 1)
         }
-        dst[pos] = low7 | 0x80
+        dst[pos] = macro(bits { integer or {low7} 0x80 })
         pos += 1
     }
     Err(Codec::Error::Overflow)
@@ -191,12 +191,12 @@ pub ref fn decode_u32(ref src: []U8, offset: U62 = 0) -> !<(U32, U62), Codec::Er
             if b > 0x0F {
                 return Err(Codec::Error::Overflow)
             }
-            acc |= b << 28
+            acc = macro(bits { integer or {acc} (shift_left {b} 28) })
             return Ok(acc, 5)
         }
-        let low7: 0..=127 = b & 0x7F
-        acc |= low7 << (7 * i)
-        if (b & 0x80) == 0 {
+        let low7: 0..=127 = macro(bits { integer and {b} 0x7F })
+        acc = macro(bits { integer or {acc} (shift_left {low7} {(7 * i)}) })
+        if macro(bits { integer and {b} 0x80 }) == 0 {
             return Ok(acc, i + 1)
         }
     }

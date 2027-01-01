@@ -75,11 +75,11 @@ fn parse_octal_field(block: bytes, offset: U62, max_len: U62) -> !<U62, Archive:
         if !in(b, '0'..='7') {
             return Err(Archive::Error::CorruptArchive("invalid octal digit in tar header"))
         }
-        if acc > U62_MAX >> 3 {
+        if acc > macro(bits { integer shift_right {U62_MAX} 3 }) {
             return Err(Archive::Error::CorruptArchive("tar octal field overflow"))
         }
         let d: U62 = b - '0'
-        acc = (acc << 3) | d
+        acc = macro(bits { integer or (shift_left {acc} 3) {d} })
         pos += 1
         recur()
     }
@@ -112,8 +112,8 @@ where
     var v = value
     per 0..digits as i {
         let pos = offset + (digits - 1 - i)
-        hdr[pos] = (v & 7) + '0'
-        v >>= 3
+        hdr[pos] = macro(bits { integer and {v} 7 }) + '0'
+        v = macro(bits { integer shift_right {v} 3 })
     }
     if v != 0 {
         return Err(Archive::Error::UnsupportedFeature("value exceeds ustar octal field width"))

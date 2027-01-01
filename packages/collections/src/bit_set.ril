@@ -49,16 +49,16 @@ pub mut fn clear(mut s: BitSet) -> () {
 pub mut fn insert(mut s: BitSet, bit: U62) -> bool {
     let word_idx = bit / WORD_BITS
     let shift: 0..WORD_BITS = bit % WORD_BITS
-    let mask: U32 = 1 << shift
+    let mask: U32 = macro(bits { integer shift_left 1 {shift} })
     per len(ref s._.words)..=word_idx {
         Array::push(mut s._.words, 0)
     }
     let old = s._.words[word_idx]
-    if (old & mask) != 0 {
+    if macro(bits { integer and {old} {mask} }) != 0 {
         return false
     }
     s._.count += 1
-    s._.words[word_idx] = old | mask
+    s._.words[word_idx] = macro(bits { integer or {old} {mask} })
     true
 }
 
@@ -69,12 +69,12 @@ pub mut fn remove(mut s: BitSet, bit: U62) -> bool {
         return false
     }
     let shift: 0..WORD_BITS = bit % WORD_BITS
-    let mask: U32 = 1 << shift
+    let mask: U32 = macro(bits { integer shift_left 1 {shift} })
     let old = s._.words[word_idx]
-    if (old & mask) == 0 {
+    if macro(bits { integer and {old} {mask} }) == 0 {
         return false
     }
-    s._.words[word_idx] = old & (0xFFFFFFFF ^ mask)
+    s._.words[word_idx] = macro(bits { integer and {old} (xor 0xFFFFFFFF {mask}) })
     s._.count -= 1
     true
 }
@@ -86,8 +86,8 @@ pub ref fn contains(ref s: BitSet, bit: U62) -> bool {
         return false
     }
     let shift: 0..WORD_BITS = bit % WORD_BITS
-    let mask: U32 = 1 << shift
-    (s._.words[word_idx] & mask) != 0
+    let mask: U32 = macro(bits { integer shift_left 1 {shift} })
+    macro(bits { integer and {s._.words[word_idx]} {mask} }) != 0
 }
 
 ref fn word_or_zero(ref s: BitSet, idx: U62) -> U32 {
@@ -106,7 +106,7 @@ pub ref fn union(ref a: BitSet, ref b: BitSet) -> new BitSet {
     let mut words: []U32 = []
     var total: Nat = 0
     per 0..n as i {
-        let w: U32 = word_or_zero(ref a, i) | word_or_zero(ref b, i)
+        let w: U32 = macro(bits { integer or {word_or_zero(ref a, i)} {word_or_zero(ref b, i)} })
         Array::push(mut words, w)
         total += Bits::count_ones_u32(w)
     }
@@ -121,7 +121,7 @@ pub ref fn intersection(ref a: BitSet, ref b: BitSet) -> new BitSet {
     let mut words: []U32 = []
     var total: Nat = 0
     per 0..n as i {
-        let w: U32 = a._.words[i] & b._.words[i]
+        let w: U32 = macro(bits { integer and {a._.words[i]} {b._.words[i]} })
         Array::push(mut words, w)
         total += Bits::count_ones_u32(w)
     }
@@ -135,7 +135,7 @@ pub ref fn difference(ref a: BitSet, ref b: BitSet) -> new BitSet {
     var total: Nat = 0
     per 0..n as i {
         let wb = word_or_zero(ref b, i)
-        let w: U32 = a._.words[i] & (0xFFFFFFFF ^ wb)
+        let w: U32 = macro(bits { integer and {a._.words[i]} (xor 0xFFFFFFFF {wb}) })
         Array::push(mut words, w)
         total += Bits::count_ones_u32(w)
     }
@@ -150,7 +150,7 @@ pub ref fn symmetric_difference(ref a: BitSet, ref b: BitSet) -> new BitSet {
     let mut words: []U32 = []
     var total: Nat = 0
     per 0..n as i {
-        let w: U32 = word_or_zero(ref a, i) ^ word_or_zero(ref b, i)
+        let w: U32 = macro(bits { integer xor {word_or_zero(ref a, i)} {word_or_zero(ref b, i)} })
         Array::push(mut words, w)
         total += Bits::count_ones_u32(w)
     }
@@ -164,7 +164,7 @@ pub ref fn is_subset(ref a: BitSet, ref b: BitSet) -> bool {
         let wa = a._.words[i]
         if wa != 0 {
             let wb = word_or_zero(ref b, i)
-            if (wa & wb) != wa {
+            if macro(bits { integer and {wa} {wb} }) != wa {
                 return false
             }
         }
@@ -185,7 +185,7 @@ pub ref fn to_array(ref s: BitSet) -> new !<[]U62, Collections::Error> {
             let shift = Bits::trailing_zeros_u32(w)
             if shift == WORD_BITS { leave }
             Array::push(mut out, base + shift)
-            w &= Int::U32_MAX ^ (1 << shift)
+            w = macro(bits { integer and {w} (xor {Int::U32_MAX} (shift_left 1 {shift})) })
         }
     }
     Ok(out)

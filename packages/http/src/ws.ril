@@ -22,10 +22,20 @@ use pkg/wire
 
 meta let WS_GUID: str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
+mut fn append_long_word(mut output: Bytes::Builder, word: U64) -> () {
+    let mut encoded: [8]U8 = [per 0..8 -> 0]
+    Endian::write_u64_be(mut encoded, 0, word)
+    Bytes::Builder::push(mut output, ref encoded)
+}
+
+macro(bits) fn word_bytes(word: U32) -> (U8, U8, U8, U8) {
+    word -> 8 | 8 | 8 | 8
+}
+
 -- Private RFC 3174 SHA-1 implementation solely for RFC 6455 `Sec-WebSocket-Accept`.
 fn sha1_digest(data: bytes) -> bytes {
     let n = len(data)
-    let rem = (n + 9) & 63
+    let rem = macro(bits { integer and {(n + 9)} 63 })
     let pad_zeros = if rem == 0 { 0 } else { 64 - rem }
     let total = n + 1 + pad_zeros + 8
     let mut padded = Bytes::Builder::with_capacity(total)
@@ -35,14 +45,7 @@ fn sha1_digest(data: bytes) -> bytes {
         Bytes::Builder::push_byte(mut padded, 0)
     }
     let bit_len: U64 = Bits::wrapping_mul_u64(n, 8)
-    Bytes::Builder::push_byte(mut padded, (bit_len >> 56) & 0xFF)
-    Bytes::Builder::push_byte(mut padded, (bit_len >> 48) & 0xFF)
-    Bytes::Builder::push_byte(mut padded, (bit_len >> 40) & 0xFF)
-    Bytes::Builder::push_byte(mut padded, (bit_len >> 32) & 0xFF)
-    Bytes::Builder::push_byte(mut padded, (bit_len >> 24) & 0xFF)
-    Bytes::Builder::push_byte(mut padded, (bit_len >> 16) & 0xFF)
-    Bytes::Builder::push_byte(mut padded, (bit_len >> 8) & 0xFF)
-    Bytes::Builder::push_byte(mut padded, bit_len & 0xFF)
+    append_long_word(mut padded, bit_len)
     let msg = Bytes::Builder::finish(ref padded)
 
     var h0: U32 = 0x67452301
@@ -57,14 +60,10 @@ fn sha1_digest(data: bytes) -> bytes {
         let mut w: []U32 = []
         per 0..16 as i {
             let off = base + i * 4
-            let b0: U32 = msg[off]
-            let b1: U32 = msg[off + 1]
-            let b2: U32 = msg[off + 2]
-            let b3: U32 = msg[off + 3]
-            Array::push(mut w, (b0 << 24) | (b1 << 16) | (b2 << 8) | b3)
+            Array::push(mut w, Endian::read_u32_be(msg, off))
         }
         per 16..80 as i {
-            let x = w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]
+            let x = macro(bits { integer xor {w[i - 3]} {w[i - 8]} {w[i - 14]} {w[i - 16]} })
             Array::push(mut w, Bits::rotate_left_u32(x, 1))
         }
         var a = h0
@@ -74,10 +73,10 @@ fn sha1_digest(data: bytes) -> bytes {
         var e = h4
         per 0..80 as i {
             let f: U32 = match {
-                i < 20 -> (b & c) | ((b ^ 0xFFFFFFFF) & d)
-                i < 40 -> b ^ c ^ d
-                i < 60 -> (b & c) | (b & d) | (c & d)
-                _ -> b ^ c ^ d
+                i < 20 -> macro(bits { integer or (and {b} {c}) (and (xor {b} 0xFFFFFFFF) {d}) })
+                i < 40 -> macro(bits { integer xor {b} {c} {d} })
+                i < 60 -> macro(bits { integer or (and {b} {c}) (and {b} {d}) (and {c} {d}) })
+                _ -> macro(bits { integer xor {b} {c} {d} })
             }
             let k: U32 = match {
                 i < 20 -> 0x5A827999
@@ -105,11 +104,11 @@ fn sha1_digest(data: bytes) -> bytes {
     let mut out = Bytes::Builder::with_capacity(20)
     let words: [5]U32 = [h0, h1, h2, h3, h4]
     per 0..5 as i {
-        let word = words[i]
-        Bytes::Builder::push_byte(mut out, (word >> 24) & 0xFF)
-        Bytes::Builder::push_byte(mut out, (word >> 16) & 0xFF)
-        Bytes::Builder::push_byte(mut out, (word >> 8) & 0xFF)
-        Bytes::Builder::push_byte(mut out, word & 0xFF)
+        let (first, second, third, fourth) = word_bytes(words[i])
+        Bytes::Builder::push_byte(mut out, first)
+        Bytes::Builder::push_byte(mut out, second)
+        Bytes::Builder::push_byte(mut out, third)
+        Bytes::Builder::push_byte(mut out, fourth)
     }
     Bytes::Builder::finish(ref out)
 }
@@ -146,7 +145,21 @@ pub type sum Message {
     Close(U16, str)
 }
 
-fn opcode_to_u8(op: Opcode) -> U8 {
+-- RFC 6455 orders FIN, the three extension flags and the opcode from high to low.
+macro(bits) fn frame_flags(byte: U8) -> (0..2, 0..8, 0..16) {
+    byte -> 1 | 3 | 4
+}
+
+macro(bits) fn frame_length(byte: U8) -> (0..2, 0..128) {
+    byte -> 1 | 7
+}
+
+fn client_mask(counter: U32) -> new [4]U8 {
+    let (first, second, third, fourth) = word_bytes(counter)
+    [first, second, third, fourth]
+}
+
+fn opcode_to_u8(op: Opcode) -> 0..16 {
     match op {
         Opcode::Continuation -> 0x0
         Opcode::Text -> 0x1
@@ -174,33 +187,26 @@ pub fn encode_frame(frame: Frame, mask_key: ?[4]U8 = None) -> bytes {
     let payload = frame._.payload
     let plen = len(payload)
     let mut b = Bytes::Builder::with_capacity(plen + 14)
-    let b0: U8 = (if frame._.fin { 0x80 } else { 0 }) | opcode_to_u8(frame._.opcode)
-    Bytes::Builder::push_byte(mut b, b0)
-    let mask_bit: U8 = match mask_key {
-        Some(_) -> 0x80
+    let final_bit: 0..2 = if frame._.fin { 1 } else { 0 }
+    let opcode = opcode_to_u8(frame._.opcode)
+    Bytes::Builder::push_byte(mut b, macro(bits(final_bit, opcode) { final_bit | 0:3 | opcode }))
+    let mask_bit: 0..2 = match mask_key {
+        Some(_) -> 1
         None -> 0
     }
     match {
         plen < 126 -> {
-            let len_u8: U8 = plen
-            Bytes::Builder::push_byte(mut b, mask_bit | len_u8)
+            Bytes::Builder::push_byte(mut b, macro(bits(mask_bit, plen) { mask_bit | plen:7 }))
         }
         plen <= 65535 -> {
-            Bytes::Builder::push_byte(mut b, mask_bit | 126)
-            Bytes::Builder::push_byte(mut b, (plen >> 8) & 0xFF)
-            Bytes::Builder::push_byte(mut b, plen & 0xFF)
+            Bytes::Builder::push_byte(mut b, macro(bits(mask_bit) { mask_bit | 126:7 }))
+            let (high, low) = macro(bits(plen) { plen:16 -> 8 | 8 })
+            Bytes::Builder::push_byte(mut b, high)
+            Bytes::Builder::push_byte(mut b, low)
         }
         _ -> {
-            let p64: U64 = plen
-            Bytes::Builder::push_byte(mut b, mask_bit | 127)
-            Bytes::Builder::push_byte(mut b, (p64 >> 56) & 0xFF)
-            Bytes::Builder::push_byte(mut b, (p64 >> 48) & 0xFF)
-            Bytes::Builder::push_byte(mut b, (p64 >> 40) & 0xFF)
-            Bytes::Builder::push_byte(mut b, (p64 >> 32) & 0xFF)
-            Bytes::Builder::push_byte(mut b, (p64 >> 24) & 0xFF)
-            Bytes::Builder::push_byte(mut b, (p64 >> 16) & 0xFF)
-            Bytes::Builder::push_byte(mut b, (p64 >> 8) & 0xFF)
-            Bytes::Builder::push_byte(mut b, p64 & 0xFF)
+            Bytes::Builder::push_byte(mut b, macro(bits(mask_bit) { mask_bit | 127:7 }))
+            append_long_word(mut b, plen)
         }
     }
     match mask_key {
@@ -211,7 +217,7 @@ pub fn encode_frame(frame: Frame, mask_key: ?[4]U8 = None) -> bytes {
                 Bytes::Builder::push_byte(mut b, mk[2])
                 Bytes::Builder::push_byte(mut b, mk[3])
                 per 0..plen as i {
-                    Bytes::Builder::push_byte(mut b, payload[i] ^ mk[i & 3])
+                    Bytes::Builder::push_byte(mut b, macro(bits { xor {payload[i]} {mk[i % 4]} }))
                 }
             } else {
                 Bytes::Builder::push(mut b, payload)
@@ -231,15 +237,14 @@ pub fn parse_frame(
     if n < 2 {
         return Ok(None)
     }
-    let b0 = buf[0]
-    let b1 = buf[1]
-    let fin = (b0 & 0x80) != 0
-    if (b0 & 0x70) != 0 {
+    let (final_bit, reserved, opcode_bits) = frame_flags(buf[0])
+    let (mask_bit, len7) = frame_length(buf[1])
+    if reserved != 0 {
         return Err(Http::Error::ProtocolError("non-zero reserved WebSocket RSV bits"))
     }
-    let opcode = ^opcode_from_u8(b0 & 0x0F)
-    let masked = (b1 & 0x80) != 0
-    let len7: U62 = b1 & 0x7F
+    let fin = final_bit != 0
+    let opcode = ^opcode_from_u8(opcode_bits)
+    let masked = mask_bit != 0
     var pos: U62 = 2
     let plen: U62 = match {
         len7 < 126 -> len7
@@ -247,29 +252,17 @@ pub fn parse_frame(
             if n < 4 {
                 return Ok(None)
             }
-            let hi: U62 = buf[2]
-            let lo: U62 = buf[3]
             pos = 4
-            (hi << 8) | lo
+            Endian::read_u16_be(buf, 2)
         }
         _ -> {
             if n < 10 {
                 return Ok(None)
             }
-            if (buf[2] & 0x80) != 0 {
+            if macro(bits { {buf[2]}[7..8] }) != 0 {
                 return Err(Http::Error::ProtocolError("WebSocket 64-bit length MSB must be 0"))
             }
-            let p0: U64 = buf[2]
-            let p1: U64 = buf[3]
-            let p2: U64 = buf[4]
-            let p3: U64 = buf[5]
-            let p4: U64 = buf[6]
-            let p5: U64 = buf[7]
-            let p6: U64 = buf[8]
-            let p7: U64 = buf[9]
-            let p64 = (p0 << 56) | (p1 << 48) | (p2 << 40) | (p3 << 32) | (p4 << 24) | (p5 << 16) |
-                (p6 << 8) |
-                p7
+            let p64 = Endian::read_u64_be(buf, 2)
             if p64 > max_payload {
                 return Err(Http::Error::BodyTooLarge(max_payload))
             }
@@ -300,7 +293,7 @@ pub fn parse_frame(
         let start = pos + 4
         let mut out = Bytes::Builder::with_capacity(plen)
         per 0..plen as i {
-            Bytes::Builder::push_byte(mut out, buf[start + i] ^ mask[i & 3])
+            Bytes::Builder::push_byte(mut out, macro(bits { xor {buf[start + i]} {mask[i % 4]} }))
         }
         Bytes::Builder::finish(ref out)
     } else {
@@ -320,8 +313,9 @@ pub fn message_to_frame(msg: Message) -> Frame {
         Message::Pong(b) -> Frame::(.{ fin: true, opcode: Opcode::Pong, payload: b })
         Message::Close(code, reason) -> {
             let mut b = Bytes::Builder::with_capacity(len(reason) + 2)
-            Bytes::Builder::push_byte(mut b, (code >> 8) & 0xFF)
-            Bytes::Builder::push_byte(mut b, code & 0xFF)
+            let (high, low) = macro(bits(code) { code -> 8 | 8 })
+            Bytes::Builder::push_byte(mut b, high)
+            Bytes::Builder::push_byte(mut b, low)
             Bytes::Builder::push_str(mut b, reason)
             Frame::(.{ fin: true, opcode: Opcode::Close, payload: Bytes::Builder::finish(ref b) })
         }
@@ -704,12 +698,7 @@ fn run_driver_session<T, @E>(
                     queue_push(out_q, RxItem::Msg(Message::Ping(payload)))
                     let mk: ?[4]U8 = if is_client {
                         mask_counter = Bits::wrapping_add_u32(mask_counter, 0x9E3779B9)
-                        Some([
-                            (mask_counter >> 24) & 0xFF,
-                            (mask_counter >> 16) & 0xFF,
-                            (mask_counter >> 8) & 0xFF,
-                            mask_counter & 0xFF,
-                        ])
+                        Some(client_mask(mask_counter))
                     } else {
                         None
                     }
@@ -749,12 +738,7 @@ fn run_driver_session<T, @E>(
                 DriverEvent::SendMsg(msg) -> {
                     let mk: ?[4]U8 = if is_client {
                         mask_counter = Bits::wrapping_add_u32(mask_counter, 0x9E3779B9)
-                        Some([
-                            (mask_counter >> 24) & 0xFF,
-                            (mask_counter >> 16) & 0xFF,
-                            (mask_counter >> 8) & 0xFF,
-                            mask_counter & 0xFF,
-                        ])
+                        Some(client_mask(mask_counter))
                     } else {
                         None
                     }
@@ -770,12 +754,7 @@ fn run_driver_session<T, @E>(
                 DriverEvent::CloseSession(code, reason) -> {
                     let mk: ?[4]U8 = if is_client {
                         mask_counter = Bits::wrapping_add_u32(mask_counter, 0x9E3779B9)
-                        Some([
-                            (mask_counter >> 24) & 0xFF,
-                            (mask_counter >> 16) & 0xFF,
-                            (mask_counter >> 8) & 0xFF,
-                            mask_counter & 0xFF,
-                        ])
+                        Some(client_mask(mask_counter))
                     } else {
                         None
                     }

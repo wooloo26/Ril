@@ -100,30 +100,46 @@ pkg mut fn compress_block_arr(mut h: [8]U32, ref block: []U8, offset: U62) -> ()
         let wt: U32 = if t < 16 {
             w[t]
         } else {
-            let idx: 0..16 = t & 15
-            let w15 = w[(t - 15) & 15]
-            let w2 = w[(t - 2) & 15]
-            let s0: U32 = Bits::rotate_right_u32(w15, 7) ^ Bits::rotate_right_u32(w15, 18) ^
-                (w15 >> 3)
-            let s1: U32 = Bits::rotate_right_u32(w2, 17) ^ Bits::rotate_right_u32(w2, 19) ^
-                (w2 >> 10)
+            let idx: 0..16 = macro(bits { integer and {t} 15 })
+            let w15 = w[macro(bits { integer and {(t - 15)} 15 })]
+            let w2 = w[macro(bits { integer and {(t - 2)} 15 })]
+            let s0: U32 = macro(bits {
+                integer xor
+                    {Bits::rotate_right_u32(w15, 7)}
+                    {Bits::rotate_right_u32(w15, 18)}
+                    (shift_right {w15} 3)
+            })
+            let s1: U32 = macro(bits {
+                integer xor
+                    {Bits::rotate_right_u32(w2, 17)}
+                    {Bits::rotate_right_u32(w2, 19)}
+                    (shift_right {w2} 10)
+            })
             let next = Bits::wrapping_add_u32(
                 Bits::wrapping_add_u32(w[idx], s0),
-                Bits::wrapping_add_u32(w[(t - 7) & 15], s1),
+                Bits::wrapping_add_u32(w[macro(bits { integer and {(t - 7)} 15 })], s1),
             )
             w[idx] = next
             next
         }
-        let big_s1: U32 = Bits::rotate_right_u32(e, 6) ^ Bits::rotate_right_u32(e, 11) ^
-            Bits::rotate_right_u32(e, 25)
-        let ch: U32 = (e & f) ^ ((e ^ 0xFFFFFFFF) & g)
+        let big_s1: U32 = macro(bits {
+            integer xor
+                {Bits::rotate_right_u32(e, 6)}
+                {Bits::rotate_right_u32(e, 11)}
+                {Bits::rotate_right_u32(e, 25)}
+        })
+        let ch: U32 = macro(bits { integer xor (and {e} {f}) (and (xor {e} 0xFFFFFFFF) {g}) })
         let temp1 = Bits::wrapping_add_u32(
             Bits::wrapping_add_u32(Bits::wrapping_add_u32(hh, big_s1), ch),
             Bits::wrapping_add_u32(round_k(t), wt),
         )
-        let big_s0: U32 = Bits::rotate_right_u32(a, 2) ^ Bits::rotate_right_u32(a, 13) ^
-            Bits::rotate_right_u32(a, 22)
-        let maj: U32 = (a & b) ^ (a & c) ^ (b & c)
+        let big_s0: U32 = macro(bits {
+            integer xor
+                {Bits::rotate_right_u32(a, 2)}
+                {Bits::rotate_right_u32(a, 13)}
+                {Bits::rotate_right_u32(a, 22)}
+        })
+        let maj: U32 = macro(bits { integer xor (and {a} {b}) (and {a} {c}) (and {b} {c}) })
         let temp2 = Bits::wrapping_add_u32(big_s0, maj)
         hh = g
         g = f
@@ -322,8 +338,8 @@ sub State {
         if n == 0 {
             return
         }
-        let n_lo: U32 = n & 0xFFFFFFFF
-        let n_hi: U32 = (n >> 32) & 0xFFFFFFFF
+        let n_lo: U32 = macro(bits { integer and {n} 0xFFFFFFFF })
+        let n_hi: U32 = macro(bits { integer and (shift_right {n} 32) 0xFFFFFFFF })
         let next_lo = Bits::wrapping_add_u32(state._.total_lo, n_lo)
         let carry: U32 = if next_lo < state._.total_lo { 1 } else { 0 }
         state._.total_lo = next_lo
@@ -410,9 +426,15 @@ sub State {
                 pad[i] = 0
             }
         }
-        let bit_lo: U32 = Bits::rotate_left_u32(state._.total_lo & 0x1FFFFFFF, 3)
-        let bit_hi: U32 = Bits::rotate_left_u32(state._.total_hi & 0x1FFFFFFF, 3) |
-            (state._.total_lo >> 29)
+        let bit_lo: U32 = Bits::rotate_left_u32(
+            macro(bits { integer and {state._.total_lo} 0x1FFFFFFF }),
+            3,
+        )
+        let bit_hi: U32 = macro(bits {
+            integer or
+                {Bits::rotate_left_u32(macro(bits { integer and {state._.total_hi} 0x1FFFFFFF }), 3)}
+                (shift_right {state._.total_lo} 29)
+        })
         Endian::write_u32_be(mut pad, 56, bit_hi)
         Endian::write_u32_be(mut pad, 60, bit_lo)
         Super::compress_block_arr(mut h, ref pad, 0)

@@ -454,8 +454,8 @@ fn make_pass_hello(magic: bytes, alpn_wire: bytes) -> bytes {
     let mut b = Bytes::Builder::create()
     Bytes::Builder::push(mut b, magic)
     let alen = len(alpn_wire)
-    Bytes::Builder::push_byte(mut b, (alen >> 8) & 0xFF)
-    Bytes::Builder::push_byte(mut b, alen & 0xFF)
+    Bytes::Builder::push_byte(mut b, macro(bits { integer and (shift_right {alen} 8) 0xFF }))
+    Bytes::Builder::push_byte(mut b, macro(bits { integer and {alen} 0xFF }))
     Bytes::Builder::push(mut b, alpn_wire)
     Bytes::Builder::finish(ref b)
 }
@@ -471,8 +471,11 @@ fn make_pass_app_records(data: bytes) -> bytes {
         let rem = total - pos
         let chunk_len = if rem < 16384 { rem } else { 16384 }
         Bytes::Builder::push_byte(mut b, 0x17)
-        Bytes::Builder::push_byte(mut b, (chunk_len >> 8) & 0xFF)
-        Bytes::Builder::push_byte(mut b, chunk_len & 0xFF)
+        Bytes::Builder::push_byte(
+            mut b,
+            macro(bits { integer and (shift_right {chunk_len} 8) 0xFF }),
+        )
+        Bytes::Builder::push_byte(mut b, macro(bits { integer and {chunk_len} 0xFF }))
         Bytes::Builder::push_range(mut b, data, pos, chunk_len)
         pos += chunk_len
         recur()
@@ -499,7 +502,7 @@ mut fn pass_try_handshake(mut st: PassState) -> !<bytes, Error> {
     }
     let hi: U62 = st._.rx_buf[4]
     let lo: U62 = st._.rx_buf[5]
-    let alen = (hi << 8) | lo
+    let alen = macro(bits { integer or (shift_left {hi} 8) {lo} })
     if avail < 6 + alen {
         return Ok(ct_out)
     }
@@ -544,7 +547,7 @@ mut fn pass_process(mut st: PassState) -> !<StepResult, Error> {
             let tag = st._.rx_buf[pos]
             let hi: U62 = st._.rx_buf[pos + 1]
             let lo: U62 = st._.rx_buf[pos + 2]
-            let rlen = (hi << 8) | lo
+            let rlen = macro(bits { integer or (shift_left {hi} 8) {lo} })
             if total - pos < 3 + rlen {
                 leave
             }

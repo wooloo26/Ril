@@ -1,7 +1,7 @@
 -- Package-private flat zero-GC immutable word snapshots (`ImmWords8`, `ImmWords16`) and scalar byte-packing helpers so streaming cryptographic states stay strictly within `@no(gc)` stack `sret` layout (`Mode::Plain`, `<= 512` bytes) on C11 and freestanding targets.
 
 -- 56-bit unsigned integer (`7` packed bytes per scalar slot, C11 SmallInt).
-pkg type U56 = 0..(1 << (7 * 8))
+pkg type U56 = 0..(macro(bits { integer shift_left 1 {(7 * 8)} }))
 
 -- Immutable 8-word (`32`-byte) flat scalar snapshot.
 pkg type nom ImmWords8(.{
@@ -49,44 +49,42 @@ pkg fn imm16_get(w: ImmWords16, idx: 0..16) -> U32 {
 
 pkg fn u32_get_byte(word: U32, bi: 0..4) -> U8 {
     match bi {
-        0 -> word & 0xFF
-        1 -> (word >> 8) & 0xFF
-        2 -> (word >> 16) & 0xFF
-        _ -> (word >> 24) & 0xFF
+        0 -> macro(bits(word) { word[0..8] })
+        1 -> macro(bits(word) { word[8..16] })
+        2 -> macro(bits(word) { word[16..24] })
+        _ -> macro(bits(word) { word[24..32] })
     }
 }
 
 pkg fn u32_set_byte(word: U32, bi: 0..4, val: U8) -> U32 {
-    let v32: U32 = val
     match bi {
-        0 -> (word & 0xFFFFFF00) | v32
-        1 -> (word & 0xFFFF00FF) | (v32 << 8)
-        2 -> (word & 0xFF00FFFF) | (v32 << 16)
-        _ -> (word & 0x00FFFFFF) | (v32 << 24)
+        0 -> macro(bits(word, val) { word[8..32] | val })
+        1 -> macro(bits(word, val) { word[16..32] | val | word[0..8] })
+        2 -> macro(bits(word, val) { word[24..32] | val | word[0..16] })
+        _ -> macro(bits(word, val) { val | word[0..24] })
     }
 }
 
 pkg fn u56_get_byte(slot: U56, bi: 0..7) -> U8 {
     match bi {
-        0 -> slot & 0xFF
-        1 -> (slot >> 8) & 0xFF
-        2 -> (slot >> 16) & 0xFF
-        3 -> (slot >> 24) & 0xFF
-        4 -> (slot >> 32) & 0xFF
-        5 -> (slot >> 40) & 0xFF
-        _ -> (slot >> 48) & 0xFF
+        0 -> macro(bits(slot) { slot[0..8] })
+        1 -> macro(bits(slot) { slot[8..16] })
+        2 -> macro(bits(slot) { slot[16..24] })
+        3 -> macro(bits(slot) { slot[24..32] })
+        4 -> macro(bits(slot) { slot[32..40] })
+        5 -> macro(bits(slot) { slot[40..48] })
+        _ -> macro(bits(slot) { slot[48..56] })
     }
 }
 
 pkg fn u56_set_byte(slot: U56, bi: 0..7, val: U8) -> U56 {
-    let v56: 0..=255 = val
     match bi {
-        0 -> (slot & 0xFFFFFFFFFFFF00) | v56
-        1 -> (slot & 0xFFFFFFFFFF00FF) | (v56 << 8)
-        2 -> (slot & 0xFFFFFFFF00FFFF) | (v56 << 16)
-        3 -> (slot & 0xFFFFFF00FFFFFF) | (v56 << 24)
-        4 -> (slot & 0xFFFF00FFFFFFFF) | (v56 << 32)
-        5 -> (slot & 0xFF00FFFFFFFFFF) | (v56 << 40)
-        _ -> (slot & 0x00FFFFFFFFFFFF) | (v56 << 48)
+        0 -> macro(bits(slot, val) { slot[8..56] | val })
+        1 -> macro(bits(slot, val) { slot[16..56] | val | slot[0..8] })
+        2 -> macro(bits(slot, val) { slot[24..56] | val | slot[0..16] })
+        3 -> macro(bits(slot, val) { slot[32..56] | val | slot[0..24] })
+        4 -> macro(bits(slot, val) { slot[40..56] | val | slot[0..32] })
+        5 -> macro(bits(slot, val) { slot[48..56] | val | slot[0..40] })
+        _ -> macro(bits(slot, val) { val | slot[0..48] })
     }
 }

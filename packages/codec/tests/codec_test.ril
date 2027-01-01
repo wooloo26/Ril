@@ -187,6 +187,25 @@ fn cobs_framing_roundtrip() -> () {
 }
 
 meta[Test::Case]
+fn uuid_layout_keeps_the_timestamp_version_and_variant_boundaries() @no(gc) -> () {
+    let mut random = Random::Rng::from_seed(42)
+    let random_identifier = Uuid::v4_from_rng(mut random)
+    let (.., random_variant, _) = Uuid::words(random_identifier)
+    Test::assert(Uuid::version(random_identifier) == 4)
+    Test::assert(in(random_variant, 0x80000000..0xc0000000))
+
+    let maximum: Uuid::TimestampMs = 0xffff_ffff_ffff
+    let latest = Uuid::v7_from_rng(maximum, mut random)
+    let (first, second, variant, _) = Uuid::words(latest)
+    Test::assert(first == 0xffff_ffff)
+    Test::assert(in(second, 0xffff_7000..0xffff_8000))
+    Test::assert(in(variant, 0x8000_0000..0xc000_0000))
+    Test::assert(Uuid::timestamp_ms(latest) == Some(maximum))
+    let earliest = Uuid::v7_from_rng(0, mut random)
+    Test::assert(Uuid::timestamp_ms(earliest) == Some(0))
+}
+
+meta[Test::Case]
 fn uuid_and_ulid_roundtrip() -> () {
     let mut rng = Random::Rng::from_seed(42)
     let u4 = Uuid::v4_from_rng(mut rng)

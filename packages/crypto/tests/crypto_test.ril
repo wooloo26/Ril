@@ -33,8 +33,8 @@ fn hex_of(data: bytes) -> str {
     let mut out: []U8 = Array::repeat<U8>(0, n * 2)
     per 0..n as i {
         let b = data[i]
-        let hi: 0..=15 = (b >> 4) & 0x0F
-        let lo: 0..=15 = b & 0x0F
+        let hi: 0..=15 = macro(bits { integer and (shift_right {b} 4) 0x0F })
+        let lo: 0..=15 = macro(bits { integer and {b} 0x0F })
         {
             out[i * 2] = digits[hi]
             out[i * 2 + 1] = digits[lo]
@@ -63,7 +63,7 @@ fn from_hex(text: str) -> bytes {
                 in(b1, 'A'..='F') -> b1 - 'A' + 10
                 _ -> 0
             }
-            out[i] = (hi << 4) | lo
+            out[i] = macro(bits { integer or (shift_left {hi} 4) {lo} })
         }
     }
     Bytes::from_slice(ref out, 0, pairs)

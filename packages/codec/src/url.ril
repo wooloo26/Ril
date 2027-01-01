@@ -76,8 +76,8 @@ pub mut fn encode_component_into(
                     return Err(Codec::Error::BufferTooSmall)
                 }
                 dst[out] = '%'
-                dst[out + 1] = hex_upper((b >> 4) & 0x0F)
-                dst[out + 2] = hex_upper(b & 0x0F)
+                dst[out + 1] = hex_upper(macro(bits { integer and (shift_right {b} 4) 0x0F }))
+                dst[out + 2] = hex_upper(macro(bits { integer and {b} 0x0F }))
                 out += 3
             }
         }
@@ -109,7 +109,7 @@ pub mut fn decode_component_into(
                 if hi < 0 || lo < 0 {
                     return Err(Codec::Error::InvalidInput)
                 }
-                dst[out] = (hi << 4) | lo
+                dst[out] = macro(bits { integer or (shift_left {hi} 4) {lo} })
                 out += 1
                 recur(i + 3)
             }

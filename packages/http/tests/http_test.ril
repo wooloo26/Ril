@@ -313,7 +313,7 @@ fn http_ws_rfc6455_vectors_and_full_duplex_wss_over_simulated_net() -> () {
     -- Frame encode/parse with masking and 16-bit extended length (> 125 bytes)
     let mut big = Bytes::Builder::with_capacity(300)
     per 0..300 as i {
-        Bytes::Builder::push_byte(mut big, i & 0xFF)
+        Bytes::Builder::push_byte(mut big, macro(bits { integer and {i} 0xFF }))
     }
     let big_bytes = Bytes::Builder::finish(ref big)
     let mask: [4]U8 = [0x37, 0xFA, 0x21, 0x3D]
@@ -673,4 +673,31 @@ where
     fn close(payload: bytes) -> !<Ws::Message, Http::Error> {
         Ws::frame_to_message(Ws::Frame::(.{ opcode: Ws::Opcode::Close, payload }))
     }
+}
+
+meta[Test::Case]
+fn web_socket_header_flags_and_extended_length_failures() -> () {
+    let fragment = Ws::Frame::(.{ fin: false, opcode: Ws::Opcode::Binary, payload: bytes"" })
+    Test::assert_eq(Ws::encode_frame(fragment), bytes"\x02\x00")
+    Test::assert_eq(Test::expect_ok(Ws::parse_frame(bytes"\x02\x00")), Some(fragment, 2))
+    -- 65536 is the first payload length that requires an eight-byte field.
+    let payload = Bytes::concat_all(Array::repeat(bytes"0123456789abcdef", 4096))
+    let frame = Ws::Frame::(.{ opcode: Ws::Opcode::Binary, payload })
+    let header = bytes"\x82\x7f\x00\x00\x00\x00\x00\x01\x00\x00"
+    let wire = Ws::encode_frame(frame)
+    Test::assert_eq(wire, Bytes::concat_all([header, payload]))
+    Test::assert_eq(Test::expect_ok(Ws::parse_frame(wire)), Some(frame, len(wire)))
+    Test::assert_eq(
+        Test::expect_err(Ws::parse_frame(bytes"\xb5\x00")),
+        Http::Error::ProtocolError("non-zero reserved WebSocket RSV bits"),
+    )
+    Test::assert_eq(Test::expect_ok(Ws::parse_frame(bytes"\x82\x7f\x00")), None)
+    Test::assert_eq(
+        Test::expect_err(Ws::parse_frame(bytes"\x82\x7f\x80\x00\x00\x00\x00\x00\x00\x00")),
+        Http::Error::ProtocolError("WebSocket 64-bit length MSB must be 0"),
+    )
+    Test::assert_eq(
+        Test::expect_err(Ws::parse_frame(bytes"\x82\x7f\x00\x00\x00\x00\x00\x01\x00\x00", 512)),
+        Http::Error::BodyTooLarge(512),
+    )
 }

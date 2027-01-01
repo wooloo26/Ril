@@ -40,7 +40,7 @@ fn main() -> () {
     let long_lived = make_tree(max_depth)
 
     let total_checks = loop min_depth..=max_depth as depth, 0 as grand_total {
-        let iterations = 1 << (max_depth - depth + min_depth)
+        let iterations = macro(bits { integer shift_left 1 {(max_depth - depth + min_depth)} })
         let sum = per 0..iterations, 0 as acc {
             acc + check_tree(make_tree(depth))
         }

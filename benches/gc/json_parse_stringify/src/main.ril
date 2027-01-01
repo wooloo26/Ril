@@ -12,7 +12,7 @@ fn build_payload(count: int) -> str {
         if i > 0 {
             String::Builder::push(mut b, ",")
         }
-        let active = if (i & 1) == 0 { "true" } else { "false" }
+        let active = if macro(bits { integer and {i} 1 }) == 0 { "true" } else { "false" }
         String::Builder::push(
             mut b,
             "{{\"id\":{i},\"name\":\"item_{i}_alpha\",\"score\":{i}.5,\"active\":{active},\"tags\":[\"fast\",\"gc\",\"ril_{i}\"]}}",

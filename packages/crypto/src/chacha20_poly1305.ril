@@ -15,13 +15,13 @@ pub meta let TAG_LEN: U62 = 16
 
 mut fn qround(mut st: [16]U32, a: 0..16, b: 0..16, c: 0..16, d: 0..16) -> () {
     st[a] = Bits::wrapping_add_u32(st[a], st[b])
-    st[d] = Bits::rotate_left_u32(st[d] ^ st[a], 16)
+    st[d] = Bits::rotate_left_u32(macro(bits { integer xor {st[d]} {st[a]} }), 16)
     st[c] = Bits::wrapping_add_u32(st[c], st[d])
-    st[b] = Bits::rotate_left_u32(st[b] ^ st[c], 12)
+    st[b] = Bits::rotate_left_u32(macro(bits { integer xor {st[b]} {st[c]} }), 12)
     st[a] = Bits::wrapping_add_u32(st[a], st[b])
-    st[d] = Bits::rotate_left_u32(st[d] ^ st[a], 8)
+    st[d] = Bits::rotate_left_u32(macro(bits { integer xor {st[d]} {st[a]} }), 8)
     st[c] = Bits::wrapping_add_u32(st[c], st[d])
-    st[b] = Bits::rotate_left_u32(st[b] ^ st[c], 7)
+    st[b] = Bits::rotate_left_u32(macro(bits { integer xor {st[b]} {st[c]} }), 7)
 }
 
 -- Computes one 64-byte ChaCha20 keystream block for 32-byte `key`, `counter`, and 12-byte `nonce` (`@no(gc)`).
@@ -123,7 +123,7 @@ pub mut fn chacha20_xor_into(
         let rem = src_len - pos
         let take = if rem < 64 { rem } else { 64 }
         per 0..take as i {
-            dst[pos + i] = src[pos + i] ^ block[i]
+            dst[pos + i] = macro(bits { integer xor {src[pos + i]} {block[i]} })
         }
         pos += take
         ctr = Bits::wrapping_add_u32(ctr, 1)
@@ -170,10 +170,10 @@ pub sub Poly1305 {
         }
         let v32: U32 = val
         let next: U32 = match idx % 4 {
-            0 -> (old & 0xFFFFFF00) | v32
-            1 -> (old & 0xFFFF00FF) | (v32 << 8)
-            2 -> (old & 0xFF00FFFF) | (v32 << 16)
-            _ -> (old & 0x00FFFFFF) | (v32 << 24)
+            0 -> macro(bits { integer or (and {old} 0xFFFFFF00) {v32} })
+            1 -> macro(bits { integer or (and {old} 0xFFFF00FF) (shift_left {v32} 8) })
+            2 -> macro(bits { integer or (and {old} 0xFF00FFFF) (shift_left {v32} 16) })
+            _ -> macro(bits { integer or (and {old} 0x00FFFFFF) (shift_left {v32} 24) })
         }
         match wi {
             0 -> st._.b0 = next
@@ -188,11 +188,15 @@ pub sub Poly1305 {
         if len(ref key) != 32 {
             return Err(Crypto::Error::InvalidKeyLength)
         }
-        let r0: U32 = Endian::read_u32_le(ref key, 0) & 0x03ffffff
-        let r1: U32 = (Endian::read_u32_le(ref key, 3) >> 2) & 0x03ffff03
-        let r2: U32 = (Endian::read_u32_le(ref key, 6) >> 4) & 0x03ffc0ff
-        let r3: U32 = (Endian::read_u32_le(ref key, 9) >> 6) & 0x03f03fff
-        let r4: U32 = (Endian::read_u32_le(ref key, 12) >> 8) & 0x000fffff
+        let r0: U32 = macro(bits { integer and {Endian::read_u32_le(ref key, 0)} 0x03ffffff })
+        let r1: U32 = macro(bits { integer and (shift_right {Endian::read_u32_le(ref key, 3)} 2) 0x03ffff03 })
+        let r2: U32 = macro(bits { integer and (shift_right {Endian::read_u32_le(ref key, 6)} 4) 0x03ffc0ff })
+        let r3: U32 = macro(bits { integer and (shift_right {Endian::read_u32_le(ref key, 9)} 6) 0x03f03fff })
+        let r4: U32 = macro(bits {
+            integer and
+                (shift_right {Endian::read_u32_le(ref key, 12)} 8)
+                0x000fffff
+        })
         let pad0 = Endian::read_u32_le(ref key, 16)
         let pad1 = Endian::read_u32_le(ref key, 20)
         let pad2 = Endian::read_u32_le(ref key, 24)
@@ -224,28 +228,43 @@ pub sub Poly1305 {
         if offset > len(ref blk) || 16 > len(ref blk) - offset {
             return
         }
-        let r0 = st._.r0 & 0x03ffffff
-        let r1 = st._.r1 & 0x03ffffff
-        let r2 = st._.r2 & 0x03ffffff
-        let r3 = st._.r3 & 0x03ffffff
-        let r4 = st._.r4 & 0x000fffff
+        let r0 = macro(bits { integer and {st._.r0} 0x03ffffff })
+        let r1 = macro(bits { integer and {st._.r1} 0x03ffffff })
+        let r2 = macro(bits { integer and {st._.r2} 0x03ffffff })
+        let r3 = macro(bits { integer and {st._.r3} 0x03ffffff })
+        let r4 = macro(bits { integer and {st._.r4} 0x000fffff })
         let s1 = r1 * 5
         let s2 = r2 * 5
         let s3 = r3 * 5
         let s4 = r4 * 5
 
-        let b0 = Endian::read_u32_le(ref blk, offset) & 0x03ffffff
-        let b1 = (Endian::read_u32_le(ref blk, offset + 3) >> 2) & 0x03ffffff
-        let b2 = (Endian::read_u32_le(ref blk, offset + 6) >> 4) & 0x03ffffff
-        let b3 = (Endian::read_u32_le(ref blk, offset + 9) >> 6) & 0x03ffffff
-        let b4 = ((Endian::read_u32_le(ref blk, offset + 12) >> 8) & 0x00ffffff) |
-            (hibit & 0x01000000)
+        let b0 = macro(bits { integer and {Endian::read_u32_le(ref blk, offset)} 0x03ffffff })
+        let b1 = macro(bits {
+            integer and
+                (shift_right {Endian::read_u32_le(ref blk, offset + 3)} 2)
+                0x03ffffff
+        })
+        let b2 = macro(bits {
+            integer and
+                (shift_right {Endian::read_u32_le(ref blk, offset + 6)} 4)
+                0x03ffffff
+        })
+        let b3 = macro(bits {
+            integer and
+                (shift_right {Endian::read_u32_le(ref blk, offset + 9)} 6)
+                0x03ffffff
+        })
+        let b4 = macro(bits {
+            integer or
+                (and (shift_right {Endian::read_u32_le(ref blk, offset + 12)} 8) 0x00ffffff)
+                (and {hibit} 0x01000000)
+        })
 
-        let h0 = (st._.h0 & 0x03ffffff) + b0
-        let h1 = (st._.h1 & 0x03ffffff) + b1
-        let h2 = (st._.h2 & 0x03ffffff) + b2
-        let h3 = (st._.h3 & 0x03ffffff) + b3
-        let h4 = (st._.h4 & 0x03ffffff) + b4
+        let h0 = macro(bits { integer and {st._.h0} 0x03ffffff }) + b0
+        let h1 = macro(bits { integer and {st._.h1} 0x03ffffff }) + b1
+        let h2 = macro(bits { integer and {st._.h2} 0x03ffffff }) + b2
+        let h3 = macro(bits { integer and {st._.h3} 0x03ffffff }) + b3
+        let h4 = macro(bits { integer and {st._.h4} 0x03ffffff }) + b4
 
         let d0: U62 = h0 * r0 + h1 * s4 + h2 * s3 + h3 * s2 + h4 * s1
         let d1_0: U62 = h0 * r1 + h1 * r0 + h2 * s4 + h3 * s3 + h4 * s2
@@ -253,25 +272,25 @@ pub sub Poly1305 {
         let d3_0: U62 = h0 * r3 + h1 * r2 + h2 * r1 + h3 * r0 + h4 * s4
         let d4_0: U62 = h0 * r4 + h1 * r3 + h2 * r2 + h3 * r1 + h4 * r0
 
-        let c0 = d0 >> 26
-        let nh0_a = d0 & 0x03ffffff
+        let c0 = macro(bits { integer shift_right {d0} 26 })
+        let nh0_a = macro(bits { integer and {d0} 0x03ffffff })
         let d1 = d1_0 + c0
-        let c1 = d1 >> 26
-        let nh1_a = d1 & 0x03ffffff
+        let c1 = macro(bits { integer shift_right {d1} 26 })
+        let nh1_a = macro(bits { integer and {d1} 0x03ffffff })
         let d2 = d2_0 + c1
-        let c2 = d2 >> 26
-        let nh2 = d2 & 0x03ffffff
+        let c2 = macro(bits { integer shift_right {d2} 26 })
+        let nh2 = macro(bits { integer and {d2} 0x03ffffff })
         let d3 = d3_0 + c2
-        let c3 = d3 >> 26
-        let nh3 = d3 & 0x03ffffff
+        let c3 = macro(bits { integer shift_right {d3} 26 })
+        let nh3 = macro(bits { integer and {d3} 0x03ffffff })
         let d4 = d4_0 + c3
-        let c4 = d4 >> 26
-        let nh4 = d4 & 0x03ffffff
+        let c4 = macro(bits { integer shift_right {d4} 26 })
+        let nh4 = macro(bits { integer and {d4} 0x03ffffff })
 
         let h0_b = nh0_a + c4 * 5
-        let c5 = h0_b >> 26
-        let nh0 = h0_b & 0x03ffffff
-        let nh1: U32 = (nh1_a + c5) & 0xFFFFFFFF
+        let c5 = macro(bits { integer shift_right {h0_b} 26 })
+        let nh0 = macro(bits { integer and {h0_b} 0x03ffffff })
+        let nh1: U32 = macro(bits { integer and {(nh1_a + c5)} 0xFFFFFFFF })
 
         st._.h0 = nh0
         st._.h1 = nh1
@@ -352,61 +371,93 @@ pub sub Poly1305 {
             st._.buf_len = 0
         }
         -- Final carry chain.
-        let c1: U62 = st._.h1 >> 26
-        let h1a = st._.h1 & 0x03ffffff
+        let c1: U62 = macro(bits { integer shift_right {st._.h1} 26 })
+        let h1a = macro(bits { integer and {st._.h1} 0x03ffffff })
         let h2a: U62 = st._.h2 + c1
-        let c2: U62 = h2a >> 26
-        let h2 = h2a & 0x03ffffff
+        let c2: U62 = macro(bits { integer shift_right {h2a} 26 })
+        let h2 = macro(bits { integer and {h2a} 0x03ffffff })
         let h3a: U62 = st._.h3 + c2
-        let c3: U62 = h3a >> 26
-        let h3 = h3a & 0x03ffffff
+        let c3: U62 = macro(bits { integer shift_right {h3a} 26 })
+        let h3 = macro(bits { integer and {h3a} 0x03ffffff })
         let h4a: U62 = st._.h4 + c3
-        let c4: U62 = h4a >> 26
-        let h4 = h4a & 0x03ffffff
+        let c4: U62 = macro(bits { integer shift_right {h4a} 26 })
+        let h4 = macro(bits { integer and {h4a} 0x03ffffff })
         let h0a: U62 = st._.h0 + c4 * 5
-        let c0: U62 = h0a >> 26
-        let h0 = h0a & 0x03ffffff
+        let c0: U62 = macro(bits { integer shift_right {h0a} 26 })
+        let h0 = macro(bits { integer and {h0a} 0x03ffffff })
         let h1: U62 = h1a + c0
 
         -- Compute g = h + 5 - 2^130; select g iff h >= 2^130 - 5 (constant time).
         var g0: U62 = h0 + 5
-        var c: U62 = g0 >> 26
-        g0 &= 0x03ffffff
+        var c: U62 = macro(bits { integer shift_right {g0} 26 })
+        g0 = macro(bits { integer and {g0} 0x03ffffff })
         var g1: U62 = h1 + c
-        c = g1 >> 26
-        g1 &= 0x03ffffff
+        c = macro(bits { integer shift_right {g1} 26 })
+        g1 = macro(bits { integer and {g1} 0x03ffffff })
         var g2: U62 = h2 + c
-        c = g2 >> 26
-        g2 &= 0x03ffffff
+        c = macro(bits { integer shift_right {g2} 26 })
+        g2 = macro(bits { integer and {g2} 0x03ffffff })
         var g3: U62 = h3 + c
-        c = g3 >> 26
-        g3 &= 0x03ffffff
+        c = macro(bits { integer shift_right {g3} 26 })
+        g3 = macro(bits { integer and {g3} 0x03ffffff })
         let g4_raw: U62 = h4 + c
-        let use_g: 0..=1 = (g4_raw >> 26) & 1
-        let g4: U62 = g4_raw & 0x03ffffff
+        let use_g: 0..=1 = macro(bits { integer and (shift_right {g4_raw} 26) 1 })
+        let g4: U62 = macro(bits { integer and {g4_raw} 0x03ffffff })
         let mask_g: U32 = if use_g == 1 { 0xFFFFFFFF } else { 0 }
-        let mask_h: U32 = mask_g ^ 0xFFFFFFFF
-        let fh0: U32 = ((h0 & 0x03ffffff) & mask_h) | ((g0 & 0x03ffffff) & mask_g)
-        let fh1: U32 = ((h1 & 0x03ffffff) & mask_h) | ((g1 & 0x03ffffff) & mask_g)
-        let fh2: U32 = ((h2 & 0x03ffffff) & mask_h) | ((g2 & 0x03ffffff) & mask_g)
-        let fh3: U32 = ((h3 & 0x03ffffff) & mask_h) | ((g3 & 0x03ffffff) & mask_g)
-        let fh4: U32 = ((h4 & 0x03ffffff) & mask_h) | ((g4 & 0x03ffffff) & mask_g)
+        let mask_h: U32 = macro(bits { integer xor {mask_g} 0xFFFFFFFF })
+        let fh0: U32 = macro(bits {
+            integer or
+                (and {h0} 0x03ffffff {mask_h})
+                (and {g0} 0x03ffffff {mask_g})
+        })
+        let fh1: U32 = macro(bits {
+            integer or
+                (and {h1} 0x03ffffff {mask_h})
+                (and {g1} 0x03ffffff {mask_g})
+        })
+        let fh2: U32 = macro(bits {
+            integer or
+                (and {h2} 0x03ffffff {mask_h})
+                (and {g2} 0x03ffffff {mask_g})
+        })
+        let fh3: U32 = macro(bits {
+            integer or
+                (and {h3} 0x03ffffff {mask_h})
+                (and {g3} 0x03ffffff {mask_g})
+        })
+        let fh4: U32 = macro(bits {
+            integer or
+                (and {h4} 0x03ffffff {mask_h})
+                (and {g4} 0x03ffffff {mask_g})
+        })
 
         -- Reassemble 4x32-bit limbs and add pad mod 2^128.
-        let w0: U62 = (fh0 | ((fh1 & 0x3F) << 26)) & 0xFFFFFFFF
-        let w1: U62 = ((fh1 >> 6) | ((fh2 & 0xFFF) << 20)) & 0xFFFFFFFF
-        let w2: U62 = ((fh2 >> 12) | ((fh3 & 0x3FFFF) << 14)) & 0xFFFFFFFF
-        let w3: U62 = ((fh3 >> 18) | ((fh4 & 0xFFFFFF) << 8)) & 0xFFFFFFFF
+        let w0: U62 = macro(bits { integer and (or {fh0} (shift_left (and {fh1} 0x3F) 26)) 0xFFFFFFFF })
+        let w1: U62 = macro(bits {
+            integer and
+                (or (shift_right {fh1} 6) (shift_left (and {fh2} 0xFFF) 20))
+                0xFFFFFFFF
+        })
+        let w2: U62 = macro(bits {
+            integer and
+                (or (shift_right {fh2} 12) (shift_left (and {fh3} 0x3FFFF) 14))
+                0xFFFFFFFF
+        })
+        let w3: U62 = macro(bits {
+            integer and
+                (or (shift_right {fh3} 18) (shift_left (and {fh4} 0xFFFFFF) 8))
+                0xFFFFFFFF
+        })
 
         let t0: U62 = w0 + st._.pad0
-        let t1: U62 = w1 + st._.pad1 + (t0 >> 32)
-        let t2: U62 = w2 + st._.pad2 + (t1 >> 32)
-        let t3: U62 = w3 + st._.pad3 + (t2 >> 32)
+        let t1: U62 = w1 + st._.pad1 + macro(bits { integer shift_right {t0} 32 })
+        let t2: U62 = w2 + st._.pad2 + macro(bits { integer shift_right {t1} 32 })
+        let t3: U62 = w3 + st._.pad3 + macro(bits { integer shift_right {t2} 32 })
 
-        Endian::write_u32_le(mut dst, offset, t0 & 0xFFFFFFFF)
-        Endian::write_u32_le(mut dst, offset + 4, t1 & 0xFFFFFFFF)
-        Endian::write_u32_le(mut dst, offset + 8, t2 & 0xFFFFFFFF)
-        Endian::write_u32_le(mut dst, offset + 12, t3 & 0xFFFFFFFF)
+        Endian::write_u32_le(mut dst, offset, macro(bits { integer and {t0} 0xFFFFFFFF }))
+        Endian::write_u32_le(mut dst, offset + 4, macro(bits { integer and {t1} 0xFFFFFFFF }))
+        Endian::write_u32_le(mut dst, offset + 8, macro(bits { integer and {t2} 0xFFFFFFFF }))
+        Endian::write_u32_le(mut dst, offset + 12, macro(bits { integer and {t3} 0xFFFFFFFF }))
         Ok(16)
     }
 }
@@ -488,10 +539,18 @@ mut fn compute_aead_tag_len(
 
     let mut lens: [16]U8 = [per 0..16 -> 0]
     let aad_len = len(ref aad)
-    Endian::write_u32_le(mut lens, 0, aad_len & 0xFFFFFFFF)
-    Endian::write_u32_le(mut lens, 4, (aad_len >> 32) & 0xFFFFFFFF)
-    Endian::write_u32_le(mut lens, 8, ct_len & 0xFFFFFFFF)
-    Endian::write_u32_le(mut lens, 12, (ct_len >> 32) & 0xFFFFFFFF)
+    Endian::write_u32_le(mut lens, 0, macro(bits { integer and {aad_len} 0xFFFFFFFF }))
+    Endian::write_u32_le(
+        mut lens,
+        4,
+        macro(bits { integer and (shift_right {aad_len} 32) 0xFFFFFFFF }),
+    )
+    Endian::write_u32_le(mut lens, 8, macro(bits { integer and {ct_len} 0xFFFFFFFF }))
+    Endian::write_u32_le(
+        mut lens,
+        12,
+        macro(bits { integer and (shift_right {ct_len} 32) 0xFFFFFFFF }),
+    )
     Poly1305::update(mut poly, ref lens)
     if len(ref tag_out) < 16 {
         return Err(Crypto::Error::BufferTooSmall)

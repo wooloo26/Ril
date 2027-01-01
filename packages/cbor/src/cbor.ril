@@ -142,29 +142,29 @@ sub Wire {
     -- Nine bytes cover every CBOR header. The builder and fixed-buffer paths
     -- use this same shortest-width encoding.
     pkg mut fn encode_head(mut dst: [9]U8, major: U8, arg: U64) -> 1..=9 {
-        let prefix: U8 = (major & 7) << 5
+        let prefix: U8 = macro(bits { integer shift_left (and {major} 7) 5 })
         match {
             arg < 24 -> {
-                dst[0] = prefix | (arg & 0x1F)
+                dst[0] = macro(bits { integer or {prefix} (and {arg} 0x1F) })
                 1
             }
             arg <= 0xFF -> {
-                dst[0] = prefix | 24
-                dst[1] = arg & 0xFF
+                dst[0] = macro(bits { integer or {prefix} 24 })
+                dst[1] = macro(bits { integer and {arg} 0xFF })
                 2
             }
             arg <= 0xFFFF -> {
-                dst[0] = prefix | 25
-                Endian::write_u16_be(mut dst, 1, arg & 0xFFFF)
+                dst[0] = macro(bits { integer or {prefix} 25 })
+                Endian::write_u16_be(mut dst, 1, macro(bits { integer and {arg} 0xFFFF }))
                 3
             }
             arg <= 0xFFFFFFFF -> {
-                dst[0] = prefix | 26
-                Endian::write_u32_be(mut dst, 1, arg & 0xFFFFFFFF)
+                dst[0] = macro(bits { integer or {prefix} 26 })
+                Endian::write_u32_be(mut dst, 1, macro(bits { integer and {arg} 0xFFFFFFFF }))
                 5
             }
             _ -> {
-                dst[0] = prefix | 27
+                dst[0] = macro(bits { integer or {prefix} 27 })
                 Endian::write_u64_be(mut dst, 1, arg)
                 9
             }
@@ -321,14 +321,14 @@ sub Wire {
     pub fn head_argument(head: Head) -> U64 {
         let high: U64 = head.high
         let low: U64 = head.low
-        (high << 32) | low
+        macro(bits { integer or (shift_left {high} 32) {low} })
     }
 
     -- Reads the full argument as two words. On truncation the cursor reaches the end of the input.
     pub mut fn read_head_parts(mut r: Reader, ref src: []U8) -> !<Head, WireError> {
         let first = ^read_byte(mut r, ref src)
-        let major: U8 = first >> 5
-        let additional: U8 = first & 0x1F
+        let major: U8 = macro(bits { integer shift_right {first} 5 })
+        let additional: U8 = macro(bits { integer and {first} 0x1F })
         let p = r._.pos
         let n = len(ref src)
         var high: U32 = 0
@@ -397,7 +397,7 @@ sub Wire {
         if major != MAJOR_SIMPLE || ai != a26 {
             return Err(WireError::InvalidAdditionalInfo(ai))
         }
-        let bits: U32 = arg & 0xFFFFFFFF
+        let bits: U32 = macro(bits { integer and {arg} 0xFFFFFFFF })
         Ok(Float::from_bits_u32(bits))
     }
 
@@ -412,41 +412,62 @@ sub Wire {
     }
 
     fn decode_f16_bits(raw: U64) -> f64 {
-        let sign: U64 = (raw >> 15) & 1
-        let exp: U64 = (raw >> 10) & 0x1F
-        let mant: U64 = raw & 0x3FF
+        let sign: U64 = macro(bits { integer and (shift_right {raw} 15) 1 })
+        let exp: U64 = macro(bits { integer and (shift_right {raw} 10) 0x1F })
+        let mant: U64 = macro(bits { integer and {raw} 0x3FF })
         let zero64: U64 = 0
         let exp31: U64 = 31
         match {
             exp == zero64 -> {
                 if mant == zero64 {
-                    Float::from_bits_u64(sign << 63)
+                    Float::from_bits_u64(macro(bits { integer shift_left {sign} 63 }))
                 } else {
                     var m: U64 = mant
                     var e: U64 = 1009
                     per 0..10 {
                         let bit10: U64 = 0x400
-                        if (m & bit10) != zero64 {
+                        if macro(bits { integer and {m} {bit10} }) != zero64 {
                             leave
                         }
-                        m = (m & 0x3FF) << 1
+                        m = macro(bits { integer shift_left (and {m} 0x3FF) 1 })
                         if e > zero64 {
                             e -= 1
                         }
                     }
-                    let frac: U64 = (m & 0x3FF) << 42
-                    Float::from_bits_u64((sign << 63) | (e << 52) | frac)
+                    let frac: U64 = macro(bits { integer shift_left (and {m} 0x3FF) 42 })
+                    Float::from_bits_u64(
+                        macro(bits {
+                        integer or
+                            (shift_left {sign} 63)
+                            (shift_left {e} 52)
+                            {frac}
+                    })
+                    )
                 }
             }
             exp == exp31 -> {
                 let inf_exp: U64 = 0x7FF
-                let frac: U64 = mant << 42
-                Float::from_bits_u64((sign << 63) | (inf_exp << 52) | frac)
+                let frac: U64 = macro(bits { integer shift_left {mant} 42 })
+                Float::from_bits_u64(
+                    macro(bits {
+                    integer or
+                        (shift_left {sign} 63)
+                        (shift_left {inf_exp} 52)
+                        {frac}
+                })
+                )
             }
             _ -> {
-                let e64: U64 = (exp + 1008) & 0x7FF
-                let frac: U64 = mant << 42
-                Float::from_bits_u64((sign << 63) | (e64 << 52) | frac)
+                let e64: U64 = macro(bits { integer and {(exp + 1008)} 0x7FF })
+                let frac: U64 = macro(bits { integer shift_left {mant} 42 })
+                Float::from_bits_u64(
+                    macro(bits {
+                    integer or
+                        (shift_left {sign} 63)
+                        (shift_left {e64} 52)
+                        {frac}
+                })
+                )
             }
         }
     }
@@ -454,7 +475,10 @@ sub Wire {
     pkg fn decode_float(ai: U8, arg: U64) -> !<f64, WireError> {
         match ai {
             25 -> Ok(decode_f16_bits(arg))
-            26 -> Ok(Float::to_f64(Float::from_bits_u32(arg & 0xFFFFFFFF)))
+            26 ->
+                Ok(Float::to_f64(Float::from_bits_u32(
+                    macro(bits { integer and {arg} 0xFFFFFFFF })
+                )))
             27 -> Ok(Float::from_bits_u64(arg))
             _ -> Err(WireError::InvalidAdditionalInfo(ai))
         }

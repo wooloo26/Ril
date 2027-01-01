@@ -1,5 +1,18 @@
 -- Zero-GC streaming and one-shot CRC-8 (SMBUS), CRC-16 (CCITT-FALSE), CRC-32 (IEEE), and CRC-32C (Castagnoli).
 
+-- Keep the outgoing bit alongside the shifted register for polynomial feedback.
+macro(bits) fn shift_byte(state: U8) -> (0..2, U8) {
+    state | 0:1 -> 1 | 8
+}
+
+macro(bits) fn shift_short_word(state: U16) -> (0..2, U16) {
+    state | 0:1 -> 1 | 16
+}
+
+macro(bits) fn shift_reflected_word(state: U32) -> (U32, 0..2) {
+    0:1 | state -> 32 | 1
+}
+
 -- Streaming CRC-8/SMBUS (poly 0x07, init 0x00) state and operations.
 pub sub Crc8 {
     -- Streaming CRC-8/SMBUS state.
@@ -12,19 +25,20 @@ pub sub Crc8 {
 
     -- Feeds `data` into `crc`.
     pub mut fn update(mut crc: Crc8, ref data: []U8) -> () {
-        var s = crc._.state
-        let n = len(ref data)
-        per 0..n as i {
-            s ^= data[i]
+        var state: U8 = crc._.state
+        per 0..len(ref data) as index {
+            state = macro(bits { xor {state} {data[index]} })
             per 0..8 {
-                if (s & 0x80) != 0 {
-                    s = ((s << 1) & 0xFF) ^ 0x07
-                } else {
-                    s = (s << 1) & 0xFF
-                }
+                let (outgoing, shifted) = Super::shift_byte(state)
+                state =
+                    if outgoing != 0 {
+                        macro(bits(shifted) { xor shifted 0x07 })
+                    } else {
+                        shifted
+                    }
             }
         }
-        crc._.state = s
+        crc._.state = state
     }
 
     -- Finalizes `crc` and returns the 8-bit checksum.
@@ -54,20 +68,20 @@ pub sub Crc16 {
 
     -- Feeds `data` into `crc`.
     pub mut fn update(mut crc: Crc16, ref data: []U8) -> () {
-        var s: U32 = crc._.state
-        let n = len(ref data)
-        per 0..n as i {
-            let b: U32 = data[i]
-            s = (s ^ (b << 8)) & 0xFFFF
+        var state: U16 = crc._.state
+        per 0..len(ref data) as index {
+            state = macro(bits { xor {state} ({data[index]} | 0:8) })
             per 0..8 {
-                if (s & 0x8000) != 0 {
-                    s = ((s << 1) ^ 0x1021) & 0xFFFF
-                } else {
-                    s = (s << 1) & 0xFFFF
-                }
+                let (outgoing, shifted) = Super::shift_short_word(state)
+                state =
+                    if outgoing != 0 {
+                        macro(bits(shifted) { xor shifted 0x1021 })
+                    } else {
+                        shifted
+                    }
             }
         }
-        crc._.state = s & 0xFFFF
+        crc._.state = state
     }
 
     -- Finalizes `crc` and returns the 16-bit checksum.
@@ -97,23 +111,25 @@ pub sub Crc32 {
 
     -- Feeds `data` into `crc`.
     pub mut fn update(mut crc: Crc32, ref data: []U8) -> () {
-        var s = crc._.state
-        let n = len(ref data)
-        per 0..n as i {
-            let b: U32 = data[i]
-            s ^= b
+        var state: U32 = crc._.state
+        per 0..len(ref data) as index {
+            state = macro(bits { xor {state} {data[index]}:32 })
             per 0..8 {
-                let lsb = s & 1
-                let shifted = s >> 1
-                s = if lsb != 0 { shifted ^ 0xEDB88320 } else { shifted }
+                let (shifted, outgoing) = Super::shift_reflected_word(state)
+                state =
+                    if outgoing != 0 {
+                        macro(bits(shifted) { xor shifted 0xEDB88320 })
+                    } else {
+                        shifted
+                    }
             }
         }
-        crc._.state = s
+        crc._.state = state
     }
 
     -- Finalizes `crc` and returns the 32-bit IEEE checksum.
     pub ref fn finish(ref crc: Crc32) -> U32 {
-        crc._.state ^ 0xFFFFFFFF
+        macro(bits { not {crc._.state} })
     }
 }
 
@@ -138,23 +154,25 @@ pub sub Crc32c {
 
     -- Feeds `data` into `crc`.
     pub mut fn update(mut crc: Crc32c, ref data: []U8) -> () {
-        var s = crc._.state
-        let n = len(ref data)
-        per 0..n as i {
-            let b: U32 = data[i]
-            s ^= b
+        var state: U32 = crc._.state
+        per 0..len(ref data) as index {
+            state = macro(bits { xor {state} {data[index]}:32 })
             per 0..8 {
-                let lsb = s & 1
-                let shifted = s >> 1
-                s = if lsb != 0 { shifted ^ 0x82F63B78 } else { shifted }
+                let (shifted, outgoing) = Super::shift_reflected_word(state)
+                state =
+                    if outgoing != 0 {
+                        macro(bits(shifted) { xor shifted 0x82F63B78 })
+                    } else {
+                        shifted
+                    }
             }
         }
-        crc._.state = s
+        crc._.state = state
     }
 
     -- Finalizes `crc` and returns the 32-bit Castagnoli checksum.
     pub ref fn finish(ref crc: Crc32c) -> U32 {
-        crc._.state ^ 0xFFFFFFFF
+        macro(bits { not {crc._.state} })
     }
 }
 

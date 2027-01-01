@@ -6,7 +6,7 @@ use std/time
 use pkg as Codec
 
 -- Both time-ordered identifier formats use exactly 48 unsigned bits of Unix milliseconds.
-pub meta let TIMESTAMP_LIMIT: int = 1 << 48
+pub meta let TIMESTAMP_LIMIT: int = macro(bits { integer shift_left 1 48 })
 
 -- Unsigned milliseconds that fit the timestamp field.
 pub type TimestampMs = 0..TIMESTAMP_LIMIT
@@ -32,7 +32,7 @@ fn clock_ms() @Time::SystemClock -> !<TimestampMs, GenerationError> {
 }
 
 fn seed() @Random::Entropy -> !<U64, GenerationError> {
-    Random::next_u64() |> Result::map_error(\e -> GenerationError::Entropy(e))
+    Random::next_u64() |> Result::map_error(GenerationError::Entropy)
 }
 
 -- 128-bit UUID stored as four big-endian `U32` words (16-byte flat zero-GC value).
@@ -88,17 +88,29 @@ mut fn put_bytes(uuid: Uuid, mut dst: [n]U8, offset: U62) -> () where offset + 1
     Endian::write_u32_be(mut dst, offset + 12, uuid._.w3)
 }
 
+-- Place the version nibble and the RFC variant bits (10) in wire order.
+macro(bits) fn version_four_words(first: U64, second: U64) @no(gc) -> (U32, U32, U32, U32) {
+    first[16..64] | 4:4 | first[0..12] | 2:2 | second[0..62] -> 32 | 32 | 32 | 32
+}
+
+macro(bits) fn version_seven_words(milliseconds: TimestampMs, first: U64, second: U64)
+    @no(gc) -> (U32, U32, U32, U32) {
+    milliseconds:48 | 7:4 | first[0..12] | 2:2 | second[0..62] -> 32 | 32 | 32 | 32
+}
+
+macro(bits) fn timestamp_from_words(first: U32, second: U32) @no(gc) -> TimestampMs {
+    first | second[16..32]
+}
+
+macro(bits) fn hex_digits(byte: U8) @no(gc) -> (0..16, 0..16) {
+    byte -> 4 | 4
+}
+
 -- Generates an RFC 9562 version-4 random UUID from deterministic `rng` (`@no(gc)`).
 pub mut fn v4_from_rng(mut rng: Random::Rng) -> Uuid {
     let r0 = Random::Rng::next_u64(mut rng)
     let r1 = Random::Rng::next_u64(mut rng)
-    let w0: U32 = (r0 >> 32) & 0xFFFFFFFF
-    let w1_raw: U32 = r0 & 0xFFFFFFFF
-    let w2_raw: U32 = (r1 >> 32) & 0xFFFFFFFF
-    let w3: U32 = r1 & 0xFFFFFFFF
-    -- Version 4 in bits 48..51 (bits 12..15 of w1), RFC 4122 variant `10` in bits 64..65 (bits 30..31 of w2).
-    let w1: U32 = (w1_raw & 0xFFFF0FFF) | 0x00004000
-    let w2: U32 = (w2_raw & 0x3FFFFFFF) | 0x80000000
+    let (w0, w1, w2, w3) = version_four_words(r0, r1)
     Uuid::(.{ w0, w1, w2, w3 })
 }
 
@@ -106,13 +118,7 @@ pub mut fn v4_from_rng(mut rng: Random::Rng) -> Uuid {
 pub mut fn v7_from_rng(unix_ms: TimestampMs, mut rng: Random::Rng) -> Uuid {
     let r0 = Random::Rng::next_u64(mut rng)
     let r1 = Random::Rng::next_u64(mut rng)
-    let w0: U32 = (unix_ms >> 16) & 0xFFFFFFFF
-    let ts_lo16: U32 = (unix_ms & 0xFFFF) << 16
-    let rand_a: U32 = r0 & 0x0FFF
-    let w1: U32 = ts_lo16 | 0x00007000 | rand_a
-    let w2_raw: U32 = (r1 >> 32) & 0xFFFFFFFF
-    let w2: U32 = (w2_raw & 0x3FFFFFFF) | 0x80000000
-    let w3: U32 = r1 & 0xFFFFFFFF
+    let (w0, w1, w2, w3) = version_seven_words(unix_ms, r0, r1)
     Uuid::(.{ w0, w1, w2, w3 })
 }
 
@@ -128,7 +134,7 @@ pub fn equal(a: Uuid, b: Uuid) -> bool {
 
 -- Returns the 4-bit UUID version field (`0..=15`).
 pub fn version(uuid: Uuid) -> U8 {
-    (uuid._.w1 >> 12) & 0x0F
+    macro(bits { {uuid._.w1}[12..16] })
 }
 
 -- Extracts the 48-bit Unix millisecond timestamp from a UUIDv7, or `None` for other versions.
@@ -136,9 +142,7 @@ pub fn timestamp_ms(uuid: Uuid) -> ?TimestampMs {
     if version(uuid) != 7 {
         return None
     }
-    let hi: 0..=0xFFFFFFFF = uuid._.w0
-    let lo: 0..=0xFFFF = (uuid._.w1 >> 16) & 0xFFFF
-    Some((hi << 16) | lo)
+    Some(timestamp_from_words(uuid._.w0, uuid._.w1))
 }
 
 -- Formats `uuid` as 36 lowercase hyphenated ASCII bytes (`xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx`) into `dst`.
@@ -162,9 +166,9 @@ pub mut fn write_string(uuid: Uuid, mut dst: [n]U8, offset: U62 = 0)
             _ -> 0
         }
         let pos = offset + i * 2 + dashes
-        let b = raw[i]
-        dst[pos] = hex_lower((b >> 4) & 0x0F)
-        dst[pos + 1] = hex_lower(b & 0x0F)
+        let (high, low) = hex_digits(raw[i])
+        dst[pos] = hex_lower(high)
+        dst[pos + 1] = hex_lower(low)
     }
     Ok(36)
 }
@@ -204,7 +208,7 @@ pub ref fn parse_bytes(ref src: []U8) -> !<Uuid, Codec::Error> {
         if hi < 0 || lo < 0 {
             return Err(Codec::Error::InvalidInput)
         }
-        raw[i] = (hi << 4) | lo
+        raw[i] = macro(bits(hi, lo) { hi:4 | lo:4 })
     }
     from_bytes(ref raw, offset: 0)
 }
@@ -238,10 +242,9 @@ pub fn to_string(uuid: Uuid) -> str {
         if i == 4 || i == 6 || i == 8 || i == 10 {
             String::Builder::push(mut text, "-")
         }
-        let hi = raw[i] >> 4
-        let lo = raw[i] & 15
-        String::Builder::push(mut text, alphabet[hi..=hi])
-        String::Builder::push(mut text, alphabet[lo..=lo])
+        let (high, low) = hex_digits(raw[i])
+        String::Builder::push(mut text, alphabet[high..=high])
+        String::Builder::push(mut text, alphabet[low..=low])
     }
     String::Builder::finish(ref text)
 }
@@ -285,16 +288,16 @@ pub sub Ulid {
         }
     }
 
+    macro(bits) fn identifier_words(milliseconds: Super::TimestampMs, first: U64, second: U64)
+        @no(gc) -> (U32, U32, U32, U32) {
+        milliseconds:48 | first[0..16] | second -> 32 | 32 | 32 | 32
+    }
+
     -- Generates a ULID from `unix_ms` and deterministic `rng` (`@no(gc)`).
     pub mut fn from_rng(unix_ms: Super::TimestampMs, mut rng: Random::Rng) -> Ulid {
         let r0 = Random::Rng::next_u64(mut rng)
         let r1 = Random::Rng::next_u64(mut rng)
-        let w0: U32 = (unix_ms >> 16) & 0xFFFFFFFF
-        let ts_lo16: U32 = (unix_ms & 0xFFFF) << 16
-        let rand_hi16: U32 = r0 & 0xFFFF
-        let w1: U32 = ts_lo16 | rand_hi16
-        let w2: U32 = (r1 >> 32) & 0xFFFFFFFF
-        let w3: U32 = r1 & 0xFFFFFFFF
+        let (w0, w1, w2, w3) = identifier_words(unix_ms, r0, r1)
         Ulid::(.{ w0, w1, w2, w3 })
     }
 
@@ -317,9 +320,7 @@ pub sub Ulid {
 
     -- Extracts the 48-bit Unix millisecond timestamp from `id`.
     pub fn timestamp_ms(id: Ulid) -> Super::TimestampMs {
-        let hi: 0..=0xFFFFFFFF = id._.w0
-        let lo: 0..=0xFFFF = (id._.w1 >> 16) & 0xFFFF
-        (hi << 16) | lo
+        Super::timestamp_from_words(id._.w0, id._.w1)
     }
 
     fn get_bit_be(id: Ulid, bit_idx: 0..128) -> 0..=1 {
@@ -331,19 +332,19 @@ pub sub Ulid {
         }
         let in_word = bit_idx % 32
         let shift: 0..=31 = 31 - in_word
-        (word >> shift) & 1
+        macro(bits { integer and (shift_right {word} {shift}) 1 })
     }
 
     -- Two leading zero bits and 128 value bits occupy 26 five-bit symbols.
     fn digit(id: Ulid, index: 0..26) -> 0..32 {
         if index == 0 {
-            return (get_bit_be(id, 0) << 2) | (get_bit_be(id, 1) << 1) | get_bit_be(id, 2)
+            return macro(bits { 0:2 | {get_bit_be(id, 0)} | {get_bit_be(id, 1)} | {get_bit_be(id, 2)} })
         }
         let base = index * 5 - 2
-        (get_bit_be(id, base) << 4) | (get_bit_be(id, base + 1) << 3) |
-            (get_bit_be(id, base + 2) << 2) |
-            (get_bit_be(id, base + 3) << 1) |
-            get_bit_be(id, base + 4)
+        macro(bits {
+            {get_bit_be(id, base)} | {get_bit_be(id, base + 1)} | {get_bit_be(id, base + 2)} |
+            {get_bit_be(id, base + 3)} | {get_bit_be(id, base + 4)}
+        })
     }
 
     -- Formats `id` as 26 uppercase Crockford Base32 ASCII bytes into `dst[offset..offset + 26]`.
@@ -371,7 +372,7 @@ pub sub Ulid {
             return Err(Codec::Error::Overflow)
         }
         let d0: 0..=7 = d0_raw
-        var w0: U32 = d0 << 29
+        var w0: U32 = macro(bits { integer shift_left {d0} 29 })
         var w1: U32 = 0
         var w2: U32 = 0
         var w3: U32 = 0
@@ -381,15 +382,15 @@ pub sub Ulid {
                 return Err(Codec::Error::InvalidInput)
             }
             per 0..5 as b {
-                let bit_val: 0..=1 = (d >> (4 - b)) & 1
+                let bit_val: 0..=1 = macro(bits { integer and (shift_right {d} {(4 - b)}) 1 })
                 let gbit: 3..128 = idx * 5 + b - 2
                 let shift: 0..=31 = 31 - (gbit % 32)
-                let mask: U32 = bit_val << shift
+                let mask: U32 = macro(bits { integer shift_left {bit_val} {shift} })
                 match {
-                    gbit < 32 -> w0 |= mask
-                    gbit < 64 -> w1 |= mask
-                    gbit < 96 -> w2 |= mask
-                    _ -> w3 |= mask
+                    gbit < 32 -> w0 = macro(bits { integer or {w0} {mask} })
+                    gbit < 64 -> w1 = macro(bits { integer or {w1} {mask} })
+                    gbit < 96 -> w2 = macro(bits { integer or {w2} {mask} })
+                    _ -> w3 = macro(bits { integer or {w3} {mask} })
                 }
             }
         }

@@ -19,13 +19,13 @@ eff Yield {
 
 fn run_fn_effect(n: int) @Counter -> int {
     per 0..n as i, 0 as acc {
-        acc + Counter::step(i & 7)
+        acc + Counter::step(macro(bits { integer and {i} 7 }))
     }
 }
 
 fn run_tail_ctl(n: int) @TailAcc -> int {
     per 0..n as i, 0 as acc {
-        acc + TailAcc::add(i & 7)
+        acc + TailAcc::add(macro(bits { integer and {i} 7 }))
     }
 }
 

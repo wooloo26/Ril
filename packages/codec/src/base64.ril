@@ -8,7 +8,19 @@ pub type sum Alphabet {
     UrlSafe
 }
 
-fn encode_byte(v: 0..=63, alphabet: Alphabet) -> 0..=127 {
+type Sextet = 0..64
+
+macro(bits) fn encode_group(first: U8, second: U8, third: U8)
+    -> (Sextet, Sextet, Sextet, Sextet) {
+    first | second | third -> 6 | 6 | 6 | 6
+}
+
+macro(bits) fn decode_group(first: Sextet, second: Sextet, third: Sextet, fourth: Sextet)
+    -> (U8, U8, U8) {
+    first | second | third | fourth -> 8 | 8 | 8
+}
+
+fn encode_byte(v: Sextet, alphabet: Alphabet) -> 0..=127 {
     match {
         v < 26 -> 'A' + v
         v < 52 -> 'a' + (v - 26)
@@ -24,7 +36,7 @@ fn encode_byte(v: 0..=63, alphabet: Alphabet) -> 0..=127 {
     }
 }
 
-fn decode_byte(b: U8, alphabet: Alphabet) -> !<0..=63, Codec::Error> {
+fn decode_byte(b: U8, alphabet: Alphabet) -> !<Sextet, Codec::Error> {
     match {
         in(b, 'A'..='Z') -> Ok(b - 'A')
         in(b, 'a'..='z') -> Ok(b - 'a' + 26)
@@ -90,9 +102,10 @@ pub mut fn encode_into(
             }
             let b0 = src[si]
             let b1 = src[si + 1]
-            dst[di] = encode_byte((b0 >> 2) & 0x3F, alphabet)
-            dst[di + 1] = encode_byte(((b0 & 0x03) << 4) | ((b1 >> 4) & 0x0F), alphabet)
-            dst[di + 2] = encode_byte((b1 & 0x0F) << 2, alphabet)
+            let (first, second, third) = macro(bits(b0, b1) { b0 | b1 | 0:2 -> 6 | 6 | 6 })
+            dst[di] = encode_byte(first, alphabet)
+            dst[di + 1] = encode_byte(second, alphabet)
+            dst[di + 2] = encode_byte(third, alphabet)
             if padded {
                 dst[di + 3] = '='
                 need = di + 4
@@ -105,8 +118,9 @@ pub mut fn encode_into(
                 return Err(Codec::Error::BufferTooSmall)
             }
             let b0 = src[si]
-            dst[di] = encode_byte((b0 >> 2) & 0x3F, alphabet)
-            dst[di + 1] = encode_byte((b0 & 0x03) << 4, alphabet)
+            let (first, second) = macro(bits(b0) { b0 | 0:4 -> 6 | 6 })
+            dst[di] = encode_byte(first, alphabet)
+            dst[di + 1] = encode_byte(second, alphabet)
             if padded {
                 dst[di + 2] = '='
                 dst[di + 3] = '='
@@ -123,10 +137,11 @@ pub mut fn encode_into(
         let b0 = src[si]
         let b1 = src[si + 1]
         let b2 = src[si + 2]
-        dst[di] = encode_byte((b0 >> 2) & 0x3F, alphabet)
-        dst[di + 1] = encode_byte(((b0 & 0x03) << 4) | ((b1 >> 4) & 0x0F), alphabet)
-        dst[di + 2] = encode_byte(((b1 & 0x0F) << 2) | ((b2 >> 6) & 0x03), alphabet)
-        dst[di + 3] = encode_byte(b2 & 0x3F, alphabet)
+        let (first, second, third, fourth) = encode_group(b0, b1, b2)
+        dst[di] = encode_byte(first, alphabet)
+        dst[di + 1] = encode_byte(second, alphabet)
+        dst[di + 2] = encode_byte(third, alphabet)
+        dst[di + 3] = encode_byte(fourth, alphabet)
     }
     Ok(need)
 }
@@ -179,11 +194,12 @@ pub mut fn decode_into(
             let v0 = ^decode_byte(src[si], alphabet)
             let v1 = ^decode_byte(src[si + 1], alphabet)
             let v2 = ^decode_byte(src[si + 2], alphabet)
-            if (v2 & 0x03) != 0 {
+            let (first, second, padding) = macro(bits(v0, v1, v2) { v0 | v1 | v2 -> 8 | 8 | 2 })
+            if padding != 0 {
                 return Err(Codec::Error::InvalidPadding)
             }
-            dst[di] = ((v0 << 2) | (v1 >> 4)) & 0xFF
-            dst[di + 1] = (((v1 & 0x0F) << 4) | (v2 >> 2)) & 0xFF
+            dst[di] = first
+            dst[di + 1] = second
             out_len = di + 2
         }
         rem == 2 -> {
@@ -192,10 +208,11 @@ pub mut fn decode_into(
             }
             let v0 = ^decode_byte(src[si], alphabet)
             let v1 = ^decode_byte(src[si + 1], alphabet)
-            if (v1 & 0x0F) != 0 {
+            let (first, padding) = macro(bits(v0, v1) { v0 | v1 -> 8 | 4 })
+            if padding != 0 {
                 return Err(Codec::Error::InvalidPadding)
             }
-            dst[di] = ((v0 << 2) | (v1 >> 4)) & 0xFF
+            dst[di] = first
             out_len = di + 1
         }
         _ -> ()
@@ -209,9 +226,10 @@ pub mut fn decode_into(
         let v1 = ^decode_byte(src[si + 1], alphabet)
         let v2 = ^decode_byte(src[si + 2], alphabet)
         let v3 = ^decode_byte(src[si + 3], alphabet)
-        dst[di] = ((v0 << 2) | (v1 >> 4)) & 0xFF
-        dst[di + 1] = (((v1 & 0x0F) << 4) | (v2 >> 2)) & 0xFF
-        dst[di + 2] = (((v2 & 0x03) << 6) | v3) & 0xFF
+        let (first, second, third) = decode_group(v0, v1, v2, v3)
+        dst[di] = first
+        dst[di + 1] = second
+        dst[di + 2] = third
     }
     Ok(out_len)
 }
