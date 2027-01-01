@@ -7,6 +7,7 @@ use lang_source::{
 use lang_syntax::{
     lexer,
     parser::{self, FileKind},
+    syntax::{Name, Path, Segment},
 };
 use lang_ty::{Ty, TypedProgram, Value};
 
@@ -46,6 +47,95 @@ fn integer(value: i32) -> Value {
 
 fn tag(name: &str, fields: Vec<Value>) -> Value {
     Value::Tag(name.into(), fields)
+}
+
+fn helper_path(name: &str) -> Path {
+    Path {
+        span: CALLER,
+        segments: vec![Segment {
+            name: Name::new(name.to_owned(), CALLER),
+            arguments: Vec::new(),
+        }],
+    }
+}
+
+#[test]
+fn template_data_uses_the_checked_helpers_own_generics_and_entry_guards() -> Result<(), String> {
+    let program = check(
+        r"
+meta fn choose<Element>(values: []Element, fallback: Element) -> Element {
+    values?[0] ?? fallback
+}
+meta fn row<Element |> Meta::Record>(value: Element) -> Element { value }
+meta fn positive(value: int) -> int where value > 0 { value }
+meta fn head(values: []int) -> int where NonEmpty<values> { values[0] }
+",
+    )?;
+    let entry = Value::Record([("count".to_owned(), integer(2))].into());
+    let mut fuel = 10_000;
+    for (name, arguments, expected) in [
+        (
+            "choose",
+            vec![Value::Array(vec![]), integer(42)],
+            integer(42),
+        ),
+        (
+            "choose",
+            vec![Value::Array(vec![entry.clone()]), entry.clone()],
+            entry.clone(),
+        ),
+        ("row", vec![entry.clone()], entry),
+        ("positive", vec![integer(1)], integer(1)),
+        ("head", vec![Value::Array(vec![integer(9)])], integer(9)),
+    ] {
+        let before = fuel;
+        let actual = program
+            .evaluate_template_helper(CALLER, &helper_path(name), arguments, &mut fuel)
+            .map_err(|issues| format!("{name}: {issues:?}"))?;
+        assert_eq!(actual, expected);
+        assert!(fuel < before);
+    }
+    for (name, arguments, code) in [
+        (
+            "choose",
+            vec![Value::Array(vec![integer(1)]), Value::Bool(false)],
+            Code::E0301,
+        ),
+        ("positive", vec![integer(0)], Code::E0364),
+        ("head", vec![Value::Array(vec![])], Code::E0364),
+    ] {
+        let before = fuel;
+        let Err(errors) =
+            program.evaluate_template_helper(CALLER, &helper_path(name), arguments, &mut fuel)
+        else {
+            return Err(format!("invalid arguments to {name} were accepted"));
+        };
+        assert!(
+            errors.iter().any(|e| e.code == Some(code)),
+            "{name}: {errors:?}"
+        );
+        assert!(fuel < before);
+    }
+    assert!(
+        program
+            .evaluate_template_helper(CALLER, &helper_path("row"), vec![integer(1)], &mut fuel)
+            .is_err()
+    );
+    let mut insufficient = 1;
+    let Err(errors) = program.evaluate_template_helper(
+        CALLER,
+        &helper_path("positive"),
+        vec![integer(1)],
+        &mut insufficient,
+    ) else {
+        return Err("the helper exceeded its shared budget".into());
+    };
+    assert!(
+        errors.iter().any(|e| e.code == Some(Code::E0811)),
+        "{errors:?}"
+    );
+    assert_eq!(insufficient, 0);
+    Ok(())
 }
 
 #[test]
@@ -193,6 +283,20 @@ pub meta fn native_only(value: int) -> int { value }
         .evaluate_meta_function(CALLER, identity, vec![integer(41)])
         .map_err(|errors| format!("{errors:?}"))?;
     assert_eq!(value, integer(42));
+    let mut remaining = 30_000;
+    let metered = program
+        .evaluate_meta_function_metered(CALLER, identity, vec![integer(41)], &mut remaining)
+        .map_err(|errors| format!("{errors:?}"))?;
+    assert_eq!(metered, value);
+    assert!(remaining < 30_000 && remaining > 20_000);
+    remaining = 1;
+    let Err(errors) =
+        program.evaluate_meta_function_metered(CALLER, identity, vec![integer(41)], &mut remaining)
+    else {
+        return Err("exhausted static budget was accepted".into());
+    };
+    assert!(errors.iter().any(|error| error.code == Some(Code::E0811)));
+    assert_eq!(remaining, 0);
     let foreign_caller = Span::new(FileId(42), 0, 1);
     assert!(
         program

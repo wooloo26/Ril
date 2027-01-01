@@ -1,21 +1,26 @@
 //! Static calls from compiler clients with an already resolved function and data arguments.
 
+use std::collections::HashMap;
+
 use lang_hir::{DefinitionId, DefinitionKind, ScopeId};
 use lang_source::{
     diag::{Code, Diagnostic},
     span::Span,
 };
-use lang_syntax::syntax::{Mode, StmtKind, TypeDefinition, TypeFnReturn, Visibility};
+use lang_syntax::syntax::{
+    Function, Mode, RefinementPred, StmtKind, TypeDefinition, TypeFnReturn, Visibility,
+    WhereProofKind,
+};
 
 use super::{Budget, Eval, Frame, Signal};
 use crate::{
-    AdtKind, BoundExpr, GenericValue, MemberMode, Ty, TypeRefinement, TypedProgram, Value,
+    AdtKind, BoundExpr, GenericValue, Member, MemberMode, Ty, TypeRefinement, TypedProgram, Value,
     check::{Checker, Env, Phase},
 };
 
-enum StaticCaller<'a> {
+enum StaticCaller {
     External,
-    Template { remaining: &'a mut u64 },
+    Template,
 }
 
 impl TypedProgram {
@@ -140,7 +145,26 @@ impl TypedProgram {
         function: DefinitionId,
         arguments: Vec<Value>,
     ) -> Result<Value, Vec<Diagnostic>> {
-        self.evaluate_data_function(caller, function, arguments, StaticCaller::External)
+        let mut remaining = self.staging.static_budget;
+        self.evaluate_meta_function_metered(caller, function, arguments, &mut remaining)
+    }
+
+    /// Use the caller's budget for planning while preserving the same public
+    /// data-only boundary as an independent static call.
+    pub fn evaluate_meta_function_metered(
+        &self,
+        caller: Span,
+        function: DefinitionId,
+        arguments: Vec<Value>,
+        remaining: &mut u64,
+    ) -> Result<Value, Vec<Diagnostic>> {
+        self.evaluate_data_function(
+            caller,
+            function,
+            arguments,
+            StaticCaller::External,
+            remaining,
+        )
     }
 
     /// Only a path that resolves in the template's own lexical scope can
@@ -163,7 +187,8 @@ impl TypedProgram {
             caller,
             function,
             arguments,
-            StaticCaller::Template { remaining },
+            StaticCaller::Template,
+            remaining,
         )
     }
 
@@ -172,12 +197,14 @@ impl TypedProgram {
         caller: Span,
         function: DefinitionId,
         arguments: Vec<Value>,
-        origin: StaticCaller<'_>,
+        origin: StaticCaller,
+        remaining: &mut u64,
     ) -> Result<Value, Vec<Diagnostic>> {
         let reject = |code, message: &str| vec![Diagnostic::error(code, caller, message)];
         if !self.hir.files().any(|file| {
             file.id == caller.file && file.source_text().get(caller.start..caller.end).is_some()
-        }) || self.hir.is_embedded_stdlib_file(caller.file)
+        }) || matches!(origin, StaticCaller::External)
+            && self.hir.is_embedded_stdlib_file(caller.file)
         {
             return Err(reject(Code::E0814, "expected a call site in this program"));
         }
@@ -226,8 +253,8 @@ impl TypedProgram {
         if !declaration.is_meta || declaration.body.is_none() {
             return Err(reject(Code::E0810, "expected a meta function with a body"));
         }
-        if !declaration.generics.is_empty()
-            || !declaration.signature.where_proofs.is_empty()
+        if matches!(origin, StaticCaller::External)
+            && (!declaration.generics.is_empty() || !declaration.signature.where_proofs.is_empty())
             || declaration.write_mode != Mode::Plain
             || signature.result_mode != Mode::Plain
             || signature
@@ -256,52 +283,196 @@ impl TypedProgram {
             return Err(checker.diagnostics);
         }
 
-        let mut budget = Budget::new(match &origin {
-            StaticCaller::External => checker.budget,
-            StaticCaller::Template { remaining } => (**remaining).min(checker.budget),
-        });
-        for (argument, parameter) in arguments.iter().zip(&signature.parameters) {
-            if let Err(signal) =
-                checker.check_static_data(self, argument, &parameter.ty, caller, &mut budget)
-            {
-                checker.finish_eval_unrecorded(caller, Err(signal), true);
-                return Err(checker.diagnostics);
+        let limit = (*remaining).min(checker.budget);
+        let mut budget = Budget::new(limit);
+        let evaluate = || -> Eval<Option<Value>> {
+            let mut generics = checker.call_argument_types(&mut environment, function, &[], caller);
+            if !generics.is_empty() {
+                for (argument, formal) in arguments.iter().zip(&signature.parameters) {
+                    let expected = checker.substitute_ty(&formal.ty, &generics);
+                    if checker.contains_infer(&expected) {
+                        let actual = checker.template_data_type(
+                            &environment,
+                            argument,
+                            caller,
+                            &mut budget,
+                        )?;
+                        checker.require(&environment, caller, &actual, &expected);
+                    }
+                }
+                for generic in generics.values_mut() {
+                    if let GenericValue::Type(ty) = generic {
+                        *ty = checker.normalize(ty);
+                        if checker.contains_infer(ty) {
+                            return Err(Signal::Error(
+                                Code::E0344,
+                                caller,
+                                "cannot infer the static helper's type argument",
+                            ));
+                        }
+                    }
+                }
+                checker.validate_generic_uses(&environment, function, &generics, caller);
             }
-        }
+            for (argument, parameter) in arguments.iter().zip(&signature.parameters) {
+                let ty = checker.substitute_ty(&parameter.ty, &generics);
+                checker.check_static_data(self, argument, &ty, caller, &mut budget)?;
+            }
+            if !checker.diagnostics.is_empty() {
+                return Ok(None);
+            }
+            checker.check_template_preconditions(
+                function,
+                declaration,
+                &generics,
+                &arguments,
+                caller,
+                &mut budget,
+            )?;
+            if !checker.diagnostics.is_empty() {
+                return Ok(None);
+            }
+            let result_type = checker.substitute_ty(&signature.result, &generics);
+            let value = checker.eval_function(
+                &environment,
+                function,
+                super::call::StaticCallee::Bound(generics),
+                arguments
+                    .into_iter()
+                    .map(|argument| (None, argument))
+                    .collect(),
+                caller,
+                &mut budget,
+            )?;
+            checker.check_static_data(self, &value, &result_type, caller, &mut budget)?;
+            Ok(Some(value))
+        };
+        let outcome = evaluate().transpose();
+        *remaining -= limit - budget.remaining;
         if !checker.diagnostics.is_empty() {
             return Err(checker.diagnostics);
         }
-        let result = checker.eval_function(
-            &environment,
-            function,
-            super::call::StaticCallee::Bound(Default::default()),
-            arguments
-                .into_iter()
-                .map(|argument| (None, argument))
-                .collect(),
-            caller,
-            &mut budget,
-        );
-        let Some(value) = checker.finish_eval_unrecorded(caller, result, true) else {
-            return Err(checker.diagnostics);
-        };
-        if let Err(signal) =
-            checker.check_static_data(self, &value, &signature.result, caller, &mut budget)
-        {
-            checker.finish_eval_unrecorded(caller, Err(signal), true);
-        }
-        if let StaticCaller::Template { remaining } = origin {
-            *remaining = budget.remaining;
-        }
-        if checker.diagnostics.is_empty() {
-            Ok(value)
-        } else {
-            Err(checker.diagnostics)
-        }
+        outcome
+            .and_then(|result| checker.finish_eval_unrecorded(caller, result, true))
+            .ok_or(checker.diagnostics)
     }
 }
 
 impl Checker<'_> {
+    // Rebuild the structural types absent from the data-only wire format.
+    // Empty arrays leave their element variable open for another argument.
+    fn template_data_type(
+        &mut self,
+        environment: &Env,
+        value: &Value,
+        caller: Span,
+        budget: &mut Budget,
+    ) -> Eval<Ty> {
+        budget.step(caller)?;
+        budget.with_call_frame(caller, |budget| {
+            let mut member = |value| {
+                self.template_data_type(environment, value, caller, budget)
+                    .map(Member::plain)
+            };
+            match value {
+                Value::Array(items) => {
+                    let element = self.fresh();
+                    for item in items {
+                        let actual = self.template_data_type(environment, item, caller, budget)?;
+                        self.require(environment, caller, &actual, &element);
+                    }
+                    Ok(Ty::Array(Box::new(Member::plain(self.normalize(&element)))))
+                }
+                Value::Tuple(items) => {
+                    Ok(Ty::Tuple(items.iter().map(member).collect::<Eval<_>>()?))
+                }
+                Value::Record(items) => {
+                    let fields = items
+                        .iter()
+                        .map(|(key, item)| Ok((key.clone(), member(item)?)))
+                        .collect::<Eval<_>>()?;
+                    Ok(Ty::Record(fields, false))
+                }
+                Value::Type(_) | Value::TypeFnRef(_) | Value::Entity(_) | Value::Closure(_) => {
+                    Err(Signal::Error(
+                        Code::E0816,
+                        caller,
+                        "expected plain, inspectable static data",
+                    ))
+                }
+                _ => Ok(self.value_static_ty(environment, value)),
+            }
+        })
+    }
+
+    // There is no caller AST for data supplied by a template. Evaluate each
+    // entry predicate in the declaration's frame before entering the body.
+    fn check_template_preconditions(
+        &mut self,
+        function: DefinitionId,
+        declaration: &Function,
+        generics: &HashMap<DefinitionId, GenericValue>,
+        arguments: &[Value],
+        caller: Span,
+        budget: &mut Budget,
+    ) -> Eval<()> {
+        if declaration.signature.where_proofs.is_empty() {
+            return Ok(());
+        }
+        let definition = self.hir.definition(function);
+        let mut local = Env::new(definition.name.span.file, definition.scope);
+        local.ctx.phase = Phase::TypeEval;
+        local.ctx.caller_scope = Some(self.hir.module_scope(caller.file));
+        local.flags.require_concrete_types = true;
+        local.generics_mut().values.clone_from(generics);
+        let mut slots = Frame::default();
+        for (parameter, value) in declaration.signature.params.iter().zip(arguments) {
+            if let Some(id) = parameter
+                .name
+                .as_ref()
+                .and_then(|name| self.resolve(name.span))
+            {
+                slots.locals.insert(id, value.clone());
+                local
+                    .generics_mut()
+                    .values
+                    .insert(id, GenericValue::Data(value.clone()));
+            }
+        }
+        for proof in &declaration.signature.where_proofs {
+            let WhereProofKind::Entry(predicate) = &proof.kind else {
+                continue;
+            };
+            let answer = match predicate {
+                RefinementPred::Expr(expr) => {
+                    self.evaluate(&mut local, &mut slots, *expr, budget)?
+                }
+                RefinementPred::Named(path) => {
+                    self.eval_path(&mut local, &mut slots, path, budget)?
+                }
+                _ => {
+                    return Err(Signal::Error(
+                        Code::E0365,
+                        caller,
+                        "invalid static helper precondition",
+                    ));
+                }
+            };
+            if answer != Value::Bool(true) {
+                self.diagnostics.push(
+                    Diagnostic::error(
+                        Code::E0364,
+                        caller,
+                        "static helper precondition does not hold",
+                    )
+                    .with_label(proof.span, "required here"),
+                );
+                break;
+            }
+        }
+        Ok(())
+    }
+
     // Values received from the host have no source expression to type-check. Walk
     // their actual shape against the checked signature and charge the same root budget.
     fn check_static_data(
