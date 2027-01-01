@@ -816,13 +816,24 @@ impl UsageScan {
                                 }
                                 v.visit_expr(typed, ast, *body, false);
                             }
-                            lang_syntax::syntax::MatchArm::MetaPer { source, arms, .. } => {
+                            lang_syntax::syntax::MatchArm::Expansion(
+                                lang_syntax::syntax::TemplateExpansion::Each {
+                                    source,
+                                    items: arms,
+                                    ..
+                                },
+                            ) => {
                                 v.visit_expr(typed, ast, *source, false);
                                 visit_arms(v, typed, ast, arms);
                             }
-                            lang_syntax::syntax::MatchArm::MetaIf {
-                                condition, yes, no, ..
-                            } => {
+                            lang_syntax::syntax::MatchArm::Expansion(
+                                lang_syntax::syntax::TemplateExpansion::Select {
+                                    condition,
+                                    yes,
+                                    no,
+                                    ..
+                                },
+                            ) => {
                                 for item in &condition.items {
                                     match item {
                                         ConditionItem::Expr(c) => {

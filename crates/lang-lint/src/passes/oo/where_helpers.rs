@@ -177,12 +177,14 @@ fn collect_where_helper_groups_expr(
                             }
                             collect_where_helper_groups_expr(index, ast, *body, &arm_locals, out);
                         }
-                        lang_syntax::syntax::MatchArm::MetaPer {
-                            pattern,
-                            source,
-                            arms,
-                            ..
-                        } => {
+                        lang_syntax::syntax::MatchArm::Expansion(
+                            lang_syntax::syntax::TemplateExpansion::Each {
+                                pattern,
+                                source,
+                                items: arms,
+                                ..
+                            },
+                        ) => {
                             collect_where_helper_groups_expr(
                                 index,
                                 ast,
@@ -194,9 +196,14 @@ fn collect_where_helper_groups_expr(
                             collect_pattern_def_ids(index, ast, *pattern, &mut loop_locals);
                             collect_match_arms(index, ast, arms, &loop_locals, out);
                         }
-                        lang_syntax::syntax::MatchArm::MetaIf {
-                            condition, yes, no, ..
-                        } => {
+                        lang_syntax::syntax::MatchArm::Expansion(
+                            lang_syntax::syntax::TemplateExpansion::Select {
+                                condition,
+                                yes,
+                                no,
+                                ..
+                            },
+                        ) => {
                             let mut yes_locals = visible_locals.clone();
                             collect_where_helper_groups_cond(
                                 index,

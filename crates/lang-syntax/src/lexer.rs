@@ -358,6 +358,11 @@ pub enum Kind {
     AmpEq,
     PipeEq,
     CaretEq,
+    // Instructions in a checked template token stream. The source lexer
+    // never produces these, even inside a raw token group.
+    TemplateIteration,
+    TemplateSelection,
+    TemplateIdentifier,
     // Line break, error recovery, EOF
     Newline,
     Unknown,

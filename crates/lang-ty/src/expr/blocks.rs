@@ -169,12 +169,19 @@ impl Checker<'_> {
         ) {
             match arm {
                 syntax::MatchArm::Case { body, .. } => visit_expr(checker, file, *body, out),
-                syntax::MatchArm::MetaPer { arms, .. } => {
+                syntax::MatchArm::Expansion(lang_syntax::syntax::TemplateExpansion::Each {
+                    items: arms,
+                    ..
+                }) => {
                     for a in arms {
                         visit_match_arm(checker, file, a, out);
                     }
                 }
-                syntax::MatchArm::MetaIf { yes, no, .. } => {
+                syntax::MatchArm::Expansion(lang_syntax::syntax::TemplateExpansion::Select {
+                    yes,
+                    no,
+                    ..
+                }) => {
                     for a in yes.iter().chain(no) {
                         visit_match_arm(checker, file, a, out);
                     }

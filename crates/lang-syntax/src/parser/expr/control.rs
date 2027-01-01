@@ -345,53 +345,13 @@ impl Parser<'_> {
                     opening,
                     arms.len(),
                 )?;
-            } else if (self.is("meta") && self.next_text() == "per") || self.is("per") {
-                let start = self.current().span;
-                let is_meta = self.eat("meta");
-                let (_, _, pattern, source) = self.parse_per_clause(false)?;
-                self.skip_lines();
-                let inner = self.parse_match_arms_block()?;
-                arms.push(MatchArm::MetaPer {
-                    is_meta,
-                    pattern,
-                    source,
-                    arms: inner,
-                    span: start.join(self.last),
-                });
-            } else if (self.is("meta") && self.next_text() == "if") || self.is("if") {
-                let start = self.current().span;
-                let is_meta = self.eat("meta");
-                self.bump();
-                let condition = self.condition()?;
-                self.skip_lines();
-                let yes = self.parse_match_arms_block()?;
-                self.continue_lines(|rest| {
-                    rest.first()
-                        .is_some_and(|t| t.kind == Kind::Keyword(Kw::Else))
-                });
-                let no = if self.eat("else") {
-                    self.skip_lines();
-                    if self.is("if") || (self.is("meta") && self.next_text() == "if") {
-                        let nested = if is_meta { "meta if" } else { "if" };
-                        return Err(self
-                            .error(
-                                Code::E0120,
-                                self.current().span,
-                                format!("'else if' is not supported; use nested 'else {{ {nested} ... }}'"),
-                            )
-                            .with_help(format!("write `else {{ {nested} cond {{ ... }} }}`")));
-                    }
-                    self.parse_match_arms_block()?
-                } else {
-                    Vec::new()
-                };
-                arms.push(MatchArm::MetaIf {
-                    is_meta,
-                    condition,
-                    yes,
-                    no,
-                    span: start.join(self.last),
-                });
+            } else if matches!(
+                self.current().kind,
+                Kind::TemplateIteration | Kind::TemplateSelection
+            ) {
+                arms.push(MatchArm::Expansion(
+                    self.template_expansion(Self::parse_match_arms_block)?,
+                ));
             } else {
                 if self.eat("|") {
                     self.skip_lines();
@@ -446,7 +406,7 @@ impl Parser<'_> {
         Ok(Expr::GuardMatch { is_meta, arms })
     }
 
-    pub(super) fn condition(&mut self) -> Result<Condition> {
+    pub(in crate::parser) fn condition(&mut self) -> Result<Condition> {
         self.skip_lines();
         let start = self.current().span;
         let mut items = Vec::new();

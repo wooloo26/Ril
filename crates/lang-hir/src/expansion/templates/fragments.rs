@@ -102,7 +102,7 @@ impl Evaluator<'_> {
                     }
                     Value::DeferredIdentifier(expression) => {
                         output.push(Piece::Inserted(
-                            Kind::LParen,
+                            Kind::TemplateIdentifier,
                             "(".into(),
                             false,
                             self.generated,

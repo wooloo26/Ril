@@ -12,6 +12,40 @@ use crate::{
 use lang_source::{diag::Code, span::Span};
 
 impl Parser<'_> {
+    pub(super) fn template_expansion<Item>(
+        &mut self,
+        mut block: impl FnMut(&mut Self) -> Result<Vec<Item>>,
+    ) -> Result<crate::syntax::TemplateExpansion<Item>> {
+        use crate::syntax::TemplateExpansion;
+        let start = self.current().span;
+        if self.at_kind(Kind::TemplateIteration) {
+            let (_, _, pattern, source) = self.parse_per_clause(false)?;
+            self.skip_lines();
+            let items = block(self)?;
+            Ok(TemplateExpansion::Each {
+                pattern,
+                source,
+                items,
+                span: start.join(self.last),
+            })
+        } else {
+            self.bump();
+            let condition = self.condition()?;
+            self.skip_lines();
+            let yes = block(self)?;
+            self.skip_lines();
+            self.require("else")?;
+            self.skip_lines();
+            let no = block(self)?;
+            Ok(TemplateExpansion::Select {
+                condition,
+                yes,
+                no,
+                span: start.join(self.last),
+            })
+        }
+    }
+
     pub(super) fn macro_insertion(
         &mut self,
         position: MacroPosition,

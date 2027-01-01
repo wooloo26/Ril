@@ -870,25 +870,5 @@ fn print_sum_literal_type(via items: []SumLiteralItem, sp: Span) @Fmt -> DocId {
 fn print_sum_literal_item(item: SumLiteralItem, limit: int) @Fmt -> DocId {
     match item {
         SumLiteralItem::StaticItem(v) -> Decl::print_variant(v, limit)
-        SumLiteralItem::MappedItem(pat, iterable, tag, payload) -> {
-            let mut parts: []DocId = [Context::text("per ")]
-            FmtExpr::append_per_header(mut parts, iterable, Mode::Plain, pat)
-            Array::push(mut parts, Context::text(" -> ("))
-            Array::push(mut parts, FmtExpr::print_expr(tag))
-            Array::push(mut parts, Context::text(")"))
-            if let Some(tys) = payload {
-                Array::push(mut parts, Context::text("("))
-                per 0..len(tys) as i {
-                    if i > 0 {
-                        Array::push(mut parts, Context::text(", "))
-                    }
-                    let (st, tid) = tys[i]
-                    Array::push(mut parts, print_storage(st, true))
-                    Array::push(mut parts, print_type(tid))
-                }
-                Array::push(mut parts, Context::text(")"))
-            }
-            Context::concat(ref parts)
-        }
     }
 }

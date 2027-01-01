@@ -948,7 +948,11 @@ impl<'a> Collector<'a> {
                     }
                     self.walk_expr(ctx, *body, all_fns);
                 }
-                MatchArm::MetaPer { arms, span, .. } => {
+                MatchArm::Expansion(lang_syntax::syntax::TemplateExpansion::Each {
+                    items: arms,
+                    span,
+                    ..
+                }) => {
                     if self
                         .program
                         .staging
@@ -960,16 +964,19 @@ impl<'a> Collector<'a> {
                     }
                     self.walk_match_arms(ctx, arms, all_fns);
                 }
-                MatchArm::MetaIf { yes, no, span, .. } => {
-                    match self.program.staging.meta_if_decisions.get(span).copied() {
-                        Some(true) => self.walk_match_arms(ctx, yes, all_fns),
-                        Some(false) => self.walk_match_arms(ctx, no, all_fns),
-                        None => {
-                            self.walk_match_arms(ctx, yes, all_fns);
-                            self.walk_match_arms(ctx, no, all_fns);
-                        }
+                MatchArm::Expansion(lang_syntax::syntax::TemplateExpansion::Select {
+                    yes,
+                    no,
+                    span,
+                    ..
+                }) => match self.program.staging.meta_if_decisions.get(span).copied() {
+                    Some(true) => self.walk_match_arms(ctx, yes, all_fns),
+                    Some(false) => self.walk_match_arms(ctx, no, all_fns),
+                    None => {
+                        self.walk_match_arms(ctx, yes, all_fns);
+                        self.walk_match_arms(ctx, no, all_fns);
                     }
-                }
+                },
             }
         }
     }

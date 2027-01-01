@@ -127,12 +127,12 @@ impl Analyzer<'_> {
         let ast = self.ast(ctx.file);
         for arm in arms {
             match arm {
-                MatchArm::MetaPer {
+                MatchArm::Expansion(lang_syntax::syntax::TemplateExpansion::Each {
                     pattern,
-                    arms: inner,
+                    items: inner,
                     span: mr_span,
                     ..
-                } => {
+                }) => {
                     if self
                         .program
                         .staging
@@ -171,12 +171,12 @@ impl Analyzer<'_> {
                         alt.slots.retain(|id, _| before.slots.contains_key(id));
                     }
                 }
-                MatchArm::MetaIf {
+                MatchArm::Expansion(lang_syntax::syntax::TemplateExpansion::Select {
                     yes,
                     no,
                     span: mi_span,
                     ..
-                } => match self.selected_if(*mi_span) {
+                }) => match self.selected_if(*mi_span) {
                     Some(true) => self.match_value_arms(
                         ctx,
                         before,

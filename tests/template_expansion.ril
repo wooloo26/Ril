@@ -448,3 +448,31 @@ type fn Duplicate<Source |> Meta::Sum> -> type sum {
 }
 type Invalid = Duplicate<State>
 meta let _ = Meta::sum_cases(<Invalid>)
+
+-- @case dependent_variant_choice_and_multiple_members run-pass backend=both
+type fn Changes<Source |> Meta::Sum> -> type sum {
+    <sum {
+        Start
+        macro(Template::each(Meta::sum_cases(<Source>), \variant -> {
+            if variant.arity == 0 {
+                macro {}
+            } else {
+                let enter = Macro::identifier("Enter{variant.tag}")
+                let exit = Macro::identifier("Exit{variant.tag}")
+                macro {
+                    macro[enter](Source.[variant.tag])
+                    macro[exit]
+                }
+            }
+        }))
+    }>
+}
+
+type StateChanges = Changes<State>
+meta(Meta::assert(len(Meta::sum_tags(<StateChanges>)) == 3))
+
+fn main() -> () {
+    let StateChanges::EnterRunning(value) = StateChanges::EnterRunning(42) else { panic("bad tag") }
+    assert(value == 42)
+    assert(StateChanges::Start != StateChanges::ExitRunning)
+}

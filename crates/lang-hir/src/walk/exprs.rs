@@ -828,13 +828,24 @@ impl Walk<'_> {
                             }
                             self.visit_with_tail(ast, *body, tail);
                         }
-                        lang_syntax::syntax::MatchArm::MetaPer { source, arms, .. } => {
+                        lang_syntax::syntax::MatchArm::Expansion(
+                            lang_syntax::syntax::TemplateExpansion::Each {
+                                source,
+                                items: arms,
+                                ..
+                            },
+                        ) => {
                             self.visit_non_tail(ast, *source);
                             self.visit_match_arms_tail(ast, arms, tail);
                         }
-                        lang_syntax::syntax::MatchArm::MetaIf {
-                            condition, yes, no, ..
-                        } => {
+                        lang_syntax::syntax::MatchArm::Expansion(
+                            lang_syntax::syntax::TemplateExpansion::Select {
+                                condition,
+                                yes,
+                                no,
+                                ..
+                            },
+                        ) => {
                             self.visit_condition_non_tail(ast, condition);
                             self.visit_match_arms_tail(ast, yes, tail);
                             self.visit_match_arms_tail(ast, no, tail);
@@ -880,21 +891,25 @@ impl Walk<'_> {
                     self.expr(*body);
                     self.frames.pop();
                 }
-                lang_syntax::syntax::MatchArm::MetaPer {
-                    pattern,
-                    source,
-                    arms,
-                    ..
-                } => {
+                lang_syntax::syntax::MatchArm::Expansion(
+                    lang_syntax::syntax::TemplateExpansion::Each {
+                        pattern,
+                        source,
+                        items: arms,
+                        ..
+                    },
+                ) => {
                     self.expr(*source);
                     self.frames.push(Frame::default());
                     self.bind_pattern(*pattern, false);
                     self.walk_match_arms(arms);
                     self.frames.pop();
                 }
-                lang_syntax::syntax::MatchArm::MetaIf {
-                    condition, yes, no, ..
-                } => {
+                lang_syntax::syntax::MatchArm::Expansion(
+                    lang_syntax::syntax::TemplateExpansion::Select {
+                        condition, yes, no, ..
+                    },
+                ) => {
                     self.frames.push(Frame::default());
                     self.condition_items(condition);
                     self.walk_match_arms(yes);

@@ -464,10 +464,14 @@ fn collect_pruned_meta_spans(typed: &TypedProgram) -> BTreeMap<FileId, Vec<Span>
             for arm in arms {
                 match arm {
                     lang_syntax::syntax::MatchArm::Case { .. } => {}
-                    lang_syntax::syntax::MatchArm::MetaPer { arms, .. } => {
+                    lang_syntax::syntax::MatchArm::Expansion(
+                        lang_syntax::syntax::TemplateExpansion::Each { items: arms, .. },
+                    ) => {
                         collect_pruned_match_arms(typed, ast, arms, entry);
                     }
-                    lang_syntax::syntax::MatchArm::MetaIf { yes, no, span, .. } => {
+                    lang_syntax::syntax::MatchArm::Expansion(
+                        lang_syntax::syntax::TemplateExpansion::Select { yes, no, span, .. },
+                    ) => {
                         if let Some(&taken_yes) = typed.staging.meta_if_decisions.get(span) {
                             let pruned = if taken_yes { no } else { yes };
                             for pa in pruned {

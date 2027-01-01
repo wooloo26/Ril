@@ -273,56 +273,20 @@ fn parse_match_arms_block() @Parser -> new !<[]MatchArm, Diagnostic> {
 }
 
 fn parse_match_arm() @Parser -> !<MatchArm, Diagnostic> {
-    match {
-        (State::is_text("meta") && State::next_text() == "per") || State::is_text("per") -> {
-            let start = State::cur_span()
-            let is_meta = State::eat_text("meta")
-            let (.., pat, source) = ^ParseExpr::parse_per_clause(false)
-            State::skip_lines()
-            let inner = ^parse_match_arms_block()
-            Ok(MatchArm::MetaPer(is_meta, pat, source, inner, State::join_last(start)))
-        }
-        (State::is_text("meta") && State::next_text() == "if") || State::is_text("if") -> {
-            let start = State::cur_span()
-            let is_meta = State::eat_text("meta")
-            State::bump_span()
-            let cond = ^parse_condition()
-            State::skip_lines()
-            let yes = ^parse_match_arms_block()
-            State::continue_lines(\idx -> State::is_token_kind_at(idx, Kind::Keyword(Kw::Else)))
-            let no: []MatchArm = if State::eat_text("else") {
-                State::skip_lines()
-                if State::is_text("if") || (State::is_text("meta") && State::next_text() == "if") {
-                    let nested = if is_meta { "meta if" } else { "if" }
-                    return Err(Diag::error(
-                        Code::E0120,
-                        State::cur_span(),
-                        "'else if' is not supported; use nested 'else {{ {nested} ... }}'",
-                    ))
-                }
-                ^parse_match_arms_block()
-            } else {
-                []
-            }
-            Ok(MatchArm::MetaIf(is_meta, cond, yes, no, State::join_last(start)))
-        }
-        _ -> {
-            if State::eat_text("|") {
-                State::skip_lines()
-            }
-            let pat = ^Pat::parse_pattern(true)
-            let guard = if State::eat_text("if") {
-                Some(^parse_condition())
-            } else {
-                None
-            }
-            State::continue_lines(\idx -> State::is_token_kind_at(idx, Kind::Arrow))
-            ^State::require_text("->")
-            State::skip_lines()
-            let body = ^ParseExpr::parse_expr()
-            Ok(MatchArm::Case(pat, guard, body))
-        }
+    if State::eat_text("|") {
+        State::skip_lines()
     }
+    let pat = ^Pat::parse_pattern(true)
+    let guard = if State::eat_text("if") {
+        Some(^parse_condition())
+    } else {
+        None
+    }
+    State::continue_lines(\idx -> State::is_token_kind_at(idx, Kind::Arrow))
+    ^State::require_text("->")
+    State::skip_lines()
+    let body = ^ParseExpr::parse_expr()
+    Ok(MatchArm::Case(pat, guard, body))
 }
 
 fn parse_guard_match_expr(is_meta: bool) @Parser -> !<Expr, Diagnostic> {

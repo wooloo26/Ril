@@ -9,6 +9,61 @@ use super::{Frame, Walk};
 use crate::DefinitionKind;
 
 impl Walk<'_> {
+    fn sum_literal_items(&mut self, items: &[lang_syntax::syntax::SumLiteralItem]) {
+        for item in items {
+            match item {
+                lang_syntax::syntax::SumLiteralItem::Static(variant) => match variant {
+                    lang_syntax::syntax::Variant::Constructor { payload, attrs, .. } => {
+                        let prev_in_ty = std::mem::replace(&mut self.in_type_expr, false);
+                        for &attr in attrs {
+                            self.expr(attr);
+                        }
+                        self.in_type_expr = prev_in_ty;
+                        for &(ref storage, ty) in payload.iter().flatten() {
+                            self.storage(storage);
+                            self.ty(ty);
+                        }
+                    }
+                    lang_syntax::syntax::Variant::Spread(ty) => self.ty(*ty),
+                },
+                lang_syntax::syntax::SumLiteralItem::Expansion(expansion) => match expansion {
+                    lang_syntax::syntax::TemplateExpansion::Each {
+                        pattern,
+                        source,
+                        items,
+                        ..
+                    } => {
+                        let previous = std::mem::replace(&mut self.in_type_expr, false);
+                        self.expr(*source);
+                        self.in_type_expr = previous;
+                        self.frames.push(Frame::default());
+                        self.bind_pattern(*pattern, false);
+                        self.sum_literal_items(items);
+                        self.frames.pop();
+                    }
+                    lang_syntax::syntax::TemplateExpansion::Select {
+                        condition, yes, no, ..
+                    } => {
+                        let previous = std::mem::replace(&mut self.in_type_expr, false);
+                        self.condition_items(condition);
+                        self.in_type_expr = previous;
+                        self.sum_literal_items(yes);
+                        self.sum_literal_items(no);
+                    }
+                },
+                lang_syntax::syntax::SumLiteralItem::Generated { tag, payload } => {
+                    let prev_in_ty = std::mem::replace(&mut self.in_type_expr, false);
+                    self.expr(*tag);
+                    self.in_type_expr = prev_in_ty;
+                    for &(ref storage, ty) in payload.iter().flatten() {
+                        self.storage(storage);
+                        self.ty(ty);
+                    }
+                }
+            }
+        }
+    }
+
     pub(super) fn ty(&mut self, id: TypeId) {
         match &self.ast.ty(id).value {
             Type::Named(path) => self.path(path),
@@ -17,48 +72,7 @@ impl Walk<'_> {
                     self.ty(*inner);
                 }
             }
-            Type::SumLiteral(items) => {
-                for item in items {
-                    match item {
-                        lang_syntax::syntax::SumLiteralItem::Static(variant) => match variant {
-                            lang_syntax::syntax::Variant::Constructor {
-                                payload, attrs, ..
-                            } => {
-                                let prev_in_ty = std::mem::replace(&mut self.in_type_expr, false);
-                                for &attr in attrs {
-                                    self.expr(attr);
-                                }
-                                self.in_type_expr = prev_in_ty;
-                                for &(ref storage, ty) in payload.iter().flatten() {
-                                    self.storage(storage);
-                                    self.ty(ty);
-                                }
-                            }
-                            lang_syntax::syntax::Variant::Spread(ty) => self.ty(*ty),
-                        },
-                        lang_syntax::syntax::SumLiteralItem::Mapped {
-                            pattern,
-                            iterable,
-                            tag,
-                            payload,
-                        } => {
-                            let prev_in_ty = std::mem::replace(&mut self.in_type_expr, false);
-                            self.expr(*iterable);
-                            self.in_type_expr = prev_in_ty;
-                            self.frames.push(Frame::default());
-                            self.bind_pattern(*pattern, false);
-                            let prev_in_ty = std::mem::replace(&mut self.in_type_expr, false);
-                            self.expr(*tag);
-                            self.in_type_expr = prev_in_ty;
-                            for &(ref storage, ty) in payload.iter().flatten() {
-                                self.storage(storage);
-                                self.ty(ty);
-                            }
-                            self.frames.pop();
-                        }
-                    }
-                }
-            }
+            Type::SumLiteral(items) => self.sum_literal_items(items),
             Type::PatternBinding(name) => {
                 self.declare(name, DefinitionKind::Generic, None, false);
             }

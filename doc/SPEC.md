@@ -374,6 +374,54 @@ let io = 1                             -- OK: contextual outside '@io'
 - `macro { template }` encloses a template. `macro[fragment]` encloses a nonempty insertion. A `macro(name)` prefix on a function declaration supplies its body language and preserves the ordinary function signature.
 - Parentheses, brackets, braces, record openers, quoted strings and interpolation tokens form balanced groups. The parser preserves the extent of a body, including intervening trivia. The group boundary does not decide whether a nested brace group is a host input. Delimiter errors use `E0122` and `E0123`.
 
+A macro computes a template at compile time. Ordinary functions consume values, `meta fn` computes static data, and `type fn` constructs types or checks refinements. A generator parameter belongs to the macro stage and its result describes the program it generates. Code, slot identities and bindings cannot escape as ordinary data.
+
+```ebnf
+MacroDecl        ::= [ Visibility ] "macro" "fn" ValueName [ GenericParams ]
+                     "(" [ MacroParameter { "," MacroParameter } [ "," ] ] ")" "->" TypeExpression MacroBody
+MacroParameter   ::= [ MacroInputMode ] ValueName ":" TypeExpression
+                   | ValueName ":" "macro" "fn" "(" [ MacroInput { "," MacroInput } [ "," ] ] ")" "->" TypeExpression
+MacroInput       ::= [ MacroInputMode ] TypeExpression
+MacroInputMode   ::= "meta" | "quote"
+MacroInvocation  ::= "macro" "(" QualifiedName ( MacroArguments [ MacroBody ] | MacroBody ) ")"
+MacroArguments   ::= "(" [ MacroArgument { "," MacroArgument } [ "," ] ] ")"
+MacroArgument    ::= Argument | [ ValueName ":" ] "quote" Expression
+MacroTemplate    ::= "macro" MacroBody
+MacroInsertion   ::= "macro" "[" Expression "]"
+MacroBody        ::= "{" BalancedContent "}"
+```
+
+**Input evaluation.** Strict arguments are evaluated once in written order, including unused arguments. Parameter names determine binding. Strict inputs in a domain body follow the ordinary arguments. A failed propagation leaves the enclosing computation before any later input. A quoted argument is checked in isolation. A trailing `Macro::Block<T>` grants conditional execution at an explicit insertion. Two mutually exclusive branches can each insert it once. Repetition and escape through a closure are invalid. Expansion does not introduce a function boundary for control transfers.
+
+**Composition.** A public expression macro declares its result type. Sequence results use `Macro::Statements`, `Macro::Arms<Source, Result>`, `Macro::Variants`, `Macro::ForeignFunctions` or `Macro::Declarations` at the corresponding insertion point. Each element must be complete. `macro {}` can seed an empty sequence in a position that admits one. `macro { () }` is a unit expression. Declarations can introduce functions and types but cannot introduce imports. A template's free names resolve at its definition, while caller expressions and callbacks keep their lexical bindings. `Macro::fresh()` links a generated binding to its references. `Macro::identifier(name)` requires one canonical identifier and does not accept a path or code.
+
+**Sequence constraints.** The standard library's `Template::each` folds static data with a `macro fn(meta Element) -> Fragment` callback. The host position constrains `Fragment` through the fold and into the callback. The bound `Fragment |> Macro::Sequence` proves that an empty sequence is allowed and that two sequences of the same shape can be appended. The callback signature is checked even for empty input. A dependent reflection is specialized for each concrete argument. Exhaustiveness, generated names, effects, refinements and linear obligations are checked on the resulting program.
+
+```ril
+use std/template
+
+type sum Event { Ready; Written(int) }
+
+fn tag_name<Source |> Meta::Sum>(value: Source) -> str {
+    match value {
+        macro(Template::each(Meta::sum_tags(<Source>), \tag -> macro {
+            Source::[tag](_) -> tag
+        }))
+    }
+}
+
+type fn TagOf<Source |> Meta::Sum> -> type sum {
+    <sum {
+        macro(Template::each(Meta::sum_tags(<Source>), \tag -> macro {
+            macro[Macro::identifier(tag)]
+        }))
+    }>
+}
+type EventTag = TagOf<Event>
+let _: EventTag = EventTag::Written
+let _: str = tag_name(Event::Written(42))
+```
+
 ### Numeric Literals
 
 Ril has three numeric types: arbitrary-precision signed `int`, IEEE-754 binary32 `f32`, and IEEE-754 binary64 `f64`, with no width suffixes. Float literals default to `f64` and infer `f32` contextually from expected types, unary `-`, binary arithmetic/comparison peers, and range patterns.
@@ -667,7 +715,7 @@ let _: bool = res == Ok(42)
 ```ebnf
 SumTypeDecl        ::= { MetaAttr } [ Visibility ] [ "linear" ] "type" [ "(" RepVisibility ")" ] "sum" PascalCase [ GenericParams ] "{" [ VariantDeclList ] "}"
 VariantDeclList    ::= VariantDeclItem { Separator VariantDeclItem } [ Separator ]
-VariantDeclItem    ::= VariantSpread | VariantDecl
+VariantDeclItem    ::= VariantSpread | VariantDecl | MacroInvocation
 VariantSpread      ::= ".." TypeReference
 VariantDecl        ::= { MetaAttr } PascalCase [ "(" [ VariantPayloadType ] ")" ] [ "->" TypeExpression ]
 VariantPayloadType ::= VariantSlot { "," VariantSlot } [ "," ]
@@ -1221,6 +1269,7 @@ PipelineTarget           ::= AtomExpr
                            | PipelineTarget [ "?" ] "[" ( Expression | SliceRangeExpr ) "]"
                            | PipelineTarget ( "." | "?." ) Wildcard
 AtomExpr                 ::= Literal
+                           | MacroInvocation | MacroTemplate | MacroInsertion
                            | MetaExpr
                            | HoleExpr
                            | WrapExpr
@@ -1555,7 +1604,7 @@ let _: bool = find_odd_sum() == 16 && binary_search([2, 5, 9], 5) == Some(1)
     - `recur(...)` is forbidden inside `per` (`E0707`).
     - *Range `where` cursor scoping & implicit collection counter widening*: In a range `per a..b as i` (or `a..=b as i`) with a simple identifier pattern `i`, `i` is in scope in `where` clauses (with entry value `a`, stepped to `i + 1` on body fallthrough and `onward`, and exact exhaustion join at loop exit; `i` remains out of scope in `else`). For collection/bytes `per xs as x` loops, the solver synthesizes an implicit iteration counter so length-preserving or filtering builds (e.g. `Len<out> == Len<xs>` or `Len<out> <= Len<xs>`) prove automatically without manual invariants.
   - **Compile-time `meta per` & comprehensions (`[per ... -> elem]`, `[per ... -> k: v]`)**:
-    - `meta per source [as pat] { ... }` unrolls over a compile-time collection or range in runtime blocks and `match` arm blocks (`meta per Meta::sum_cases(<T>) as c { S::[c.tag](payload) -> ... }`).
+    - `meta per source [as pat] { ... }` unrolls over a compile-time collection or range in a runtime block. A macro generates complete arms inside a value `match`.
     - Array comprehension `[per PerClause -> expr]` constructs `new []U` (preserving exact length proofs `SameLen<source>` / `[n]U` for arrays, `bytes`, and nonnegative ranges), checks `expr` under a multi-iteration fixpoint (`E0549`/`E0510`), and guards must-consume element types against early-exit leaks (`E0625`).
     - Map comprehension `[per PerClause -> key: value]` constructs `new [K: V]` (`0 <= Len<out> <= Len<source>`, last-write-wins, `E0328`, `E0625`, `E0720`).
 - **`loop` General State & Cursor Loops (`loop [@diverge] [LoopInitList] [LoopSpec] { ... } [else { ... }]`)**:
@@ -1706,8 +1755,7 @@ GuardMatchBlock      ::= "{" [ GuardArm { Separator GuardArm } [ Separator ] ] "
 GuardArm             ::= "_" "->" ( Expression | ControlTransfer )
                        | ConditionChain "->" ( Expression | ControlTransfer )
 MatchArm             ::= [ "|" ] Pattern [ "if" Expression ] "->" ( Expression | ControlTransfer )
-                       | "meta" "per" PerClause "{" [ MatchArm { Separator MatchArm } [ Separator ] ] "}"
-                       | "meta" "if" ConditionChain "{" [ MatchArm { Separator MatchArm } [ Separator ] ] "}" [ "else" "{" [ MatchArm { Separator MatchArm } [ Separator ] ] "}" ]
+                       | MacroInvocation
 Pattern              ::= OrPattern
 OrPattern            ::= SinglePattern { "|" SinglePattern }
 UnmodifiedPattern    ::= UnmodifiedSingle { "|" UnmodifiedSingle }
@@ -1812,6 +1860,8 @@ FnWriteMode          ::= "ref" | "mut" | "^mut"
 FunctionDecl         ::= { MetaAttr } [ Visibility ] [ "with" ] [ FnWriteMode ] "fn" ValueName [ GenericParams ]
                          "(" [ ParameterList ] ")" ReturnSpec
                          [ SignatureWhereClause ] [ Block ]
+DomainFunction       ::= { MetaAttr } [ Visibility ] "macro" "(" QualifiedName ")" [ FnWriteMode ] "fn" ValueName [ GenericParams ]
+                         "(" [ ParameterList ] ")" ReturnSpec [ SignatureWhereClause ] MacroBody
 SignatureWhereClause ::= "where" SignatureWhereList
 SignatureWhereList   ::= SignatureWhereItem { Separator SignatureWhereItem } [ Separator ]
 SignatureWhereItem   ::= LocalTypeDecl | MetaFnDecl | WherePredicate
@@ -3220,7 +3270,7 @@ let _: bool = describe(7) == "int:7" && describe(true) == "true"
 | Runtime (`fn`, closures) | Ordinary `fn`, closures, and runtime/dual-phase built-ins. Enters compile-time evaluation explicitly via `meta(expr)` / `meta { ... }` / `meta if` / `meta match` / `meta per` (yielding immutable snapshots) or when passing arguments to a `meta` parameter; cannot call erased `type` functions directly (`E0810`) and bridges to erased proofs solely via return types and `where ->` postconditions |
 
 - **Unified compile-time `meta` semantics, runtime `meta` entry points, and top-level `meta` statements (`E0301`, `E0810`, `E0814`, `E0816`, `E0520`, `E0707`)**:
-  - `meta(expr)` / `meta { ... }` enters compile-time evaluation from runtime code or module/`sub` top level (nesting `meta(expr)` inside `meta fn`, `meta let`, `meta[...]`, `meta(expr)`, `meta` parameter arguments, or `type fn` fails `E0810`). Inside `meta fn`, `type fn`, `meta { ... }` blocks, and `meta` parameter arguments, code already runs in the unified compile-time context: plain `let`, `if`, `match`, `per`, `match`-arm `per`/`if`, and plain `meta fn` parameters automatically carry full compile-time staging, branch pruning, static unrolling, and type-level key binding without repeating `meta` (while writing `meta` prefixes inside compile-time contexts remains accepted by the compiler and flagged by the `redundant_meta` lint). In runtime `match`, `per`/`if` arms require `meta per`/`meta if` (`E0810` without `meta`). Calling a `meta fn` directly in runtime code outside a `meta` context or taking a first-class runtime reference to a `meta fn` fails `E0810`.
+  - `meta(expr)` / `meta { ... }` enters compile-time evaluation from runtime code or module/`sub` top level (nesting `meta(expr)` inside `meta fn`, `meta let`, `meta[...]`, `meta(expr)`, `meta` parameter arguments, or `type fn` fails `E0810`). Inside `meta fn`, `type fn`, `meta { ... }` blocks, and `meta` parameter arguments, code already runs in the unified compile-time context: plain `let`, `if`, `match`, `per`, and plain `meta fn` parameters automatically carry full compile-time staging, branch pruning, static unrolling, and type-level key binding without repeating `meta` (while writing `meta` prefixes inside compile-time contexts remains accepted by the compiler and flagged by the `redundant_meta` lint). Calling a `meta fn` directly in runtime code outside a `meta` context or taking a first-class runtime reference to a `meta fn` fails `E0810`.
   - A module/`sub` top-level `meta` statement (including the `meta` prefix on `if`, `match` and `per`) (`meta(Meta::assert(...))`, `meta { ... }`, `meta if ...`, `meta match ...`, `meta per ...`) wraps the full statement expression in compile-time evaluation and must evaluate to `()` or `never` (`E0301` on silently discarded non-unit values; use `meta let NAME = ...` to bind compile-time constants).
   - A runtime `meta` expression evaluates at compile time to a deeply immutable snapshot with `new` stripped (`E0520` on `let mut`; use `clone(...)` for a mutable copy), forbids escaping `type<T>`, callables, must-consume resources, or live-mode containers (`E0816`), and acts as a control-transfer barrier (`E0707`). Use `meta(expr)` for a single expression and `meta { ... }` for a block. The closing delimiter ends the compile-time computation. In `meta(a).b` the projection is outside that computation. An array expression is written `meta([1, 2])`. Square brackets after `meta` always introduce declaration attributes, regardless of horizontal whitespace (`E0120` in value position).
   - Constant-argument `meta fn` calls fold automatically inside type bounds, refinements, and static proofs.
@@ -3565,11 +3615,11 @@ meta(Meta::assert(len(Meta::attributes(<Args._.query>, <Doc>)) == 1))
 - **Mapped records, tuples & sums**:
   - Record types (`.{ per expr as pat -> [ModeModifier] (key): type }`) and value-level mapped record literals (`.{ per expr as pat -> [ModeModifier] (key): expr }` / `Alias.{ per expr as pat -> [ModeModifier] (key): expr }`) iterate static collections or ranges and evaluate `(key)` in the scope of `pat` (requiring `str` `E0341`, valid non-keyword `FieldLabel` `E0815`, and no duplicates `E0210`).
   - Mapped tuple types (`(per expr as pat -> type)`) and values (`(per expr as pat -> expr)`) iterate static collections or ranges to synthesize nonempty tuples (`E0312` on single-element tuples; empty comprehension yields `()`; tuple elements have immutable slots, `E0356` on storage modifiers).
-  - Mapped sum types (`<sum { per expr as pat -> (tag)[(Payload...)] }>`, returned from `type fn ... -> [linear] type[(sub|pkg)] sum`) iterate static collections or ranges and evaluate `(tag)` as a `PascalCase` variant name (`E0341` non-`str`, `E0815` invalid tag identifier, `E0210` duplicate tag; `E0318` outside `type fn ... -> type sum`).
+  - A `type fn` returning `type sum` constructs a fresh nominal type for each distinct application. Its `<sum { ... }>` literal accepts constructors, spreads and macros. A generated tag requires a string (`E0341`), a valid PascalCase identifier (`E0815`) and a unique name (`E0210`). A sum literal outside the appropriate type constructor fails with `E0318`.
 - **Generic inverse nominal wrapping, dynamic member reflection & exhaustive sum dispatch (`T::(raw)`, `::[expr]`, `meta per`)**:
   - Inside a `meta match <T>` arm matching `<_::(let Inner)>`, `T::(raw)` constructs the generic nominal wrapper from an `Inner` value (enforcing `E0308` on sealed types and `E0323` on unverified nominal invariants per concrete instantiation).
   - `S::[tag](args)` constructs or pattern-matches a sum case dynamically from a compile-time `str` tag (`E0301` non-sum, `E0336` unknown case). A constructor with multiple payload fields accepts their tuple as a single expression, so `S::[tag](payload)` rebuilds the variant from a value of type `S.[tag]`. A single tuple-valued field stays intact.
-  - Exhaustive generic sum dispatch composes `match` with `meta per Meta::sum_cases(<T>) as c { T::[c.tag](payload) -> ... }` (using `meta if c.arity == 0 { T::[c.tag] -> ... } else { T::[c.tag](payload) -> ... }`), specializing each case statically with full access to outer `mut` captures, `return`, and linear sum consumption (`E0625`).
+  - A `match` may combine handwritten arms with sequences generated from `Meta::sum_cases`. The callback can inspect the tag and arity. Each selected arm keeps the enclosing control flow and must consume linear payloads (`E0625`).
   - `Namespace::[name]` / `Namespace::[name](args)` resolves a member statically on a `sub` or module namespace by compile-time `str` name (`E0201` private, `E0202` missing).
 - **Metadata, defaults, resource embedding & declaration reflection (`Meta`)**: `Meta::attributes(target, <A>)` (accepting quoted `<T>`, `<T._.field>`, `<T._.[key]>`, `<Sum::Variant>`, `<Sum::[tag]>`, `<fn>`, `<@Eff>`, `<Eff::op>`, `<Eff::["op"]>`, `<Sub>`, or `<Sub::["fn"]>`), `Meta::operations(<@Eff>)`, `Meta::functions(<Sub>)`, self-hosted `Meta::has_default<T |> Meta::NominalRecord>(<T>, key)`, `Meta::default_value<T |> Meta::NominalRecord>(<T>, key) -> ?T._.[key]`, and `Meta::embed_text(path)` / `Meta::embed_bytes(path)`.
 
@@ -3579,7 +3629,7 @@ MappedRecordExpr          ::= [ TypeReference ] ".{" MappedComprehensionClause "
 MappedTupleType           ::= "(" MappedComprehensionClause "->" TypeExpression ")"
 MappedTupleExpr           ::= "(" MappedComprehensionClause "->" Expression ")"
 SumLiteralType            ::= "sum" "{" [ SumLiteralItem { Separator SumLiteralItem } [ Separator ] ] "}"
-SumLiteralItem            ::= MappedComprehensionClause "->" "(" Expression ")" [ "(" [ VariantPayloadType ] ")" ]
+SumLiteralItem            ::= MacroInvocation
                             | VariantSpread
                             | VariantDecl
 MappedComprehensionClause ::= "per" ( RangeExpr | Expression ) "as" Pattern
@@ -3663,6 +3713,7 @@ SourceFile     ::= ModuleFile
 ModuleFile     ::= { ModuleHeader Separator } { ModuleItem Separator } [ ModuleItem ] EOF
 ModuleHeader   ::= "@" ForbidClause { "@" ForbidClause }
 ModuleItem     ::= UseDecl | ForeignUseDecl | SubDecl | FunctionDecl | MetaFnDecl | MetaLetDecl
+                 | MacroDecl | MacroInvocation | DomainFunction
                  | MetaExprStmt | LetDecl | TypeDecl | TypeFnDecl | NominalTypeDecl
                  | SumTypeDecl | EffectDecl | EffectAliasDecl
 MetaExprStmt   ::= MetaExpr | "meta" ( IfBody | MatchBody ) | MetaPerExpr
@@ -3670,6 +3721,7 @@ ForeignUseDecl ::= [ Visibility ] "ffi" "(" TargetPath [ ":" StringLiteral ] ")"
 TargetPath     ::= SnakeCase { "/" SnakeCase }
 ForeignFnItem  ::= { MetaAttr } [ FnWriteMode ] "fn" ValueName "(" [ ParameterList ] ")" ReturnSpec
                  [ SignatureWhereClause ]
+                 | MacroInvocation
 SubDecl        ::= { MetaAttr } [ Visibility ] "sub" PascalCase "{" { ModuleHeader Separator } { SubItem Separator } [ SubItem ] "}"
 SubItem        ::= ModuleItem
 Visibility     ::= "pub" | "pkg"

@@ -391,20 +391,7 @@ fn walk_type(ctx: &mut LintContext<'_>, env: SyntaxEnv<'_>, ty_id: TypeId) {
             for item in items {
                 match item {
                     SumLiteralItem::Static(v) => walk_variant(ctx, env, v),
-                    SumLiteralItem::Mapped {
-                        iterable,
-                        tag,
-                        payload,
-                        ..
-                    } => {
-                        walk_expr(ctx, env, *iterable, true);
-                        walk_expr(ctx, env, *tag, true);
-                        if let Some(tys) = payload {
-                            for &(_, ty) in tys {
-                                walk_type(ctx, env, ty);
-                            }
-                        }
-                    }
+                    SumLiteralItem::Expansion(_) | SumLiteralItem::Generated { .. } => {}
                 }
             }
         }
@@ -510,45 +497,20 @@ fn walk_match_arms(
                 }
                 walk_expr(ctx, env, *body, in_meta);
             }
-            MatchArm::MetaPer {
-                is_meta,
+            MatchArm::Expansion(lang_syntax::syntax::TemplateExpansion::Each {
                 source,
-                arms,
-                span,
+                items: arms,
                 ..
-            } => {
-                if *is_meta
-                    && in_meta
-                    && let Some((meta_span, next_span)) = find_leading_meta_prefix(
-                        env.tokens,
-                        span.start,
-                        span.end,
-                        Kind::Keyword(Kw::Per),
-                    )
-                {
-                    report_redundant_meta(ctx, env, meta_span, next_span, "per", true, None);
-                }
+            }) => {
                 walk_expr(ctx, env, *source, true);
                 walk_match_arms(ctx, env, arms, in_meta);
             }
-            MatchArm::MetaIf {
-                is_meta,
+            MatchArm::Expansion(lang_syntax::syntax::TemplateExpansion::Select {
                 condition,
                 yes,
                 no,
-                span,
-            } => {
-                if *is_meta
-                    && in_meta
-                    && let Some((meta_span, next_span)) = find_leading_meta_prefix(
-                        env.tokens,
-                        span.start,
-                        span.end,
-                        Kind::Keyword(Kw::If),
-                    )
-                {
-                    report_redundant_meta(ctx, env, meta_span, next_span, "if", true, None);
-                }
+                ..
+            }) => {
                 walk_condition(ctx, env, condition, true);
                 walk_match_arms(ctx, env, yes, in_meta);
                 walk_match_arms(ctx, env, no, in_meta);

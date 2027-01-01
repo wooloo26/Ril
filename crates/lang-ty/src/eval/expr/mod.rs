@@ -1442,13 +1442,13 @@ impl Checker<'_> {
                         return self.evaluate(&mut local, slots, *body, fuel).map(Some);
                     }
                 }
-                MatchArm::MetaPer {
+                MatchArm::Expansion(lang_syntax::syntax::TemplateExpansion::Each {
                     pattern,
                     source,
-                    arms: inner,
+                    items: inner,
                     span,
                     ..
-                } => {
+                }) => {
                     let items = self.eval_in_source_items(env, slots, *source, fuel)?;
                     let outer_keys: std::collections::HashSet<_> =
                         slots.locals.keys().copied().collect();
@@ -1474,9 +1474,12 @@ impl Checker<'_> {
                         }
                     }
                 }
-                MatchArm::MetaIf {
-                    condition, yes, no, ..
-                } => {
+                MatchArm::Expansion(lang_syntax::syntax::TemplateExpansion::Select {
+                    condition,
+                    yes,
+                    no,
+                    ..
+                }) => {
                     let mut cond_env = env.clone();
                     let taken = self.eval_condition(&mut cond_env, slots, condition, fuel)?;
                     let branch = if taken { yes } else { no };

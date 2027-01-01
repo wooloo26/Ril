@@ -566,6 +566,27 @@ impl Checker<'_> {
         }
         let mut variants: BTreeMap<String, Vec<Member>> = BTreeMap::new();
         let mut saw_dynamic = false;
+        if !self.collect_sum_members(env, items, span, &mut variants, &mut saw_dynamic) {
+            return Ty::Unknown;
+        }
+        if variants.is_empty() && !(env.flags.checking_type_template && saw_dynamic) {
+            self.error(
+                Code::E0318,
+                span,
+                "sum literal must produce at least one variant",
+            );
+        }
+        Ty::SumSpec(variants)
+    }
+
+    fn collect_sum_members(
+        &mut self,
+        env: &mut Env,
+        items: &[syntax::SumLiteralItem],
+        span: Span,
+        variants: &mut BTreeMap<String, Vec<Member>>,
+        saw_dynamic: &mut bool,
+    ) -> bool {
         for item in items {
             match item {
                 syntax::SumLiteralItem::Static(variant) => match variant {
@@ -656,7 +677,7 @@ impl Checker<'_> {
                                 );
                             }
                             Ty::Unknown | Ty::Param(_) => {
-                                saw_dynamic = true;
+                                *saw_dynamic = true;
                             }
                             _ => self.error(
                                 Code::E0306,
@@ -666,110 +687,156 @@ impl Checker<'_> {
                         }
                     }
                 },
-                syntax::SumLiteralItem::Mapped {
-                    pattern,
-                    iterable,
-                    tag,
-                    payload,
-                } => {
-                    saw_dynamic = true;
-                    let evaluated = match self.eval_static_iterable_raw(env, *iterable, span) {
-                        Ok(vs) => vs,
+                syntax::SumLiteralItem::Expansion(expansion) => {
+                    *saw_dynamic = true;
+                    match expansion {
+                        syntax::TemplateExpansion::Each {
+                            source,
+                            pattern,
+                            items,
+                            ..
+                        } => {
+                            let values = match self.eval_static_iterable_raw(env, *source, span) {
+                                Ok(values) => values,
+                                Err(crate::eval::Signal::Dependent(_))
+                                    if env.flags.checking_type_template =>
+                                {
+                                    continue;
+                                }
+                                Err(failure) => {
+                                    self.diagnostics.push(failure.diagnostic(span));
+                                    return false;
+                                }
+                            };
+                            for value in values {
+                                let mut local = env.clone();
+                                self.map_static_bindings(&mut local, *pattern, &value);
+                                if !self.collect_sum_members(
+                                    &mut local,
+                                    items,
+                                    span,
+                                    variants,
+                                    saw_dynamic,
+                                ) {
+                                    return false;
+                                }
+                            }
+                        }
+                        syntax::TemplateExpansion::Select {
+                            condition, yes, no, ..
+                        } => {
+                            let Some(test) = condition.as_single_expr() else {
+                                self.error(
+                                    Code::E0810,
+                                    condition.span,
+                                    "expected a static template condition",
+                                );
+                                return false;
+                            };
+                            let mut local = env.clone();
+                            local.ctx.phase = Phase::MetaValue;
+                            let selected = match self.evaluate_static(&local, test) {
+                                Ok(Value::Bool(true)) => yes,
+                                Ok(Value::Bool(false)) => no,
+                                Ok(_) => {
+                                    self.error(
+                                        Code::E0301,
+                                        condition.span,
+                                        "expected a static boolean",
+                                    );
+                                    return false;
+                                }
+                                Err(crate::eval::Signal::Dependent(_))
+                                    if env.flags.checking_type_template =>
+                                {
+                                    continue;
+                                }
+                                Err(failure) => {
+                                    self.diagnostics.push(failure.diagnostic(condition.span));
+                                    return false;
+                                }
+                            };
+                            if !self.collect_sum_members(env, selected, span, variants, saw_dynamic)
+                            {
+                                return false;
+                            }
+                        }
+                    }
+                }
+                syntax::SumLiteralItem::Generated { tag, payload } => {
+                    *saw_dynamic = true;
+                    let tag_span = self.ast(env.ctx.file).expr(*tag).span;
+                    let mut local = env.clone();
+                    let mut tag_env = local.clone();
+                    tag_env.ctx.phase = Phase::MetaValue;
+                    let tag_val = match self.evaluate_static(&tag_env, *tag) {
+                        Ok(val) => val,
                         Err(crate::eval::Signal::Dependent(_)) => {
                             if env.flags.checking_type_template {
                                 continue;
                             }
-                            return Ty::Unknown;
+                            return false;
                         }
                         Err(failure) => {
                             if !env.flags.checking_type_template {
-                                self.diagnostics.push(failure.diagnostic(span));
+                                self.diagnostics.push(failure.diagnostic(tag_span));
                             }
                             continue;
                         }
                     };
-                    let tag_span = self.ast(env.ctx.file).expr(*tag).span;
-                    for elem in evaluated {
-                        let mut local = env.clone();
-                        self.map_static_bindings(&mut local, *pattern, &elem);
-                        let mut tag_env = local.clone();
-                        tag_env.ctx.phase = Phase::MetaValue;
-                        let tag_val = match self.evaluate_static(&tag_env, *tag) {
-                            Ok(val) => val,
-                            Err(crate::eval::Signal::Dependent(_)) => {
-                                if env.flags.checking_type_template {
-                                    break;
-                                }
-                                return Ty::Unknown;
-                            }
-                            Err(failure) => {
-                                if !env.flags.checking_type_template {
-                                    self.diagnostics.push(failure.diagnostic(tag_span));
-                                }
-                                continue;
-                            }
-                        };
-                        let Value::Str(vname) = tag_val else {
+                    let Value::Str(vname) = tag_val else {
+                        self.error(
+                            Code::E0341,
+                            tag_span,
+                            "generated sum variant name must evaluate to 'str'",
+                        );
+                        continue;
+                    };
+                    if lang_syntax::lexer::word_kind(&vname)
+                        != Some(lang_syntax::lexer::Word::Pascal)
+                    {
+                        self.error(
+                            Code::E0815,
+                            tag_span,
+                            format!("'{vname}' is not a valid PascalCase sum variant name"),
+                        );
+                        continue;
+                    }
+                    let members = payload
+                        .as_ref()
+                        .map(|tys| {
+                            tys.iter()
+                                .map(|(storage, ty)| {
+                                    let m = self.member(&mut local, storage, *ty);
+                                    if m.mode.variable {
+                                        self.error(
+                                            Code::E0356,
+                                            self.ast(local.ctx.file).ty(*ty).span,
+                                            "variant payload elements cannot be var",
+                                        );
+                                    }
+                                    m
+                                })
+                                .collect::<Vec<_>>()
+                        })
+                        .unwrap_or_default();
+                    match variants.entry(vname) {
+                        std::collections::btree_map::Entry::Occupied(occ) => {
+                            let dup = occ.key().clone();
                             self.error(
-                                Code::E0341,
+                                Code::E0210,
                                 tag_span,
-                                "mapped sum variant tag must evaluate to 'str'",
+                                format!("duplicate sum variant '{dup}'"),
                             );
-                            continue;
-                        };
-                        if lang_syntax::lexer::word_kind(&vname)
-                            != Some(lang_syntax::lexer::Word::Pascal)
-                        {
-                            self.error(
-                                Code::E0815,
-                                tag_span,
-                                format!("'{vname}' is not a valid PascalCase sum variant name"),
-                            );
-                            continue;
                         }
-                        let members = payload
-                            .as_ref()
-                            .map(|tys| {
-                                tys.iter()
-                                    .map(|(storage, ty)| {
-                                        let m = self.member(&mut local, storage, *ty);
-                                        if m.mode.variable {
-                                            self.error(
-                                                Code::E0356,
-                                                self.ast(local.ctx.file).ty(*ty).span,
-                                                "variant payload elements cannot be var",
-                                            );
-                                        }
-                                        m
-                                    })
-                                    .collect::<Vec<_>>()
-                            })
-                            .unwrap_or_default();
-                        match variants.entry(vname) {
-                            std::collections::btree_map::Entry::Occupied(occ) => {
-                                let dup = occ.key().clone();
-                                self.error(
-                                    Code::E0210,
-                                    tag_span,
-                                    format!("duplicate sum variant '{dup}'"),
-                                );
-                            }
-                            std::collections::btree_map::Entry::Vacant(vac) => {
-                                vac.insert(members);
-                            }
+                        std::collections::btree_map::Entry::Vacant(vac) => {
+                            vac.insert(members);
                         }
                     }
                 }
             }
         }
-        if variants.is_empty() && !(env.flags.checking_type_template && saw_dynamic) {
-            self.error(
-                Code::E0318,
-                span,
-                "sum literal must produce at least one variant",
-            );
-        }
-        Ty::SumSpec(variants)
+        true
     }
 
     fn mapped_tuple(

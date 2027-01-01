@@ -519,6 +519,10 @@ impl Parser<'_> {
 
     pub(super) fn sum_literal_type(&mut self) -> Result<Type> {
         self.bump();
+        Ok(Type::SumLiteral(self.sum_literal_items()?))
+    }
+
+    fn sum_literal_items(&mut self) -> Result<Vec<crate::syntax::SumLiteralItem>> {
         let opening = self.open("{", "}", Layout::Block)?;
         let mut items = Vec::new();
         self.separators();
@@ -534,23 +538,21 @@ impl Parser<'_> {
                 }
                 continue;
             }
-            let item = if self.is("per") {
-                let (_, _, pattern, iterable) = self.parse_per_clause(false)?;
-                self.skip_lines();
-                self.require("->")?;
-                self.skip_lines();
+            let item = if matches!(
+                self.current().kind,
+                Kind::TemplateIteration | Kind::TemplateSelection
+            ) {
+                crate::syntax::SumLiteralItem::Expansion(
+                    self.template_expansion(Self::sum_literal_items)?,
+                )
+            } else if self.at_kind(Kind::TemplateIdentifier) {
                 self.open("(", ")", Layout::List)?;
                 self.skip_lines();
                 let tag = self.expr()?;
                 self.skip_lines();
                 self.close(")")?;
                 let payload = self.parse_sum_variant_payload()?;
-                crate::syntax::SumLiteralItem::Mapped {
-                    pattern,
-                    iterable,
-                    tag,
-                    payload,
-                }
+                crate::syntax::SumLiteralItem::Generated { tag, payload }
             } else {
                 crate::syntax::SumLiteralItem::Static(self.parse_sum_variant(false)?)
             };
@@ -560,6 +562,6 @@ impl Parser<'_> {
             }
         }
         self.close("}")?;
-        Ok(Type::SumLiteral(items))
+        Ok(items)
     }
 }

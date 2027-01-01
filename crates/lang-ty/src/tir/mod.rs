@@ -198,16 +198,7 @@ pub enum TirMatchArm {
         guard_span: Option<Span>,
         body: TirExprId,
     },
-    MetaRecur {
-        span: Span,
-        arms: Vec<TirMatchArm>,
-    },
-    MetaIf {
-        span: Span,
-        cond_span: Span,
-        yes: Vec<TirMatchArm>,
-        no: Vec<TirMatchArm>,
-    },
+    Expansion(lang_syntax::syntax::TemplateExpansion<TirMatchArm>),
 }
 
 #[derive(Clone, Debug)]

@@ -6,7 +6,7 @@ use super::{Environment, Evaluator, Result, Value, error, evaluate::bind, fragme
 use lang_source::span::Span;
 use lang_syntax::{
     lexer::{IdentKind, Kind, Kw},
-    macro_syntax::{MacroPosition, TokenTree},
+    macro_syntax::TokenTree,
     syntax::{Ast, ExprId, PatternId},
 };
 use std::sync::Arc;
@@ -121,8 +121,7 @@ impl Evaluator<'_> {
         let token =
             |kind, spelling: &str| Piece::Inserted(kind, spelling.into(), false, self.generated);
         let pieces = vec![
-            token(Kind::Keyword(Kw::Meta), "meta"),
-            token(Kind::Keyword(Kw::If), "if"),
+            token(Kind::TemplateSelection, "if"),
             Piece::Nested(test),
             token(Kind::LBrace, "{"),
             Piece::Nested(yes),
@@ -196,26 +195,15 @@ impl Evaluator<'_> {
         if *previous != empty || *current == empty {
             return Err(unsupported());
         }
-        let mut pieces = Vec::new();
-        if self.position != Some(MacroPosition::Variants) {
-            pieces.push(token(Kind::Keyword(Kw::Meta), "meta"));
-        }
-        pieces.extend([
-            token(Kind::Keyword(Kw::Per), "per"),
+        let pieces = vec![
+            token(Kind::TemplateIteration, "per"),
             Piece::Nested(source),
             token(Kind::Keyword(Kw::As), "as"),
             binding(),
-        ]);
-        if self.position == Some(MacroPosition::Variants) {
-            pieces.push(token(Kind::Arrow, "->"));
-            pieces.push(Piece::Nested(*current));
-        } else {
-            pieces.extend([
-                token(Kind::LBrace, "{"),
-                Piece::Nested(*current),
-                token(Kind::RBrace, "}"),
-            ]);
-        }
+            token(Kind::LBrace, "{"),
+            Piece::Nested(*current),
+            token(Kind::RBrace, "}"),
+        ];
         Ok(Value::Fragment(self.remember(pieces)))
     }
 }

@@ -377,17 +377,17 @@ impl Builder<'_, '_> {
                     self.scopes = scopes.to_vec();
                     self.current = Some(failure);
                 }
-                TirMatchArm::MetaIf {
+                TirMatchArm::Expansion(lang_syntax::syntax::TemplateExpansion::Select {
                     span,
-                    cond_span,
+                    condition,
                     yes,
                     no,
-                } => {
+                }) => {
                     let taken = self
                         .lookup_meta_if(*span)
                         .or_else(|| {
                             self.global.typed.static_condition(
-                                *cond_span,
+                                condition.span,
                                 &self.statics,
                                 &self.types,
                             )
@@ -406,7 +406,11 @@ impl Builder<'_, '_> {
                         tail,
                     )?;
                 }
-                TirMatchArm::MetaRecur { span, arms: inner } => {
+                TirMatchArm::Expansion(lang_syntax::syntax::TemplateExpansion::Each {
+                    span,
+                    items: inner,
+                    ..
+                }) => {
                     let items =
                         self.global
                             .typed

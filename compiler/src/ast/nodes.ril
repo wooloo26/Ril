@@ -225,7 +225,6 @@ pub type sum Variant {
 -- Item inside a `<sum { ... }>` type literal.
 pub type sum SumLiteralItem {
     StaticItem(Variant)
-    MappedItem(PatternId, ExprId, ExprId, ?[](Storage, TypeId))
 }
 
 -- `use` import declaration.
@@ -404,8 +403,6 @@ pub type sum StringPart {
 -- Arm of a value `match` expression.
 pub type sum MatchArm {
     Case(PatternId, ?Condition, ExprId)
-    MetaPer(bool, PatternId, ExprId, []MatchArm, Span)
-    MetaIf(bool, Condition, []MatchArm, []MatchArm, Span)
 }
 
 -- Arm of a guard `match { ... }` expression.

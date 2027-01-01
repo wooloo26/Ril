@@ -452,27 +452,8 @@ fn walk_type(
                             walk_type(ctx, file_id, ast, src, *t, false);
                         }
                     }
-                    lang_syntax::syntax::SumLiteralItem::Mapped {
-                        pattern,
-                        iterable,
-                        payload,
-                        ..
-                    } => {
-                        check_redundant_per_wildcard(
-                            ctx,
-                            file_id,
-                            ast,
-                            src,
-                            Mode::Plain,
-                            *iterable,
-                            *pattern,
-                        );
-                        if let Some(tys) = payload {
-                            for &(_, t) in tys {
-                                walk_type(ctx, file_id, ast, src, t, false);
-                            }
-                        }
-                    }
+                    lang_syntax::syntax::SumLiteralItem::Expansion(_)
+                    | lang_syntax::syntax::SumLiteralItem::Generated { .. } => {}
                 }
             }
         }
@@ -1127,12 +1108,14 @@ fn walk_expr(ctx: &mut LintContext<'_>, env: SyntaxEnv<'_>, expr_id: ExprId, nes
                             }
                             walk_expr(ctx, env, *body, next_nesting);
                         }
-                        lang_syntax::syntax::MatchArm::MetaPer {
-                            pattern,
-                            source,
-                            arms,
-                            ..
-                        } => {
+                        lang_syntax::syntax::MatchArm::Expansion(
+                            lang_syntax::syntax::TemplateExpansion::Each {
+                                pattern,
+                                source,
+                                items: arms,
+                                ..
+                            },
+                        ) => {
                             check_redundant_per_wildcard(
                                 ctx,
                                 file_id,
@@ -1146,9 +1129,14 @@ fn walk_expr(ctx: &mut LintContext<'_>, env: SyntaxEnv<'_>, expr_id: ExprId, nes
                             walk_pattern(ctx, file_id, ast, src, *pattern);
                             walk_match_arms(ctx, env, arms, next_nesting);
                         }
-                        lang_syntax::syntax::MatchArm::MetaIf {
-                            condition, yes, no, ..
-                        } => {
+                        lang_syntax::syntax::MatchArm::Expansion(
+                            lang_syntax::syntax::TemplateExpansion::Select {
+                                condition,
+                                yes,
+                                no,
+                                ..
+                            },
+                        ) => {
                             for item in &condition.items {
                                 match item {
                                     lang_syntax::syntax::ConditionItem::Expr(c) => {

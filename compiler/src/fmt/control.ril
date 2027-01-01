@@ -337,7 +337,6 @@ fn match_arm_span(arm: MatchArm) @Fmt -> Span {
                 Arena::pattern(Fmt::ast(), pat)._.span,
                 Arena::expr(Fmt::ast(), body)._.span,
             )
-        MatchArm::MetaPer(.., sp) | MatchArm::MetaIf(.., sp) -> sp
     }
 }
 
@@ -538,36 +537,6 @@ fn print_match_arm(arm: MatchArm) @Fmt -> DocId {
                 Array::push(mut arm_parts, Context::group_concat([arrow, tail]))
                 Context::concat(ref arm_parts)
             }
-        }
-        MatchArm::MetaPer(is_meta, pattern, source, inner, sp) -> {
-            let pat_sp = Arena::pattern(Fmt::ast(), pattern)._.span
-            let mut parts: []DocId = [
-                Context::text(if is_meta { "meta per " } else { "per " }),
-                FmtExpr::print_expr(source),
-            ]
-            if pat_sp._.start < pat_sp._.end {
-                Array::push(mut parts, Context::text(" as "))
-                Array::push(mut parts, Pat::print_pattern(pattern))
-            }
-            Array::push(mut parts, print_match_arms_block(inner, pat_sp._.end, sp._.end))
-            Context::concat(ref parts)
-        }
-        MatchArm::MetaIf(is_meta, cond, yes, no, sp) -> {
-            let mut parts: []DocId = [
-                Context::text(if is_meta { "meta if " } else { "if " }),
-                print_condition(cond),
-            ]
-            let yes_end = if len(no) > 0 {
-                match_arm_span(no[0])._.start
-            } else {
-                sp._.end
-            }
-            Array::push(mut parts, print_match_arms_block(yes, cond.span._.end, yes_end))
-            if len(no) > 0 {
-                Array::push(mut parts, Context::text(" else"))
-                Array::push(mut parts, print_match_arms_block(no, yes_end, sp._.end))
-            }
-            Context::concat(ref parts)
         }
     }
 }

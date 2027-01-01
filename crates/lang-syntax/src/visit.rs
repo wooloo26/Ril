@@ -666,6 +666,67 @@ pub fn walk_expr<'ast, V: AstVisitor<'ast> + ?Sized>(v: &mut V, ast: &'ast Ast, 
     }
 }
 
+fn walk_sum_literal<'ast, V: AstVisitor<'ast> + ?Sized>(
+    v: &mut V,
+    ast: &'ast Ast,
+    items: &'ast [crate::syntax::SumLiteralItem],
+) {
+    for item in items {
+        match item {
+            crate::syntax::SumLiteralItem::Static(variant) => match variant {
+                Variant::Constructor {
+                    name: _,
+                    payload,
+                    result,
+                    attrs,
+                } => {
+                    for &attr in attrs {
+                        v.visit_expr(ast, attr);
+                    }
+                    if let Some(tys) = payload {
+                        for (storage, ty) in tys {
+                            v.visit_storage(ast, storage);
+                            v.visit_ty(ast, *ty);
+                        }
+                    }
+                    if let Some(res) = result {
+                        v.visit_ty(ast, *res);
+                    }
+                }
+                Variant::Spread(ty) => v.visit_ty(ast, *ty),
+            },
+            crate::syntax::SumLiteralItem::Expansion(expansion) => match expansion {
+                crate::syntax::TemplateExpansion::Each {
+                    pattern,
+                    source,
+                    items,
+                    ..
+                } => {
+                    v.visit_expr(ast, *source);
+                    v.visit_pattern(ast, *pattern);
+                    walk_sum_literal(v, ast, items);
+                }
+                crate::syntax::TemplateExpansion::Select {
+                    condition, yes, no, ..
+                } => {
+                    v.visit_condition(ast, condition);
+                    walk_sum_literal(v, ast, yes);
+                    walk_sum_literal(v, ast, no);
+                }
+            },
+            crate::syntax::SumLiteralItem::Generated { tag, payload } => {
+                v.visit_expr(ast, *tag);
+                if let Some(tys) = payload {
+                    for (storage, ty) in tys {
+                        v.visit_storage(ast, storage);
+                        v.visit_ty(ast, *ty);
+                    }
+                }
+            }
+        }
+    }
+}
+
 pub fn walk_ty<'ast, V: AstVisitor<'ast> + ?Sized>(v: &mut V, ast: &'ast Ast, id: TypeId) {
     match &ast.ty(id).value {
         Type::PatternBinding(_)
@@ -747,50 +808,7 @@ pub fn walk_ty<'ast, V: AstVisitor<'ast> + ?Sized>(v: &mut V, ast: &'ast Ast, id
                 v.visit_ty(ast, *inner);
             }
         }
-        Type::SumLiteral(items) => {
-            for item in items {
-                match item {
-                    crate::syntax::SumLiteralItem::Static(variant) => match variant {
-                        Variant::Constructor {
-                            name: _,
-                            payload,
-                            result,
-                            attrs,
-                        } => {
-                            for &attr in attrs {
-                                v.visit_expr(ast, attr);
-                            }
-                            if let Some(tys) = payload {
-                                for (storage, ty) in tys {
-                                    v.visit_storage(ast, storage);
-                                    v.visit_ty(ast, *ty);
-                                }
-                            }
-                            if let Some(res) = result {
-                                v.visit_ty(ast, *res);
-                            }
-                        }
-                        Variant::Spread(ty) => v.visit_ty(ast, *ty),
-                    },
-                    crate::syntax::SumLiteralItem::Mapped {
-                        pattern,
-                        iterable,
-                        tag,
-                        payload,
-                    } => {
-                        v.visit_pattern(ast, *pattern);
-                        v.visit_expr(ast, *iterable);
-                        v.visit_expr(ast, *tag);
-                        if let Some(tys) = payload {
-                            for (storage, ty) in tys {
-                                v.visit_storage(ast, storage);
-                                v.visit_ty(ast, *ty);
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        Type::SumLiteral(items) => walk_sum_literal(v, ast, items),
         Type::CallablePattern {
             any_params: _,
             params,
@@ -1175,21 +1193,24 @@ pub fn walk_match_arm<'ast, V: AstVisitor<'ast> + ?Sized>(
             }
             v.visit_expr(ast, *body);
         }
-        MatchArm::MetaPer {
+        MatchArm::Expansion(crate::syntax::TemplateExpansion::Each {
             pattern,
             source,
-            arms,
+            items: arms,
             ..
-        } => {
+        }) => {
             v.visit_expr(ast, *source);
             v.visit_pattern(ast, *pattern);
             for inner in arms {
                 v.visit_match_arm(ast, inner);
             }
         }
-        MatchArm::MetaIf {
-            condition, yes, no, ..
-        } => {
+        MatchArm::Expansion(crate::syntax::TemplateExpansion::Select {
+            condition,
+            yes,
+            no,
+            ..
+        }) => {
             v.visit_condition(ast, condition);
             for inner in yes {
                 v.visit_match_arm(ast, inner);

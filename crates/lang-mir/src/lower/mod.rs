@@ -810,12 +810,10 @@ impl<'a> Lowering<'a> {
                     }
                     self.collect_tir_tail_jumps(*body, out);
                 }
-                TirMatchArm::MetaRecur { arms, .. } => {
-                    self.collect_tir_match_arms_tail_jumps(arms, out);
-                }
-                TirMatchArm::MetaIf { yes, no, .. } => {
-                    self.collect_tir_match_arms_tail_jumps(yes, out);
-                    self.collect_tir_match_arms_tail_jumps(no, out);
+                TirMatchArm::Expansion(expansion) => {
+                    for nested in expansion.children() {
+                        self.collect_tir_match_arms_tail_jumps(std::slice::from_ref(nested), out);
+                    }
                 }
             }
         }

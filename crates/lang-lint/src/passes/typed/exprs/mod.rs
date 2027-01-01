@@ -790,19 +790,26 @@ pub(in crate::passes::typed) fn walk_expr(
                             }
                             walk_expr(ctx, env, *body, clean_flags);
                         }
-                        lang_syntax::syntax::MatchArm::MetaPer {
-                            pattern,
-                            source,
-                            arms,
-                            ..
-                        } => {
+                        lang_syntax::syntax::MatchArm::Expansion(
+                            lang_syntax::syntax::TemplateExpansion::Each {
+                                pattern,
+                                source,
+                                items: arms,
+                                ..
+                            },
+                        ) => {
                             walk_expr(ctx, env, *source, clean_flags);
                             walk_pattern(ctx, env, *pattern);
                             walk_match_arms(ctx, env, arms, clean_flags);
                         }
-                        lang_syntax::syntax::MatchArm::MetaIf {
-                            condition, yes, no, ..
-                        } => {
+                        lang_syntax::syntax::MatchArm::Expansion(
+                            lang_syntax::syntax::TemplateExpansion::Select {
+                                condition,
+                                yes,
+                                no,
+                                ..
+                            },
+                        ) => {
                             for item in &condition.items {
                                 match item {
                                     lang_syntax::syntax::ConditionItem::Expr(c) => {

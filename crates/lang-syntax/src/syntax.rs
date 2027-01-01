@@ -565,9 +565,8 @@ pub enum TypeDefinition {
 #[derive(Clone, Debug)]
 pub enum SumLiteralItem {
     Static(Variant),
-    Mapped {
-        pattern: PatternId,
-        iterable: ExprId,
+    Expansion(TemplateExpansion<SumLiteralItem>),
+    Generated {
         tag: ExprId,
         payload: Option<Vec<(Storage, TypeId)>>,
     },
@@ -812,20 +811,66 @@ pub enum MatchArm {
         guard: Option<Condition>,
         body: ExprId,
     },
-    MetaPer {
-        is_meta: bool,
+    Expansion(TemplateExpansion<MatchArm>),
+}
+
+/// A structurally balanced sequence whose data depends on specialization.
+/// These nodes are introduced by the template evaluator only. Neither a
+/// keyword nor punctuation in a user program can construct one.
+#[derive(Clone, Debug)]
+pub enum TemplateExpansion<Item> {
+    Each {
         pattern: PatternId,
         source: ExprId,
-        arms: Vec<MatchArm>,
+        items: Vec<Item>,
         span: Span,
     },
-    MetaIf {
-        is_meta: bool,
+    Select {
         condition: Condition,
-        yes: Vec<MatchArm>,
-        no: Vec<MatchArm>,
+        yes: Vec<Item>,
+        no: Vec<Item>,
         span: Span,
     },
+}
+
+impl<Item> TemplateExpansion<Item> {
+    pub fn map<Output>(
+        &self,
+        mut convert: impl FnMut(&[Item]) -> Vec<Output>,
+    ) -> TemplateExpansion<Output> {
+        match self {
+            Self::Each {
+                pattern,
+                source,
+                items,
+                span,
+            } => TemplateExpansion::Each {
+                pattern: *pattern,
+                source: *source,
+                items: convert(items),
+                span: *span,
+            },
+            Self::Select {
+                condition,
+                yes,
+                no,
+                span,
+            } => TemplateExpansion::Select {
+                condition: condition.clone(),
+                yes: convert(yes),
+                no: convert(no),
+                span: *span,
+            },
+        }
+    }
+
+    pub fn children(&self) -> impl Iterator<Item = &Item> {
+        let (first, second): (&[Item], &[Item]) = match self {
+            Self::Each { items, .. } => (items, &[]),
+            Self::Select { yes, no, .. } => (yes, no),
+        };
+        first.iter().chain(second)
+    }
 }
 
 impl MatchArm {
@@ -847,12 +892,12 @@ impl MatchArm {
                 guard,
                 body,
             } => f(*pattern, guard.as_ref(), *body),
-            Self::MetaPer { arms, .. } => {
+            Self::Expansion(crate::syntax::TemplateExpansion::Each { items: arms, .. }) => {
                 for arm in arms {
                     arm.for_each_case(f);
                 }
             }
-            Self::MetaIf { yes, no, .. } => {
+            Self::Expansion(crate::syntax::TemplateExpansion::Select { yes, no, .. }) => {
                 for arm in yes {
                     arm.for_each_case(f);
                 }
@@ -875,15 +920,22 @@ impl MatchArm {
                 }
                 f(*body);
             }
-            Self::MetaPer { source, arms, .. } => {
+            Self::Expansion(crate::syntax::TemplateExpansion::Each {
+                source,
+                items: arms,
+                ..
+            }) => {
                 f(*source);
                 for arm in arms {
                     arm.for_each_expr(f);
                 }
             }
-            Self::MetaIf {
-                condition, yes, no, ..
-            } => {
+            Self::Expansion(crate::syntax::TemplateExpansion::Select {
+                condition,
+                yes,
+                no,
+                ..
+            }) => {
                 for item in &condition.items {
                     match item {
                         ConditionItem::Expr(e) | ConditionItem::Let { value: e, .. } => f(*e),
@@ -909,8 +961,10 @@ impl MatchArm {
                 guard,
                 body,
             } => f(*pattern, guard.as_ref(), *body),
-            Self::MetaPer { arms, .. } => arms.iter().any(|a| a.any_case(f)),
-            Self::MetaIf { yes, no, .. } => {
+            Self::Expansion(crate::syntax::TemplateExpansion::Each { items: arms, .. }) => {
+                arms.iter().any(|a| a.any_case(f))
+            }
+            Self::Expansion(crate::syntax::TemplateExpansion::Select { yes, no, .. }) => {
                 yes.iter().any(|a| a.any_case(f)) || no.iter().any(|a| a.any_case(f))
             }
         }
@@ -925,10 +979,17 @@ impl MatchArm {
                     })
                 }) || f(*body)
             }
-            Self::MetaPer { source, arms, .. } => f(*source) || arms.iter().any(|a| a.any_expr(f)),
-            Self::MetaIf {
-                condition, yes, no, ..
-            } => {
+            Self::Expansion(crate::syntax::TemplateExpansion::Each {
+                source,
+                items: arms,
+                ..
+            }) => f(*source) || arms.iter().any(|a| a.any_expr(f)),
+            Self::Expansion(crate::syntax::TemplateExpansion::Select {
+                condition,
+                yes,
+                no,
+                ..
+            }) => {
                 condition.items.iter().any(|item| match item {
                     ConditionItem::Expr(e) | ConditionItem::Let { value: e, .. } => f(*e),
                 }) || yes.iter().any(|a| a.any_expr(f))

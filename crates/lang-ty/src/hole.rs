@@ -610,17 +610,22 @@ fn collect_locals_in_match_arms(
                     return;
                 }
             }
-            MatchArm::MetaPer {
+            MatchArm::Expansion(lang_syntax::syntax::TemplateExpansion::Each {
                 pattern,
-                arms: nested,
+                items: nested,
                 span,
                 ..
-            } if span_contains(*span, hole) => {
+            }) if span_contains(*span, hole) => {
                 collect_pattern_defs(hir, ast, *pattern, out);
                 collect_locals_in_match_arms(hir, ast, nested, hole, out);
                 return;
             }
-            MatchArm::MetaIf { yes, no, span, .. } if span_contains(*span, hole) => {
+            MatchArm::Expansion(lang_syntax::syntax::TemplateExpansion::Select {
+                yes,
+                no,
+                span,
+                ..
+            }) if span_contains(*span, hole) => {
                 collect_locals_in_match_arms(hir, ast, yes, hole, out);
                 collect_locals_in_match_arms(hir, ast, no, hole, out);
                 return;

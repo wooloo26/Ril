@@ -728,20 +728,14 @@ fn parses_per_loop_leave_onward_and_comprehensions() -> () {
 }
 
 meta[Test::Case]
-fn parses_meta_per_in_blocks_and_match() -> () {
+fn parses_static_iteration_and_generated_branches() -> () {
     let src = lines([
         "fn demo<T>(v: T) -> str {{",
         "    meta per Meta::fields(<T>) as f {{",
         "        let _ = f.key",
         "    }}",
         "    match v {{",
-        "        meta per Meta::sum_cases(<T>) as c {{",
-        "            meta if c.arity == 0 {{",
-        "                T::[c.tag] -> c.tag",
-        "            }} else {{",
-        "                T::[c.tag](_) -> c.tag",
-        "            }}",
-        "        }}",
+        "        macro(branches<T>())",
         "    }}",
         "}}",
         "",

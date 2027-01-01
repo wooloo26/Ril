@@ -1110,22 +1110,8 @@ fn parse_sum_literal_type() @Parser -> new !<TypeNode, Diagnostic> {
             if State::is_text("macro") {
                 ^Macros::insertion(MacroPosition::Variants, opening, len(ref items))
             } else {
-                let item = if State::is_text("per") {
-                    let (.., pat, iterable) = ^ParseExpr::parse_per_clause(false)
-                    State::skip_lines()
-                    ^State::require_text("->")
-                    State::skip_lines()
-                    ^State::open_delim("(", ")", Layout::List)
-                    State::skip_lines()
-                    let tag = ^ParseExpr::parse_expr()
-                    State::skip_lines()
-                    ^State::close_delim(")")
-                    let payload = ^TypeDecl::parse_sum_variant_payload()
-                    SumLiteralItem::MappedItem(pat, iterable, tag, payload)
-                } else {
-                    SumLiteralItem::StaticItem(^TypeDecl::parse_sum_variant(false))
-                }
-                Array::push(mut items, item)
+                let variant = ^TypeDecl::parse_sum_variant(false)
+                Array::push(mut items, SumLiteralItem::StaticItem(variant))
             }
             if State::separators() {
                 recur()

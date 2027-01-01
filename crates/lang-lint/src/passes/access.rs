@@ -785,13 +785,24 @@ fn walk_expr(
                             }
                             walk_expr(ctx, env, *body, in_loop, in_new_fn);
                         }
-                        lang_syntax::syntax::MatchArm::MetaPer { source, arms, .. } => {
+                        lang_syntax::syntax::MatchArm::Expansion(
+                            lang_syntax::syntax::TemplateExpansion::Each {
+                                source,
+                                items: arms,
+                                ..
+                            },
+                        ) => {
                             walk_expr(ctx, env, *source, in_loop, false);
                             walk_match_arms(ctx, env, arms, in_loop, in_new_fn);
                         }
-                        lang_syntax::syntax::MatchArm::MetaIf {
-                            condition, yes, no, ..
-                        } => {
+                        lang_syntax::syntax::MatchArm::Expansion(
+                            lang_syntax::syntax::TemplateExpansion::Select {
+                                condition,
+                                yes,
+                                no,
+                                ..
+                            },
+                        ) => {
                             for item in &condition.items {
                                 match item {
                                     lang_syntax::syntax::ConditionItem::Expr(c)

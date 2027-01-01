@@ -750,23 +750,17 @@ fn formats_at_ctl_ops_and_handlers_canonically() -> () {
     ])
     Test::assert_eq(fmt_idempotent(merged_recur_src), merged_recur_src)
 
-    let meta_recur_src = lines([
+    let generated_arms_source = lines([
         "fn demo<T>(v: T) -> str {{",
         "    meta per Meta::fields(<T>) as f {{",
         "        let _ = f.key",
         "    }}",
         "    match v {{",
-        "        meta per Meta::sum_cases(<T>) as c {{",
-        "            meta if c.arity == 0 {{",
-        "                T::[c.tag] -> c.tag",
-        "            }} else {{",
-        "                T::[c.tag](_) -> c.tag",
-        "            }}",
-        "        }}",
+        "        macro(branches<T>())",
         "    }}",
         "}}",
     ])
-    Test::assert_eq(fmt_idempotent(meta_recur_src), meta_recur_src)
+    Test::assert_eq(fmt_idempotent(generated_arms_source), generated_arms_source)
 
     let open_row_input = lines([
         "fn open_rows(a: fn() @.. &.. -> (), b: fn() @.. @no(ctl) &.. -> (), c: fn() @.. -> (), d: fn() &.. -> ()) -> () {{",

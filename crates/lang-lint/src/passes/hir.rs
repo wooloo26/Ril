@@ -1485,12 +1485,14 @@ fn walk_expr(
                             }
                             walk_expr(ctx, env, *body, referenced_defs, &arm_live);
                         }
-                        lang_syntax::syntax::MatchArm::MetaPer {
-                            pattern,
-                            source,
-                            arms,
-                            ..
-                        } => {
+                        lang_syntax::syntax::MatchArm::Expansion(
+                            lang_syntax::syntax::TemplateExpansion::Each {
+                                pattern,
+                                source,
+                                items: arms,
+                                ..
+                            },
+                        ) => {
                             walk_expr(ctx, env, *source, referenced_defs, outer_live);
                             let mut loop_live = outer_live.clone();
                             check_pattern_binders(
@@ -1504,9 +1506,14 @@ fn walk_expr(
                             );
                             walk_match_arms(ctx, env, arms, referenced_defs, &loop_live);
                         }
-                        lang_syntax::syntax::MatchArm::MetaIf {
-                            condition, yes, no, ..
-                        } => {
+                        lang_syntax::syntax::MatchArm::Expansion(
+                            lang_syntax::syntax::TemplateExpansion::Select {
+                                condition,
+                                yes,
+                                no,
+                                ..
+                            },
+                        ) => {
                             let mut yes_live = outer_live.clone();
                             for item in &condition.items {
                                 match item {

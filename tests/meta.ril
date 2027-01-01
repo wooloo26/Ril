@@ -2298,7 +2298,7 @@ fn main() -> () {
     assert(check_pruned_meta_block(99) == 42)
 }
 
--- @case runtime_match_bare_for_arm_e0810 compile-fail E0810
+-- @case match_requires_patterns_or_macros_for_iteration compile-fail E0113
 type sum Shape { A; B(int) }
 fn bad(s: Shape) -> str {
     match s {
@@ -2308,7 +2308,7 @@ fn bad(s: Shape) -> str {
     }
 }
 
--- @case runtime_match_bare_if_arm_e0810 compile-fail E0810
+-- @case match_requires_patterns_or_macros_for_selection compile-fail E0113
 type sum Shape { A; B(int) }
 fn bad(s: Shape) -> str {
     match s {
@@ -2628,3 +2628,18 @@ fn invalid() -> int { next<3>() }
 fn slot<n: U32>() -> U32 { n }
 fn bad(input: U32) -> int { slot<{ input }>() }
 -- ^ E0814
+
+-- @case match_arms_reject_static_loops compile-fail E0113
+fn test(value: int) -> int {
+    match value { meta per [0] as number { _ -> number } }
+}
+
+-- @case match_arms_reject_static_choices compile-fail E0113
+meta fn test(value: int) -> int {
+    match value { meta if true { _ -> 0 } }
+}
+
+-- @case sum_member_requires_constructor_spread_or_macro compile-fail E0120
+type fn Invalid -> type sum {
+    <sum { per ["Tag"] as tag -> (tag) }>
+}

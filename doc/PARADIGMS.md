@@ -97,7 +97,8 @@ Use `{expression}` for a strict Ril input, `:width` to prove a field fits, and `
 - `in(x, target)` is a pure membership predicate (ranges, maps, sets, `meta` type sets, and static `|>` refinements).
 - Generic values use `F<n>` for a name and `F<{ n + 1 }>` for a computation. A static block can also produce a type or pass a predicate such as `All<{\n: int -> n < limit}>`, where `limit` is an enclosing `meta` parameter. Array types like `[n + 1]int` keep their normal syntax.
 - When two complete readings are possible, group the generic function as in `outer((f<T, U>)(x))`, or group the comparison as in `outer((a < b), c > (d))`. Group a shift as `a < (b >> 1)` and a specialized value as `(a<b>) > 1`.
-- Three phases: `fn` (runtime), `meta fn` / `meta let` (compile-time, entered via `meta(expr)` / `meta if` / `meta match` / `meta per`), and erased `type` / `type fn` (zero-cost proofs & type constructors).
+- Use `fn` for runtime work, `meta fn` and `meta let` for static data, `type` and `type fn` for erased proofs and type constructors, and `macro fn` to generate program structure.
+- Write `macro(name(arguments))` to expand a macro. Templates use `macro { ... }` with `macro[fragment]` for explicit insertion. Arguments are strict by default. Use `quote` for observation and a trailing `Macro::Block<T>` for conditional execution. Use `Template::each` from `std/template` to generate complete sequences such as match arms or sum members.
 
 ```ril
 fn binary_search(xs: [n]int, target: int) -> ?(0..n) {

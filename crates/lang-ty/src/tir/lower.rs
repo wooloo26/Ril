@@ -1089,22 +1089,9 @@ impl<'a> TirLowerer<'a> {
                     guard_span: guard.as_ref().map(|g| g.span),
                     body: self.lower_expr(file, *body),
                 },
-                MatchArm::MetaPer { arms, span, .. } => TirMatchArm::MetaRecur {
-                    span: *span,
-                    arms: self.lower_match_arms(file, arms),
-                },
-                MatchArm::MetaIf {
-                    condition,
-                    yes,
-                    no,
-                    span,
-                    ..
-                } => TirMatchArm::MetaIf {
-                    span: *span,
-                    cond_span: condition.span,
-                    yes: self.lower_match_arms(file, yes),
-                    no: self.lower_match_arms(file, no),
-                },
+                MatchArm::Expansion(expansion) => TirMatchArm::Expansion(
+                    expansion.map(|items| self.lower_match_arms(file, items)),
+                ),
             })
             .collect()
     }

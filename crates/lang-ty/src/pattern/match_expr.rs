@@ -551,37 +551,12 @@ impl Checker<'_> {
                         state.result = self.join(env, span, state.result.clone(), found);
                     }
                 }
-                MatchArm::MetaPer {
-                    is_meta: arm_is_meta,
+                MatchArm::Expansion(lang_syntax::syntax::TemplateExpansion::Each {
                     pattern,
                     source,
-                    arms: inner_arms,
+                    items: inner_arms,
                     span: mr_span,
-                } => {
-                    if !*arm_is_meta
-                        && env.ctx.phase == crate::check::Phase::Runtime
-                        && !env.flags.shadow
-                    {
-                        let insert_span = Span::new(mr_span.file, mr_span.start, mr_span.start);
-                        let fix = lang_source::fix::Fix {
-                            id: format!("E0810:meta_per_arm:{}:{}", mr_span.file.0, mr_span.start),
-                            title: "Insert `meta ` prefix".to_owned(),
-                            safety: lang_source::fix::FixSafety::Safe,
-                            kind: lang_source::fix::FixKind::SyntaxForm,
-                            is_preferred: true,
-                            is_organize_imports: false,
-                            edits: vec![lang_source::fix::TextEdit::new(insert_span, "meta ")],
-                            delta: None,
-                        };
-                        self.diagnostics.push(
-                            lang_source::diag::Diagnostic::error(
-                                Code::E0810,
-                                *mr_span,
-                                "compile-time 'per' arm in runtime 'match' requires 'meta per'",
-                            )
-                            .with_fix(fix),
-                        );
-                    }
+                }) => {
                     if !env.flags.shadow {
                         self.staging.static_match_recurs.insert(
                             *mr_span,
@@ -679,37 +654,12 @@ impl Checker<'_> {
                         }
                     }
                 }
-                MatchArm::MetaIf {
-                    is_meta: arm_is_meta,
+                MatchArm::Expansion(lang_syntax::syntax::TemplateExpansion::Select {
                     condition,
                     yes,
                     no,
                     span: mi_span,
-                } => {
-                    if !*arm_is_meta
-                        && env.ctx.phase == crate::check::Phase::Runtime
-                        && !env.flags.shadow
-                    {
-                        let insert_span = Span::new(mi_span.file, mi_span.start, mi_span.start);
-                        let fix = lang_source::fix::Fix {
-                            id: format!("E0810:meta_if_arm:{}:{}", mi_span.file.0, mi_span.start),
-                            title: "Insert `meta ` prefix".to_owned(),
-                            safety: lang_source::fix::FixSafety::Safe,
-                            kind: lang_source::fix::FixKind::SyntaxForm,
-                            is_preferred: true,
-                            is_organize_imports: false,
-                            edits: vec![lang_source::fix::TextEdit::new(insert_span, "meta ")],
-                            delta: None,
-                        };
-                        self.diagnostics.push(
-                            lang_source::diag::Diagnostic::error(
-                                Code::E0810,
-                                *mi_span,
-                                "compile-time 'if' arm in runtime 'match' requires 'meta if'",
-                            )
-                            .with_fix(fix),
-                        );
-                    }
+                }) => {
                     let mut cond_env = env.clone();
                     cond_env.ctx.phase = if env.ctx.phase == crate::check::Phase::Runtime {
                         crate::check::Phase::MetaValue

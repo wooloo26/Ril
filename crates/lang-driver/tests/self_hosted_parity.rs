@@ -984,28 +984,7 @@ impl<'source> AstHasher<'source> {
                             self.mix(1);
                             self.hash_variant(ast, v);
                         }
-                        lang_syntax::syntax::SumLiteralItem::Mapped {
-                            pattern,
-                            iterable,
-                            tag,
-                            payload,
-                        } => {
-                            self.mix(2);
-                            self.hash_pat(ast, *pattern);
-                            self.hash_expr(ast, *iterable);
-                            self.hash_expr(ast, *tag);
-                            match payload {
-                                Some(ts) => {
-                                    self.mix(1);
-                                    self.mix(ts.len());
-                                    for (st, t) in ts {
-                                        self.hash_storage(ast, st);
-                                        self.hash_ty(ast, *t);
-                                    }
-                                }
-                                None => self.mix(0),
-                            }
-                        }
+                        _ => panic!("surface parser created an internal sum expansion"),
                     }
                 }
             }
@@ -1466,34 +1445,7 @@ impl<'source> AstHasher<'source> {
                     }
                     self.hash_expr(ast, *body);
                 }
-                MatchArm::MetaPer {
-                    is_meta,
-                    pattern,
-                    source,
-                    arms,
-                    span,
-                } => {
-                    self.mix(2);
-                    self.mix_bool(*is_meta);
-                    self.mix_span(*span);
-                    self.hash_pat(ast, *pattern);
-                    self.hash_expr(ast, *source);
-                    self.hash_match_arms(ast, arms);
-                }
-                MatchArm::MetaIf {
-                    is_meta,
-                    condition,
-                    yes,
-                    no,
-                    span,
-                } => {
-                    self.mix(3);
-                    self.mix_bool(*is_meta);
-                    self.mix_span(*span);
-                    self.hash_condition(ast, condition);
-                    self.hash_match_arms(ast, yes);
-                    self.hash_match_arms(ast, no);
-                }
+                MatchArm::Expansion(_) => panic!("surface parser created an internal expansion"),
             }
         }
     }
