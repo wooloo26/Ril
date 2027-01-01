@@ -1978,6 +1978,17 @@ impl Checker<'_> {
         let Some(check) = self.resolve(path.span) else {
             return;
         };
+        self.apply_resolved_static_check(env, check, path, input, span);
+    }
+
+    pub(crate) fn apply_resolved_static_check(
+        &mut self,
+        env: &mut Env,
+        check: DefinitionId,
+        path: &syntax::Path,
+        input: &GenericValue,
+        span: Span,
+    ) {
         let def = self.hir.definition(check);
         if matches!(def.kind, DefinitionKind::Primitive(_)) {
             return;

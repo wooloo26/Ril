@@ -463,10 +463,25 @@ impl lang_hir::TemplateTypes for Signatures {
     fn same_input(
         &self,
         file: &File,
-        actual: lang_syntax::syntax::TypeId,
-        expected: lang_syntax::syntax::TypeId,
+        actual: (&lang_syntax::syntax::Ast, lang_syntax::syntax::TypeId),
+        expected: (&lang_syntax::syntax::Ast, lang_syntax::syntax::TypeId),
     ) -> Option<bool> {
-        Some(self.signature_type(file, actual)? == self.signature_type(file, expected)?)
+        Some(
+            self.type_in(file, actual.0, actual.1, &[])?
+                == self.type_in(file, expected.0, expected.1, &[])?,
+        )
+    }
+    fn satisfies_guard(
+        &self,
+        file: &File,
+        argument: (&lang_syntax::syntax::Ast, lang_syntax::syntax::TypeId),
+        guard: &lang_syntax::syntax::Path,
+    ) -> bool {
+        self.type_in(file, argument.0, argument.1, &[])
+            .is_some_and(|ty| {
+                self.0
+                    .template_type_guard(file.token_source(guard.span), guard, ty)
+            })
     }
     fn accepts_data(
         &self,

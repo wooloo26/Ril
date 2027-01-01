@@ -1,0 +1,126 @@
+-- @suite generic_template_callbacks
+-- @default_stage access
+
+-- @prelude
+use std/test::assert
+meta fn identity<Element>(value: quote<Element>) -> quote<Element> { quote { quote[value] } }
+
+-- @case infer_each_named_template_in_its_own_invocation run-pass backend=both
+quote fn relay(value: int, meta generate: fn(quote<int>) -> quote<int>) -> int {
+    quote[generate(quote(value))]
+}
+quote fn text(value: str, meta generate: fn(quote<str>) -> quote<str>) -> str {
+    quote[generate(quote(value))]
+}
+fn main() -> () {
+    assert(macro(relay(42, identity)) == 42)
+    assert(macro(text("hello", identity)) == "hello")
+    assert(macro(relay(42, identity<int>)) == 42)
+}
+
+-- @case infer_generators_through_equivalent_aliases run-pass backend=both
+type Count = int
+quote fn relay(value: int, meta generate: fn(quote<Count>) -> quote<int>) -> int {
+    quote[generate(quote(value))]
+}
+fn main() -> () { assert(macro(relay(42, identity)) == 42) }
+
+-- @case repeated_generic_input_and_result_have_one_type compile-fail E0301
+quote fn ignore(meta generate: fn(quote<int>) -> quote<str>) -> int { 42 }
+fn test() -> int { macro(ignore(identity)) }
+
+-- @case explicit_generator_type_mismatch compile-fail E0301
+quote fn ignore(meta generate: fn(quote<int>) -> quote<int>) -> int { 42 }
+fn test() -> int { macro(ignore(identity<str>)) }
+
+-- @case generic_callback_keeps_nominal_identities compile-fail E0301
+sub Left { pub type nom Item(int) }
+sub Right { pub type nom Item(int) }
+quote fn ignore(meta generate: fn(quote<Left::Item>) -> quote<Right::Item>) -> int { 42 }
+fn test() -> int { macro(ignore(identity)) }
+
+-- @case verify_named_generator_even_with_zero_elements compile-fail E0301
+meta fn variant<Element>(left: Element, right: Element) -> Macro::Variants { quote { Wrong } }
+meta fn empty(make: fn(int, str) -> Macro::Variants) -> Macro::Variants {
+    per [] as value, quote {} as previous {
+        let generated = make(1, "x")
+        quote { quote[previous] quote[generated] }
+    }
+}
+type sum Event { Start; macro(empty(variant)) }
+
+-- @case matching_generic_callback_on_an_empty_input run-pass backend=both
+meta fn variant<Element>(value: Element) -> Macro::Variants { quote { Ready } }
+meta fn gather(names: []str, make: fn(str) -> Macro::Variants) -> Macro::Variants {
+    per names as name, quote {} as previous {
+        let generated = make(name)
+        quote { quote[previous] quote[generated] }
+    }
+}
+type sum Event { Start; macro(gather([], variant)) }
+fn main() -> () { assert(Event::Start == Event::Start) }
+
+-- @case generic_shape_and_mode_mismatch_on_empty_input compile-fail E0301
+meta fn variant<Element>(value: quote<Element>) -> Macro::Variants { quote { Ready } }
+meta fn gather(names: []str, make: fn(str) -> Macro::Variants) -> Macro::Variants {
+    per names as name, quote {} as previous {
+        let generated = make(name)
+        quote { quote[previous] quote[generated] }
+    }
+}
+type sum Event { Start; macro(gather([], variant)) }
+
+-- @case inferred_callback_bound_must_hold_even_when_unused compile-fail E0301
+meta fn bounded<Element |> Meta::Sum>(value: quote<Element>) -> quote<Element> {
+    quote { quote[value] }
+}
+quote fn ignore(meta generate: fn(quote<int>) -> quote<int>) -> int { 42 }
+fn test() -> int { macro(ignore(bounded)) }
+
+-- @case valid_inferred_bound_is_checked_without_calling_the_generator run-pass backend=both
+type sum State { Ready }
+meta fn bounded<Element |> Meta::Sum>(value: quote<Element>) -> quote<Element> {
+    quote { quote[value] }
+}
+quote fn ignore(meta generate: fn(quote<State>) -> quote<State>) -> int { 42 }
+fn main() -> () { assert(macro(ignore(bounded)) == 42) }
+
+-- @case incompatible_bound_is_checked_on_empty_input compile-fail E0301
+meta fn variant<Element |> Meta::Sum>(value: Element) -> Macro::Variants { quote { Ready } }
+meta fn gather(names: []str, make: fn(str) -> Macro::Variants) -> Macro::Variants {
+    per names as name, quote {} as previous {
+        let generated = make(name)
+        quote { quote[previous] quote[generated] }
+    }
+}
+type sum Event { Start; macro(gather([], variant)) }
+
+-- @case generic_result_may_be_a_quoted_collection run-pass backend=both
+meta fn empty<T>() -> quote<[]T> { quote { [] } }
+quote fn make(meta build: fn() -> quote<[]str>) -> []str { quote[build()] }
+fn main() -> () { assert(len(macro(make(empty))) == 0) }
+
+-- @case outer_specialization_and_matching_names_use_lexical_types run-pass backend=both
+quote fn relay<Element>(value: Element, meta generate: fn(quote<Element>) -> quote<Element>) -> Element {
+    quote[generate(quote(value))]
+}
+fn main() -> () {
+    assert(macro(relay<int>(42, identity)) == 42)
+    assert(macro(relay<str>("x", identity)) == "x")
+}
+
+-- @case generic_example_with_typed_empty_input_requires_the_same_subject compile-fail E0301
+meta fn make<Element>(name: Element) -> Macro::Arms<Element, int> { quote { _ -> 42 } }
+meta fn gather(names: []str, generate: fn(str) -> Macro::Arms<int, int>) -> Macro::Arms<int, int> {
+    per names as name, quote {} as previous {
+        let current = generate(name)
+        quote { quote[previous] quote[current] }
+    }
+}
+fn test(number: int) -> int { match number { macro(gather([], make)); _ -> 0 } }
+
+-- @case empty_typed_forward_to_each_rejects_the_wrong_callback_input compile-fail E0301
+use std/macro
+meta fn bad(value: int) -> Macro::Variants { quote { Wrong } }
+meta fn members(names: []str) -> Macro::Variants { Macro::each(names, bad) }
+type sum Event { Start; macro(members([])) }

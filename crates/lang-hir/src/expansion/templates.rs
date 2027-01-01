@@ -90,9 +90,15 @@ enum Value {
         explicit: bool,
     },
     Generator(Rc<Generator>),
-    NamedGenerator(Rc<Path>),
+    NamedGenerator(Rc<NamedGenerator>),
     StaticFunction(Rc<Path>),
     Fragment(usize),
+}
+
+#[derive(Clone)]
+struct NamedGenerator {
+    path: Path,
+    types: TypeBindings,
 }
 
 #[derive(Clone)]
@@ -273,7 +279,7 @@ pub(super) fn expand(
         if data_callback && let Value::Generator(closure) = &mut value {
             Rc::make_mut(closure).returns_data = true;
         }
-        evaluator.check_input(&parameter.ty, &mut value, span)?;
+        evaluator.check_input(&parameter.ty, &mut value, &types, span)?;
         environment.insert(parameter.name.value.clone(), value);
     }
     let value = evaluator.invoke(definition, environment, types, generated.context)?;
@@ -529,7 +535,11 @@ impl Evaluator<'_> {
             return true;
         }
         if let Some(checker) = &self.file.static_evaluator
-            && let Some(same) = checker.1.same_input(self.file, actual, expected)
+            && let Some(same) = checker.1.same_input(
+                self.file,
+                (&self.file.ast, actual),
+                (&self.file.ast, expected),
+            )
         {
             return same;
         }
@@ -631,6 +641,7 @@ impl Evaluator<'_> {
         &self,
         parameter: &MacroParameterType,
         value: &mut Value,
+        types: &TypeBindings,
         span: Span,
     ) -> Result<()> {
         let valid = match (parameter, value) {
@@ -649,16 +660,13 @@ impl Evaluator<'_> {
                 valid
             }
             (MacroParameterType::Generator { .. }, Value::StaticFunction(_)) => true,
-            (MacroParameterType::Generator { inputs, result, .. }, Value::NamedGenerator(path)) => {
-                let definition = self.resolve(path)?;
-                definition.parameters.len() == inputs.len()
-                    && (self.generic_parameter(*result)
-                        || result_position(&self.file.ast, definition.result)
-                            == result_position(&self.file.ast, *result))
-                    && definition.parameters.iter().zip(inputs).all(|(parameter, expected)| {
-                        matches!(&parameter.ty, MacroParameterType::Input(actual)
-                            if actual.kind == expected.kind && self.compatible_type(actual.ty, expected.ty))
-                    })
+            (
+                MacroParameterType::Generator { inputs, result, .. },
+                Value::NamedGenerator(generator),
+            ) => {
+                let definition = self.resolve(&generator.path)?;
+                let actual = &mut Rc::make_mut(generator).types;
+                self.match_callback(definition, actual, inputs, *result, types)
             }
             _ => false,
         };

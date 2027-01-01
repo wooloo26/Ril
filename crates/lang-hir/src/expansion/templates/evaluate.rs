@@ -1,4 +1,4 @@
-use super::{Environment, Evaluator, Generator, Result, Value, error};
+use super::{Environment, Evaluator, Generator, NamedGenerator, Result, Value, error};
 use lang_source::{
     diag::{Code, Diagnostic},
     span::Span,
@@ -180,8 +180,12 @@ impl<'a> Evaluator<'a> {
                 {
                     return Ok(value.clone());
                 }
-                self.resolve(path)?;
-                Ok(Value::NamedGenerator(Rc::new(path.clone())))
+                let declaration = self.resolve(path)?;
+                let types = self.bind_types(tree, path, declaration, &mut Environment::new())?;
+                Ok(Value::NamedGenerator(Rc::new(NamedGenerator {
+                    path: path.clone(),
+                    types,
+                })))
             }
             Expr::Literal(literal) => match literal.kind {
                 LiteralKind::String => Ok(Value::String(
@@ -651,7 +655,7 @@ impl<'a> Evaluator<'a> {
             Some(Value::StaticFunction(path)) => {
                 return self.static_call(&self.file.ast, path, &values);
             }
-            Some(Value::NamedGenerator(path)) => path.as_ref(),
+            Some(Value::NamedGenerator(generator)) => &generator.path,
             Some(_) => return Err(error(span, "this template input is not a generator")),
             None => path,
         };
@@ -736,9 +740,19 @@ impl<'a> Evaluator<'a> {
             return Err(arity_error());
         }
         let mut local = Environment::new();
-        let types = self.bind_types(tree, path, definition, &mut local)?;
+        let types = if let Some(Value::NamedGenerator(generator)) = binding {
+            local.extend(
+                generator
+                    .types
+                    .iter()
+                    .map(|(name, ty)| (name.clone(), Value::Type(ty.span))),
+            );
+            generator.types.clone()
+        } else {
+            self.bind_types(tree, path, definition, &mut local)?
+        };
         for (parameter, mut value) in definition.parameters.iter().zip(values) {
-            self.check_input(&parameter.ty, &mut value, path.span)?;
+            self.check_input(&parameter.ty, &mut value, &types, path.span)?;
             local.insert(parameter.name.value.clone(), value);
         }
         let scope = self.fresh_context(span)?;

@@ -629,6 +629,30 @@ impl Checker<'_> {
 // Structural expansion checks concrete annotations in the declaration's
 // module. The temporary checker cannot publish a binding, fact or effect.
 impl TypedProgram {
+    /// A callback bound is declared in the template owner's lexical scope.
+    /// A copied declaration has no resolution at its expansion coordinates.
+    pub fn template_type_guard(
+        &self,
+        site: Span,
+        guard: &lang_syntax::syntax::Path,
+        argument: Ty,
+    ) -> bool {
+        let Some(check) = self.hir.template_function(site, guard) else {
+            return false;
+        };
+        let mut checker = Checker::for_static_evaluation(self);
+        let mut env = Env::new(site.file, self.hir.module_scope(site.file));
+        env.ctx.phase = Phase::TypeEval;
+        checker.apply_resolved_static_check(
+            &mut env,
+            check,
+            guard,
+            &GenericValue::Type(argument),
+            site,
+        );
+        checker.diagnostics.is_empty()
+    }
+
     pub fn template_alias_type(
         &self,
         owner: lang_source::span::FileId,

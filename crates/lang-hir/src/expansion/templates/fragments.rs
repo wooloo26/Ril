@@ -42,8 +42,23 @@ impl Evaluator<'_> {
         if position == Some(MacroPosition::MatchArms) {
             return self.arm_contract(fragment, result);
         }
-        if position.is_some() || self.generic_parameter(result) {
+        if position.is_some() {
             return Ok(value);
+        }
+        if self.generic_parameter(result) {
+            let Type::Named(path) = &self.file.ast.ty(result).value else {
+                return Ok(value);
+            };
+            let Some(binding) = path
+                .segments
+                .first()
+                .and_then(|name| self.active.last()?.types.get(&name.name.value))
+            else {
+                return Ok(value);
+            };
+            if super::result_position(&binding.tree, binding.ty).is_some() {
+                return Ok(value);
+            }
         }
         if self.fragments.get(fragment).is_none_or(|pieces| {
             pieces.iter().all(
@@ -65,12 +80,7 @@ impl Evaluator<'_> {
             generated(binding, "macro_result"),
             generated(Kind::Colon, ":"),
         ];
-        pieces.extend(
-            self.file
-                .tokens_in(span)
-                .iter()
-                .map(|&token| Piece::Source(token, context)),
-        );
+        self.signature_type(&self.file.ast, result, self.active.len(), &mut pieces)?;
         pieces.extend([
             generated(Kind::Eq, "="),
             generated(Kind::LBrace, "{"),

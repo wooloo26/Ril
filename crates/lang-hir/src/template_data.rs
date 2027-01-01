@@ -49,7 +49,13 @@ pub enum TemplateArgument<'a> {
 }
 
 pub trait TemplateTypes: Send + Sync {
-    fn same_input(&self, file: &File, actual: TypeId, expected: TypeId) -> Option<bool>;
+    fn same_input(
+        &self,
+        file: &File,
+        actual: (&Ast, TypeId),
+        expected: (&Ast, TypeId),
+    ) -> Option<bool>;
+    fn satisfies_guard(&self, file: &File, argument: (&Ast, TypeId), guard: &Path) -> bool;
     fn accepts_data(
         &self,
         file: &File,

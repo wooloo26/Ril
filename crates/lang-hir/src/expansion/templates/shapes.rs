@@ -275,7 +275,9 @@ impl Evaluator<'_> {
                         }
                     }
                 }
-                Value::NamedGenerator(path) => check.signature(self.resolve(path)?, false)?.0,
+                Value::NamedGenerator(named) => {
+                    check.signature(self.resolve(&named.path)?, false)?.0
+                }
                 _ => continue,
             };
             check
@@ -538,6 +540,32 @@ impl Check<'_, '_> {
             return Ok(Binding::Data);
         };
         let (result, bindings) = self.signature(definition, false)?;
+        // A typed sequence keeps its element contract through a call even
+        // when iteration produces no values for the evaluator to inspect.
+        let mut supplied_types = super::TypeBindings::new();
+        let values = first.into_iter().chain(arguments.iter().map(|argument| {
+            if let Expr::Path(path) = &tree.expr(argument.value).value
+                && let [name] = path.segments.as_slice()
+                && let Some(binding) = scope.get(&name.name.value)
+            {
+                return *binding;
+            }
+            Binding::Data
+        }));
+        for (parameter, supplied) in definition.parameters.iter().zip(values) {
+            if let (MacroParameterType::Input(input), Binding::Input(kind, ty)) =
+                (&parameter.ty, supplied)
+                && input.kind == kind
+                && !definition.generics.is_empty()
+            {
+                self.evaluator.match_callback_type(
+                    input.ty,
+                    ty,
+                    &mut supplied_types,
+                    &super::TypeBindings::new(),
+                );
+            }
+        }
         // Join a callback with the result variable of this particular call.
         // The enclosing list may constrain that variable only after a let.
         for (parameter, argument) in definition
@@ -557,6 +585,23 @@ impl Check<'_, '_> {
                     {
                         Binding::Code(output)
                     } else if let Ok(definition) = self.evaluator.resolve(name) {
+                        if !supplied_types.is_empty()
+                            && let MacroParameterType::Generator { inputs, result, .. } =
+                                &parameter.ty
+                            && !self.evaluator.match_callback(
+                                definition,
+                                &mut super::TypeBindings::new(),
+                                inputs,
+                                *result,
+                                &supplied_types,
+                            )
+                        {
+                            return Err(Diagnostic::error(
+                                Code::E0301,
+                                name.span,
+                                "generator does not match the supplied input types",
+                            ));
+                        }
                         Binding::Code(self.signature(definition, false)?.0)
                     } else {
                         Binding::Data

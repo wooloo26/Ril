@@ -87,7 +87,7 @@ impl Evaluator<'_> {
                     .map(|item| self.argument_contract(item))
                     .collect::<Option<_>>()?,
             ),
-            Value::NamedGenerator(path) => Argument::Named(self.resolve(path).ok()?),
+            Value::NamedGenerator(named) => Argument::Named(self.resolve(&named.path).ok()?),
             Value::Generator(callback) => Argument::Callback(callback.parameters.len()),
             Value::Quoted { ty, .. } => Argument::Quoted(*ty),
             other => Argument::Data(other.data(self.generated.authored).ok()?),
