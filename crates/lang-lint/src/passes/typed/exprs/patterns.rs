@@ -301,7 +301,8 @@ pub(super) fn walk_pattern_with_opts(
         } => {
             walk_pattern_with_opts(ctx, env, *binding, allow_tuple_rest);
         }
-        Pattern::Wildcard
+        Pattern::Macro(_)
+        | Pattern::Wildcard
         | Pattern::Unit
         | Pattern::Binding(..)
         | Pattern::Literal(_)

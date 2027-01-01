@@ -117,6 +117,11 @@ impl Walk<'_> {
                     self.expr(*e);
                 }
             }
+            Pattern::Macro(_) => self.report(
+                Code::E0810,
+                self.ast.pattern(id).span,
+                "expected a fully expanded pattern",
+            ),
             Pattern::Wildcard | Pattern::Unit | Pattern::Literal(_) | Pattern::Rest(None) => {}
         }
     }

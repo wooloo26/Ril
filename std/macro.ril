@@ -13,6 +13,7 @@ pub type sum ShapeKind {
     TupleTypes
     TupleValues
     Type
+    Pattern
 }
 
 -- Read-only structural information about an insertion position.

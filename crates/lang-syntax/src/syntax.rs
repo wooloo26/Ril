@@ -1295,6 +1295,7 @@ impl RecordRest {
 
 #[derive(Clone, Debug)]
 pub enum Pattern {
+    Macro(ExprId),
     Wildcard,
     Unit,
     Binding(Storage, Name),

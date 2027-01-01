@@ -27,7 +27,7 @@ use pkg/parser/state
 use pkg/parser/state::(Angle, Layout, Parser)
 use pkg/parser/ty
 use pkg/spans::Span
-use pkg/token::(IdentKind, Kind, Word)
+use pkg/token::(IdentKind, Kind, Kw, Word)
 
 fn closing_delimiter(kind: Kind) -> ?(Kind, str) {
     match kind {
@@ -223,6 +223,30 @@ fn call() @Parser -> !<MacroExpression, Diagnostic> {
     State::skip_lines()
     ^State::close_delim(")")
     Ok(MacroExpression::Call(path, arguments, body))
+}
+
+pkg fn pattern_ahead() @Parser -> bool {
+    if State::next_text() != "(" {
+        return false
+    }
+    let tokens = Parser::tokens()
+    per Parser::pos() + 1..len(tokens) as index, 0 as depth {
+        match tokens[index]._.kind {
+            Kind::LeftParen -> depth + 1
+            Kind::RightParen -> {
+                if depth == 1 {
+                    let next = index + 1
+                    return State::is_token_kind_at(next, Kind::Pipe) ||
+                        State::is_token_kind_at(next, Kind::Keyword(Kw::If)) ||
+                        State::is_token_kind_at(State::skip_newlines_from(next), Kind::Arrow)
+                }
+                depth - 1
+            }
+            Kind::Eof -> return false
+            _ -> depth
+        }
+    }
+    false
 }
 
 pkg fn insertion(position: MacroPosition, opening: Span, index: Nat) @Parser -> !<(), Diagnostic> {

@@ -9,6 +9,7 @@ use pkg/ast/nodes::(Binding, Expr, Pattern, PatternField, RecordRest, TypeNode)
 use pkg/diag
 use pkg/diag::(Code, Diagnostic)
 use pkg/parser/lookahead
+use pkg/parser/macros
 use pkg/parser/parse_expr
 use pkg/parser/parse_path
 use pkg/parser/state
@@ -263,6 +264,7 @@ fn parse_pattern_atom_ctx(ctx: PatternCtx) @Parser -> !<PatternId, Diagnostic> {
             None -> false
         }
     let kind = match {
+        tok_txt == "macro" && State::next_text() == "(" -> Pattern::Macro(^Macros::expression())
         tok_txt == "_" -> {
             State::bump_span()
             Pattern::Wildcard

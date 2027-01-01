@@ -339,7 +339,7 @@ impl Parser<'_> {
         self.separators();
         let mut arms = Vec::new();
         while !self.is("}") {
-            if self.is("macro") {
+            if self.is("macro") && !self.macro_pattern_ahead() {
                 self.macro_insertion(
                     crate::macro_syntax::MacroPosition::MatchArms,
                     opening,

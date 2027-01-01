@@ -24,6 +24,7 @@ pub enum MacroPosition {
     TupleTypes,
     TupleValues,
     Type,
+    Pattern,
 }
 impl MacroPosition {
     pub fn comma_separated(self) -> bool {
@@ -35,7 +36,7 @@ impl MacroPosition {
 }
 
 /// This order is shared by the static predicate bridge and the HIR shape solver.
-pub const TEMPLATE_SHAPES: [(&str, usize, bool); 11] = [
+pub const TEMPLATE_SHAPES: [(&str, usize, bool); 12] = [
     ("Expression", 1, false),
     ("Statements", 0, true),
     ("MatchArms", 0, true),
@@ -47,6 +48,7 @@ pub const TEMPLATE_SHAPES: [(&str, usize, bool); 11] = [
     ("TupleTypes", 0, true),
     ("TupleValues", 0, true),
     ("Type", 1, false),
+    ("Pattern", 1, false),
 ];
 
 pub type TemplateConstraint = [bool; TEMPLATE_SHAPES.len()];

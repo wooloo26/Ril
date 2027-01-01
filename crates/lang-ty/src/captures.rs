@@ -160,7 +160,8 @@ fn collect_var_pattern_defs(
         } => {
             collect_var_pattern_defs(hir, ast, *binding, inherited_var, out);
         }
-        Pattern::Wildcard
+        Pattern::Macro(_)
+        | Pattern::Wildcard
         | Pattern::Unit
         | Pattern::Literal(_)
         | Pattern::Rest(None)
@@ -232,7 +233,8 @@ fn collect_pattern_defs(hir: &Program, ast: &Ast, pat: PatternId, out: &mut Hash
                 out.insert(id);
             }
         }
-        Pattern::Wildcard
+        Pattern::Macro(_)
+        | Pattern::Wildcard
         | Pattern::Unit
         | Pattern::Literal(_)
         | Pattern::Rest(None)

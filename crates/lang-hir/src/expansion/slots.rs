@@ -23,6 +23,11 @@ impl Tuples {
     pub(super) fn collect(file: &File, positions: &mut BTreeMap<Span, MacroPosition>) -> Self {
         let mut tuples = Self::default();
         let tree = &file.ast;
+        for pattern in tree.patterns() {
+            if let lang_syntax::syntax::Pattern::Macro(expression) = pattern.value {
+                positions.insert(tree.expr(expression).span, MacroPosition::Pattern);
+            }
+        }
         for ty in tree.types_iter() {
             match &ty.value {
                 Type::Macro(expression) => {

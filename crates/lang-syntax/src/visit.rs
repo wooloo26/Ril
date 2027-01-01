@@ -891,6 +891,7 @@ pub fn walk_ty<'ast, V: AstVisitor<'ast> + ?Sized>(v: &mut V, ast: &'ast Ast, id
 
 pub fn walk_pattern<'ast, V: AstVisitor<'ast> + ?Sized>(v: &mut V, ast: &'ast Ast, id: PatternId) {
     match &ast.pattern(id).value {
+        Pattern::Macro(call) => v.visit_expr(ast, *call),
         Pattern::Wildcard
         | Pattern::Unit
         | Pattern::Literal(_)

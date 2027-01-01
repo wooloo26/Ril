@@ -74,6 +74,9 @@ impl Checker<'_> {
             Pattern::Unit => {
                 self.require(env, node.span, &Ty::Unit, &normalized);
             }
+            Pattern::Macro(_) => {
+                self.error(Code::E0810, node.span, "expected a fully expanded pattern");
+            }
             Pattern::Wildcard | Pattern::Rest(None) => {}
             Pattern::Literal(syntax) => {
                 let ty = self.literal_type(env, syntax, Some(&normalized), node.span);

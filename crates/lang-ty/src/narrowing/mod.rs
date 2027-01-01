@@ -484,7 +484,8 @@ impl Checker<'_> {
             } => {
                 self.collect_pattern_def_ids(file, *pattern, out);
             }
-            Pattern::Wildcard
+            Pattern::Macro(_)
+            | Pattern::Wildcard
             | Pattern::Unit
             | Pattern::Literal(_)
             | Pattern::Range { .. }

@@ -163,3 +163,65 @@ type Bad = (macro(broken()), int)
 -- @case single_type_macro_rejects_empty_result compile-fail E0301
 macro fn broken() -> Macro::Type { macro {} }
 type Bad = macro(broken())
+
+-- @case single_type_macro_respects_alias_cycle_detection compile-fail E0313
+macro fn loop_type() -> Macro::Type { macro { Loop } }
+type Loop = macro(loop_type())
+
+-- @case single_pattern_and_whole_arms_are_distinct run-pass backend=both
+macro fn number(meta expected: int) -> Macro::Pattern { macro { expected } }
+macro fn remainder() -> Macro::Arms<int, int> { macro { _ -> 0 } }
+fn classify(input: int) -> int {
+    match input {
+        macro(number(0)) -> 1
+        macro(number(1)) | 2 -> 2
+        macro(remainder())
+    }
+}
+fn main() -> () {
+    assert(classify(0) == 1 && classify(1) == 2)
+    assert(classify(2) == 2 && classify(3) == 0)
+}
+
+-- @case single_pattern_exports_only_an_explicit_binding run-pass backend=both
+macro fn present(meta name: str) -> Macro::Pattern {
+    let binding = Macro::identifier(name)
+    macro { Some(macro[binding]) }
+}
+fn score(input: ?int) -> int {
+    match input {
+        macro(present("number")) if number > 0 -> number
+        _ -> 0
+    }
+}
+fn main() -> () { assert(score(Some(42)) == 42 && score(None) == 0) }
+
+-- @case single_pattern_at_let_site_checks_tuple_bindings run-pass backend=both
+macro fn second(meta name: str) -> Macro::Pattern {
+    let binding = Macro::identifier(name)
+    macro { (_, macro[binding]) }
+}
+fn main() -> () {
+    let macro(second("saved")) = (0, 42)
+    assert(saved == 42)
+}
+
+-- @case single_pattern_forbids_cross_template_implicit_name compile-fail E0810
+macro fn present() -> Macro::Pattern { macro { Some(number) } }
+fn broken(input: ?int) -> int {
+    match input { macro(present()) -> number; _ -> 0 }
+}
+
+-- @case single_pattern_cannot_use_expression_as_pattern compile-fail E0301
+macro fn value() -> int { macro { 1 } }
+fn bad(n: int) -> int { match n { macro(value()) -> 1; _ -> 0 } }
+
+-- @case single_pattern_must_not_extend_its_parent compile-fail E0120
+macro fn extra() -> Macro::Pattern { macro { 0, 1 } }
+fn bad(pair: (int, int)) -> int {
+    match pair { (macro(extra()), _) -> 0; _ -> 1 }
+}
+
+-- @case single_pattern_must_not_be_empty compile-fail E0301
+macro fn empty() -> Macro::Pattern { macro {} }
+fn bad(n: int) -> int { match n { macro(empty()) -> 1; _ -> 0 } }

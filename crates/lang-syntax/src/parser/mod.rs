@@ -80,7 +80,7 @@ pub struct ParseOutput {
     pub diagnostics: Vec<Diagnostic>,
 }
 
-pub use macros::parse_template_slot;
+pub use macros::{parse_template_pattern, parse_template_slot};
 
 fn new_parser<'a>(file: &'a SourceFile, tokens: &'a [Token], kind: FileKind) -> Parser<'a> {
     Parser {

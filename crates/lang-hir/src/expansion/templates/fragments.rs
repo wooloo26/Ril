@@ -119,9 +119,12 @@ impl Evaluator<'_> {
                         kind,
                         spelling,
                         context,
+                        explicit,
                     } => {
                         let origin = self.origin(marker.span, context);
-                        self.explicit_names.insert(origin.authored);
+                        if explicit {
+                            self.explicit_names.insert(origin.authored);
+                        }
                         output.push(Piece::Inserted(
                             kind,
                             spelling.to_string(),

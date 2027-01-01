@@ -118,7 +118,8 @@ impl Analyzer<'_> {
     pub(in crate::check) fn pattern_has_binding(ast: &Ast, id: PatternId) -> bool {
         match &ast.pattern(id).value {
             Pattern::Binding(..) | Pattern::Rest(Some(_)) | Pattern::RangeBind { .. } => true,
-            Pattern::Wildcard
+            Pattern::Macro(_)
+            | Pattern::Wildcard
             | Pattern::Unit
             | Pattern::Literal(_)
             | Pattern::Range { .. }

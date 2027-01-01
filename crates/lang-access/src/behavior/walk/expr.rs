@@ -1043,7 +1043,8 @@ impl<'a> Collector<'a> {
                 let b = *binding;
                 self.walk_pattern_exprs(ctx, b, all_fns);
             }
-            Pattern::Wildcard
+            Pattern::Macro(_)
+            | Pattern::Wildcard
             | Pattern::Unit
             | Pattern::Literal(_)
             | Pattern::Binding(..)

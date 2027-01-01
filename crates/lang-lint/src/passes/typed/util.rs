@@ -501,7 +501,8 @@ pub(super) fn pattern_binds_any_name(ast: &Ast, pat_id: lang_syntax::syntax::Pat
         | Pattern::Typed {
             pattern: binding, ..
         } => pattern_binds_any_name(ast, *binding),
-        Pattern::Wildcard
+        Pattern::Macro(_)
+        | Pattern::Wildcard
         | Pattern::Unit
         | Pattern::Literal(_)
         | Pattern::Range { .. }

@@ -27,6 +27,7 @@ const RECORD_VALUES: usize = 7;
 const TUPLE_TYPES: usize = 8;
 const TUPLE_VALUES: usize = 9;
 const SINGLE_TYPE: usize = 10;
+const SINGLE_PATTERN: usize = 11;
 
 fn category(position: MacroPosition) -> usize {
     match position {
@@ -40,6 +41,7 @@ fn category(position: MacroPosition) -> usize {
         MacroPosition::TupleTypes => TUPLE_TYPES,
         MacroPosition::TupleValues => TUPLE_VALUES,
         MacroPosition::Type => SINGLE_TYPE,
+        MacroPosition::Pattern => SINGLE_PATTERN,
     }
 }
 
@@ -672,6 +674,7 @@ impl Check<'_, '_> {
             shape.allowed[TUPLE_VALUES] = true;
             shape.allowed[TUPLE_TYPES] = true;
             shape.allowed[SINGLE_TYPE] = true;
+            shape.allowed[SINGLE_PATTERN] = true;
             shape
         } else {
             Shape::any()

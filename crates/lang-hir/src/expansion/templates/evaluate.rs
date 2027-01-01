@@ -493,6 +493,7 @@ impl<'a> Evaluator<'a> {
                         kind,
                         spelling: spelling.clone(),
                         context,
+                        explicit: true,
                     });
                 }
                 ("Macro", "identifier", [_]) => {
@@ -525,6 +526,7 @@ impl<'a> Evaluator<'a> {
                         kind: Kind::Ident(IdentKind::Value),
                         spelling: spelling.into(),
                         context,
+                        explicit: false,
                     });
                 }
                 ("Meta", query @ ("sum_tags" | "sum_cases"), [Value::Type(ty)]) => {

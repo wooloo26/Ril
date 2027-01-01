@@ -314,7 +314,8 @@ impl Checker<'_> {
             Pattern::Subset { binding, .. } => {
                 self.collect_pattern_storage_defs(file, *binding, out);
             }
-            Pattern::Wildcard
+            Pattern::Macro(_)
+            | Pattern::Wildcard
             | Pattern::Unit
             | Pattern::Literal(_)
             | Pattern::Range { .. }

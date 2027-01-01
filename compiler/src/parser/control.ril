@@ -258,7 +258,7 @@ fn parse_match_arms_block() @Parser -> new !<[]MatchArm, Diagnostic> {
     let mut arms: []MatchArm = []
     loop @diverge {
         if !State::is_text("}}") {
-            if State::is_text("macro") {
+            if State::is_text("macro") && !Macros::pattern_ahead() {
                 ^Macros::insertion(MacroPosition::MatchArms, opening, len(ref arms))
             } else {
                 Array::push(mut arms, ^parse_match_arm())

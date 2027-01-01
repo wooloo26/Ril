@@ -78,7 +78,78 @@ pub fn parse_template_slot(
     Ok(count)
 }
 
+/// Return only the binding sites of a complete pattern. References in
+/// computed members and range bounds never become caller-visible names.
+pub fn parse_template_pattern(
+    file: &lang_source::span::SourceFile,
+    tokens: &[crate::lexer::Token],
+) -> Result<std::collections::BTreeSet<Span>> {
+    use crate::syntax::Pattern;
+    let mut parser = super::new_parser(file, tokens, super::FileKind::Snippet);
+    parser.skip_lines();
+    parser.pattern(true)?;
+    parser.skip_lines();
+    if !parser.at_kind(Kind::Eof) {
+        return Err(parser.unexpected("expected one complete pattern"));
+    }
+    let mut bindings = std::collections::BTreeSet::new();
+    for node in parser.ast.patterns() {
+        match &node.value {
+            Pattern::Binding(_, name) | Pattern::Rest(Some(name)) | Pattern::TypeBinding(name) => {
+                bindings.insert(name.span);
+            }
+            Pattern::Record { fields, rest } => {
+                bindings.extend(
+                    fields
+                        .iter()
+                        .filter(|field| field.pattern.is_none())
+                        .map(|field| field.name.span),
+                );
+                if let Some(name) = rest.binding() {
+                    bindings.insert(name.span);
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(bindings)
+}
+
 impl Parser<'_> {
+    // A complete call alone supplies arms. A guard or arrow after the
+    // closing parenthesis belongs to an ordinary arm with a macro pattern.
+    pub(super) fn macro_pattern_ahead(&self) -> bool {
+        let mut look = self.lookahead();
+        look.advance();
+        if look.kind() != Some(Kind::LParen) {
+            return false;
+        }
+        let mut depth = 0usize;
+        while let Some(token) = look.current() {
+            match token.kind {
+                Kind::LParen => depth += 1,
+                Kind::RParen => {
+                    depth -= 1;
+                    if depth == 0 {
+                        look.advance();
+                        if matches!(
+                            look.kind(),
+                            Some(Kind::Pipe | Kind::Keyword(crate::lexer::Kw::If))
+                        ) {
+                            return true;
+                        }
+                        look.skip_newlines();
+                        return look.kind() == Some(Kind::Arrow);
+                    }
+                }
+                Kind::Eof => return false,
+                _ => {}
+            }
+            look.advance();
+        }
+        false
+    }
+
     pub(super) fn template_expansion<Item>(
         &mut self,
         mut block: impl FnMut(&mut Self) -> Result<Vec<Item>>,

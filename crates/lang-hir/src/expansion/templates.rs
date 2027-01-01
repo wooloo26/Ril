@@ -51,6 +51,7 @@ enum Value {
         kind: Kind,
         spelling: Rc<str>,
         context: usize,
+        explicit: bool,
     },
     Generator(Rc<Generator>),
     NamedGenerator(Rc<Path>),
@@ -172,6 +173,16 @@ pub(super) fn expand(
         Some(MacroPosition::Declarations | MacroPosition::Statements)
     ) {
         evaluator.write_items(writer, fragment, call.path.span)?;
+    } else if position == Some(MacroPosition::Pattern) {
+        let mut pending = Writer::default();
+        evaluator.write(&mut pending, fragment)?;
+        pending.write_pattern(
+            writer,
+            file,
+            call.path.span,
+            &evaluator.explicit_names,
+            generated,
+        )?;
     } else {
         evaluator.write(writer, fragment)?;
     }
@@ -202,6 +213,7 @@ pub(super) fn result_position(tree: &Ast, result: TypeId) -> Option<MacroPositio
         "TupleTypes" => Some(MacroPosition::TupleTypes),
         "TupleValues" => Some(MacroPosition::TupleValues),
         "Type" => Some(MacroPosition::Type),
+        "Pattern" => Some(MacroPosition::Pattern),
         _ => None,
     }
 }

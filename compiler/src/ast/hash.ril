@@ -1297,6 +1297,10 @@ mut fn hash_pat(via ast: Ast, mut h: Hasher, id: PatternId) -> () {
     let node = Arena::pattern(ast, id)
     mix_span(mut h, node._.span)
     match node._.value {
+        Pattern::Macro(call) -> {
+            mix(mut h, 18)
+            hash_expr(ast, mut h, call)
+        }
         Pattern::Wildcard -> mix(mut h, 1)
         Pattern::Unit -> mix(mut h, 2)
         Pattern::Binding(st, n) -> {
@@ -1415,6 +1419,7 @@ pub fn hash_ast(via ast: Ast, source: SourceFile, tokens: []Token) -> str {
             MacroPosition::TupleTypes -> 8
             MacroPosition::TupleValues -> 9
             MacroPosition::Type -> 10
+            MacroPosition::Pattern -> 11
         })
         mix_span(mut h, insertion.opening)
         mix(mut h, insertion.index)

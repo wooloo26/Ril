@@ -313,6 +313,49 @@ impl Writer {
         }
     }
 
+    /// The pattern can export only explicit binding sites. References in
+    /// the same pattern retain their original lexical context.
+    pub(super) fn write_pattern(
+        mut self,
+        writer: &mut Self,
+        file: &File,
+        call: Span,
+        explicit: &std::collections::BTreeSet<Span>,
+        generated: Origin,
+    ) -> Result<(), Diagnostic> {
+        use lang_source::diag::Code;
+        self.push(Kind::Eof, "", false, generated);
+        let source = SourceFile::from_bytes(file.id, file.path.clone(), self.text.as_bytes())?;
+        for token in &mut self.tokens {
+            token.span.file = file.id;
+        }
+        let bindings = lang_syntax::parser::parse_template_pattern(&source, &self.tokens).map_err(
+            |mut diagnostic| {
+                diagnostic.project_spans(|_| call);
+                diagnostic
+            },
+        )?;
+        let context = file.origin(call).context;
+        writer.punctuation(Kind::LParen, generated);
+        for (token, mut origin) in self.tokens.iter().zip(self.origins) {
+            if bindings.contains(&token.span) {
+                if !explicit.contains(&origin.authored) {
+                    return Err(Diagnostic::error(
+                        Code::E0810,
+                        call,
+                        "a generated pattern binding requires an explicit identifier",
+                    ));
+                }
+                origin.context = context;
+            }
+            if token.kind != Kind::Eof {
+                writer.push(token.kind, token.text(&source), token.tight_left, origin);
+            }
+        }
+        writer.punctuation(Kind::RParen, generated);
+        Ok(())
+    }
+
     /// Parse the generated fragment on its own. Delimiters used to validate
     /// a list do not belong to the output. A type takes one grouped slot.
     pub(super) fn write_slot(

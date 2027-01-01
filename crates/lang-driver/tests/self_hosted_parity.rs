@@ -262,6 +262,7 @@ impl<'source> AstHasher<'source> {
                 MacroPosition::TupleTypes => 8,
                 MacroPosition::TupleValues => 9,
                 MacroPosition::Type => 10,
+                MacroPosition::Pattern => 11,
             });
             self.mix_span(insertion.opening);
             self.mix(insertion.index);
@@ -1560,6 +1561,10 @@ impl<'source> AstHasher<'source> {
                 self.mix(16);
                 self.hash_ty(ast, *t);
             }
+            Pattern::Macro(call) => {
+                self.mix(18);
+                self.hash_expr(ast, *call);
+            }
             Pattern::TypeBinding(n) => {
                 self.mix(17);
                 self.mix_name(n);
@@ -1700,6 +1705,10 @@ fn language_entries() -> Vec<(String, FileKind, Vec<u8>)> {
              fn pair() -> Pair { (macro(items()),) }",
         ),
         ("invalid_record_splice", "type Invalid = .{ macro[fields] }"),
+        (
+            "macro_pattern_or_arm",
+            "fn test(n: int) -> int { match n { macro(first()) if true -> 1; macro(second()) | 3 -> 2; macro(rest()) } }",
+        ),
         (
             "invalid_variant_splice",
             "type sum Unknown { macro[names] }",

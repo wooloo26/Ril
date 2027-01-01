@@ -1255,7 +1255,7 @@ impl<'a> TirLowerer<'a> {
                 inclusive: *inclusive,
             },
             Pattern::Rest(name) => TirPat::Rest(name.as_ref().and_then(|n| self.resolve(n.span))),
-            Pattern::Type(_) | Pattern::TypeBinding(_) => TirPat::Wildcard,
+            Pattern::Macro(_) | Pattern::Type(_) | Pattern::TypeBinding(_) => TirPat::Wildcard,
         };
 
         let tid = self.push_pat(TirPatNode { kind, ty, span });

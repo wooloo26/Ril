@@ -322,6 +322,7 @@ pub type sum MacroPosition {
     TupleTypes
     TupleValues
     Type
+    Pattern
 }
 
 pub type MacroInsertion = .{
@@ -547,4 +548,5 @@ pub type sum Pattern {
     Typed(PatternId, TypeId)
     TypePat(TypeId)
     TypeBinding(Name)
+    Macro(ExprId)
 }
