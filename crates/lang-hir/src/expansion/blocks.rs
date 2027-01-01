@@ -19,7 +19,7 @@ use lang_syntax::{
 pub(super) struct Block<'a> {
     name: &'a str,
     ty: Span,
-    input: &'a TokenGroup,
+    input: Span,
 }
 
 impl<'a> Block<'a> {
@@ -60,57 +60,73 @@ impl<'a> Block<'a> {
         Ok(Self {
             name: &parameter.name.value,
             ty: file.ast.ty(*result).span,
-            input,
+            input: input.span(),
         })
     }
 
-    pub(super) fn insert(
-        &self,
+    pub(super) fn expression(name: &'a str, ty: Span, input: Span) -> Self {
+        Self { name, ty, input }
+    }
+
+    pub(super) fn name(&self) -> &str {
+        self.name
+    }
+
+    pub(super) fn insert_all(
+        blocks: &[Self],
         writer: &mut Writer,
         file: &File,
         template: &TokenGroup,
         generated: Origin,
     ) -> Result<(), Diagnostic> {
         let tree = parse_block(file, template)?;
-        let mut uses = Uses {
-            file,
-            name: self.name,
-            positions: Vec::new(),
-            count: 0,
-            barrier: false,
-            error: None,
-        };
-        uses.visit_ast(&tree);
-        if let Some(error) = uses.error {
-            return Err(error);
-        }
-        uses.positions.sort_unstable_by_key(|span| span.start);
-        let mut cursor = template.span().start;
-        let emit = |writer: &mut Writer, start, end| {
+        let mut insertions = Vec::new();
+        let emit = |writer: &mut Writer, span| {
             writer.fragment(
                 file,
-                Span::new(file.id, start, end),
+                span,
                 generated.context,
                 generated.invocation.unwrap_or(generated.authored),
             );
         };
-        for position in uses.positions {
-            emit(writer, cursor, position.start);
+        for block in blocks {
+            let mut uses = Uses {
+                file,
+                name: block.name,
+                positions: Vec::new(),
+                count: 0,
+                barrier: false,
+                error: None,
+            };
+            uses.visit_ast(&tree);
+            if let Some(error) = uses.error {
+                return Err(error);
+            }
+            for position in uses.positions {
+                insertions.push((position, block));
+            }
+        }
+        insertions.sort_unstable_by_key(|(position, _)| position.start);
+        let mut cursor = template.span().start;
+        for (position, block) in insertions {
+            emit(writer, Span::new(file.id, cursor, position.start));
             writer.punctuation(Kind::LBrace, generated);
             writer.punctuation(Kind::Keyword(Kw::Let), generated);
             writer.binding("macro_block_value", generated);
             writer.punctuation(Kind::Colon, generated);
-            emit(writer, self.ty.start, self.ty.end);
+            emit(writer, block.ty);
             writer.punctuation(Kind::Eq, generated);
-            for &token in file.tokens_in(self.input.span()) {
+            writer.punctuation(Kind::LParen, generated);
+            for &token in file.tokens_in(block.input) {
                 writer.copy(file, token);
             }
+            writer.punctuation(Kind::RParen, generated);
             writer.punctuation(Kind::Semi, generated);
             writer.binding("macro_block_value", generated);
             writer.punctuation(Kind::RBrace, generated);
             cursor = position.end;
         }
-        emit(writer, cursor, template.span().end);
+        emit(writer, Span::new(file.id, cursor, template.span().end));
         Ok(())
     }
 }

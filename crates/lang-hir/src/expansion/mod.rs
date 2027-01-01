@@ -1,6 +1,7 @@
 //! Structural expansion between source parsing and name resolution. The
 //! immutable parsed file remains available to source tools and interfaces.
 mod blocks;
+mod body;
 pub(crate) mod domain;
 pub(crate) mod imports;
 pub(crate) mod libraries;
@@ -257,17 +258,25 @@ fn expand_call(
         ));
     }
     writer.punctuation(Kind::LBrace, generated);
-    let block = call
-        .body
-        .as_ref()
-        .map(|body| {
-            let parameter = definition.parameters.last().ok_or_else(|| {
-                Diagnostic::error(Code::E0301, body.span(), "unexpected macro body")
-            })?;
-            blocks::Block::bind(file, parameter, body)
-        })
-        .transpose()?;
-    let bindings = arguments(definition, call, block.is_some())?;
+    let mut selected = None;
+    let mut block = None;
+    if let Some(input) = &call.body {
+        let parameter = definition
+            .parameters
+            .last()
+            .ok_or_else(|| Diagnostic::error(Code::E0301, input.span(), "unexpected macro body"))?;
+        if body::is_structured(file, parameter) {
+            selected = Some(body::Body::select(
+                file,
+                parameter,
+                &definition.body,
+                input,
+            )?);
+        } else {
+            block = Some(blocks::Block::bind(file, parameter, input)?);
+        }
+    }
+    let bindings = arguments(definition, call, call.body.is_some())?;
     for &(parameter, input) in &bindings {
         let MacroParameterType::Input(ty) = &parameter.ty else {
             continue;
@@ -317,6 +326,9 @@ fn expand_call(
         writer.punctuation(Kind::RParen, generated);
         writer.punctuation(Kind::Semi, generated);
     }
+    if let Some(body) = &selected {
+        body.bind_values(writer, file, generated);
+    }
     for observation in observations {
         observation.bind(writer, file, &bindings, generated)?;
     }
@@ -342,27 +354,34 @@ fn expand_call(
         invocation,
     )?;
     writer.punctuation(Kind::Eq, generated);
-    match (template, block) {
-        (Some(template), Some(block)) => block.insert(writer, file, template, generated)?,
-        (Some(template), None) if !computed => {
-            writer.fragment(file, template.span(), context, invocation);
-        }
-        (_, None) => templates::expand(
-            writer,
-            file,
-            call,
-            definition,
-            position,
-            generated,
-            remaining,
-            next_context,
-        )?,
-        _ => {
-            return Err(Diagnostic::error(
-                Code::E0810,
-                span,
-                "expected a template for an inline block",
-            ));
+    if let Some(body) = selected {
+        blocks::Block::insert_all(&body.blocks, writer, file, body.template, generated)?;
+    } else {
+        match (template, block) {
+            (Some(template), Some(block)) => {
+                blocks::Block::insert_all(&[block], writer, file, template, generated)?;
+            }
+
+            (Some(template), None) if !computed => {
+                writer.fragment(file, template.span(), context, invocation);
+            }
+            (_, None) => templates::expand(
+                writer,
+                file,
+                call,
+                definition,
+                position,
+                generated,
+                remaining,
+                next_context,
+            )?,
+            _ => {
+                return Err(Diagnostic::error(
+                    Code::E0810,
+                    span,
+                    "expected a template for an inline block",
+                ));
+            }
         }
     }
     writer.punctuation(Kind::Semi, generated);
@@ -487,5 +506,6 @@ pub(super) fn expand(file: &mut File, program: &crate::Program) -> Result<(), Di
             writer.copy(file, token);
         }
         writer.finish(file)?;
+        domain::expand(file, program.target)?;
     }
 }

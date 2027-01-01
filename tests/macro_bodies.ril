@@ -1,0 +1,118 @@
+-- @suite macro_bodies
+-- @default_stage access
+
+-- @prelude
+use std/test::assert
+
+-- @case fallback_honors_explicit_inline_contract run-pass backend=both
+macro fn fallback(body: Macro::Body) -> int {
+    match body {
+        macro { {let hit: ?int} else macro[let miss: int] } ->
+            macro { hit ?? macro[miss] }
+        _ -> Meta::compile_error("expected hit and fallback")
+    }
+}
+fn resolve(cache: ?int, other: ?int) -> ?int {
+    Some(macro(fallback { {cache} else macro[^other] }))
+}
+fn main() -> () {
+    assert(resolve(Some(7), None) == Some(7))
+    assert(resolve(None, Some(8)) == Some(8))
+    assert(resolve(None, None) == None)
+}
+
+-- @case structured_log_with_strict_and_inline_inputs run-pass backend=both
+macro fn event(enabled: bool, body: Macro::Body) -> ?str {
+    match body {
+        macro {
+            name = {let name: str}
+            detail = macro[let detail: str]
+        } -> macro {
+            if enabled {
+                let text = macro[detail]
+                Some("{name} {text}")
+            } else {
+                None
+            }
+        }
+        _ -> Meta::compile_error("invalid event")
+    }
+}
+fn describe(enabled: bool, message: ?str) -> ?(?str) {
+    Some(macro(event(enabled) {
+        name = {"sync"}
+        detail = macro[^message]
+    }))
+}
+fn main() -> () {
+    assert(describe(false, None) == Some(None))
+    assert(describe(true, Some("ok")) == Some(Some("sync ok")))
+    assert(describe(true, None) == None)
+}
+
+-- @case nested_groups_and_caller_scope run-pass backend=both
+macro fn choose(body: Macro::Body) -> int {
+    match body {
+        macro { when ({let flag: bool}) then macro[let first: int] else macro[let second: int] } ->
+            macro {
+                let value = 100
+                if flag { value + macro[first] } else { macro[second] }
+            }
+        _ -> Meta::compile_error("invalid selection")
+    }
+}
+fn main() -> () {
+    let value = 2
+    var trace = 0
+    let result = macro(choose {
+        when ({false}) then macro[{ trace += 1; value }] else macro[value]
+    })
+    assert(result == 2 && trace == 0)
+}
+
+-- @case two_value_holes_bind_in_input_order run-pass backend=both
+macro fn operands(body: Macro::Body) -> (int, int) {
+    match body {
+        macro { {let left: int} and {let right: int} } -> macro { (right, left) }
+        _ -> Meta::compile_error("expected two values")
+    }
+}
+mut fn step(mut trace: []int, number: int) -> int {
+    Array::push(mut trace, number)
+    len(ref trace)
+}
+fn main() -> () {
+    let mut trace: []int = []
+    let answer = macro(operands {
+        {step(mut trace, 7)} and {step(mut trace, 8)}
+    })
+    assert(answer == (2, 1) && trace == [7, 8])
+}
+
+-- @case mismatched_body_does_not_grant_inline_access compile-fail E0832
+macro fn required(body: Macro::Body) -> int {
+    match body {
+        macro { macro[let input: int] } -> macro { macro[input] }
+        _ -> Meta::compile_error("expected inline input")
+    }
+}
+fn main() -> () { let _ = macro(required { {4} }) }
+
+-- @case duplicated_inline_expression_rejected compile-fail E0549
+macro fn duplicate(body: Macro::Body) -> int {
+    match body {
+        macro { macro[let input: int] } -> macro { macro[input] + macro[input] }
+        _ -> Meta::compile_error("expected inline input")
+    }
+}
+fn main() -> () { let _ = macro(duplicate { macro[4] }) }
+
+-- @case invalid_value_type_does_not_reselect_pattern compile-fail E0301
+macro fn number(body: Macro::Body) -> int {
+    match body {
+        macro { {let value: int} } -> macro { value }
+        macro { {let value: bool} } -> macro { 2 }
+        _ -> Meta::compile_error("expected number")
+    }
+}
+fn main() -> () { let _ = macro(number { {false} }) }
