@@ -1,0 +1,12 @@
+-- Shared signatures inherit the symbol prefix and linkage of each codec's FFI block.
+use std/sys
+
+pkg quote fn operations() -> Macro::ForeignFunctions {
+    fn finish(handle: U64) @io -> I32
+
+    mut fn drain(handle: U64, mut out_buf: Sys::Buffer<U8>) @io -> I32
+
+    mut fn last_error(mut out_buf: Sys::Buffer<U8>) @io -> I32
+
+    fn destroy(handle: U64) @io -> I32
+}

@@ -5,35 +5,41 @@
 -- (`http/wire`, `http/mime`, `http/sse`, `http/client`, `http/server`, `http/ws`) are imported
 -- directly on demand.
 
+use std/macro
 use std/number_text
 use tls
 
+type MethodEntry = .{ variant: str, token: str }
+
+meta fn standard_methods() -> []MethodEntry {
+    [
+        .{ variant: "Get", token: "GET" },
+        .{ variant: "Head", token: "HEAD" },
+        .{ variant: "Post", token: "POST" },
+        .{ variant: "Put", token: "PUT" },
+        .{ variant: "Delete", token: "DELETE" },
+        .{ variant: "Patch", token: "PATCH" },
+        .{ variant: "Options", token: "OPTIONS" },
+        .{ variant: "Connect", token: "CONNECT" },
+        .{ variant: "Trace", token: "TRACE" },
+    ]
+}
+
 -- HTTP request method.
 pub type sum Method {
-    Get
-    Head
-    Post
-    Put
-    Delete
-    Patch
-    Options
-    Connect
-    Trace
+    macro(Macro::each(standard_methods(), \entry -> quote {
+        quote[Macro::identifier(entry.variant)]
+    }))
     Custom(str)
 }
 
 -- Returns the canonical wire token for `method`.
 pub fn method_as_str(method: Method) -> str {
     match method {
-        Method::Get -> "GET"
-        Method::Head -> "HEAD"
-        Method::Post -> "POST"
-        Method::Put -> "PUT"
-        Method::Delete -> "DELETE"
-        Method::Patch -> "PATCH"
-        Method::Options -> "OPTIONS"
-        Method::Connect -> "CONNECT"
-        Method::Trace -> "TRACE"
+        macro(Macro::each(standard_methods(), \entry -> {
+            let token = entry.token
+            quote { Method::quote[Macro::identifier(entry.variant)] -> token }
+        }))
         Method::Custom(s) -> s
     }
 }
@@ -44,15 +50,10 @@ pub fn method_from_str(token: str) -> !<Method, Error> {
         return Err(Error::InvalidMethod(token))
     }
     Ok(match token {
-        "GET" -> Method::Get
-        "HEAD" -> Method::Head
-        "POST" -> Method::Post
-        "PUT" -> Method::Put
-        "DELETE" -> Method::Delete
-        "PATCH" -> Method::Patch
-        "OPTIONS" -> Method::Options
-        "CONNECT" -> Method::Connect
-        "TRACE" -> Method::Trace
+        macro(Macro::each(standard_methods(), \entry -> {
+            let name = entry.token
+            quote { name -> Method::quote[Macro::identifier(entry.variant)] }
+        }))
         other -> Method::Custom(other)
     })
 }

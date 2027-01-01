@@ -12,6 +12,33 @@ use http/ws
 use tls
 
 meta[Test::Case]
+fn http_methods_preserve_tokens_and_validate_extensions() -> () {
+    let methods = [
+        ("GET", Http::Method::Get),
+        ("HEAD", Http::Method::Head),
+        ("POST", Http::Method::Post),
+        ("PUT", Http::Method::Put),
+        ("DELETE", Http::Method::Delete),
+        ("PATCH", Http::Method::Patch),
+        ("OPTIONS", Http::Method::Options),
+        ("CONNECT", Http::Method::Connect),
+        ("TRACE", Http::Method::Trace),
+        ("get", Http::Method::Custom("get")),
+        ("M-SEARCH", Http::Method::Custom("M-SEARCH")),
+    ]
+    per methods as (name, method) {
+        Test::assert_eq(Test::expect_ok(Http::method_from_str(name)), method)
+        Test::assert_eq(Http::method_as_str(method), name)
+    }
+    per ["", "GET ", "M/TEST"] as invalid {
+        Test::assert_eq(
+            Test::expect_err(Http::method_from_str(invalid)),
+            Http::Error::InvalidMethod(invalid),
+        )
+    }
+}
+
+meta[Test::Case]
 fn http_core_url_headers_and_wire_codec() -> () {
     let u1 = Test::expect_ok(Http::parse_url("https://api.example.com/v1/chat?stream=1#top"))
     Test::assert_eq(u1._.scheme, "https")

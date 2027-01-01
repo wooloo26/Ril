@@ -20,7 +20,7 @@ pub linear type(sub) nom Decoder(.{
 })
 
 sub Bridge {
-    use std/sys
+    use pkg/stream
 
     @no(Effect::Managed)
 
@@ -29,13 +29,7 @@ sub Bridge {
 
         fn create_decoder() @io -> U64
 
-        fn finish(handle: U64) @io -> I32
-
-        mut fn drain(handle: U64, mut out_buf: Sys::Buffer<U8>) @io -> I32
-
-        mut fn last_error(mut out_buf: Sys::Buffer<U8>) @io -> I32
-
-        fn destroy(handle: U64) @io -> I32
+        macro(Stream::operations())
     }
 }
 
