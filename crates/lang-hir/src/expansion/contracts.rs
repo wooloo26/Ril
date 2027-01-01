@@ -368,6 +368,12 @@ pub(super) fn generator(
 }
 
 impl File {
+    /// Only the preliminary checker needs to inspect unresolved calls.
+    /// No input from this pass contributes facts to a published program.
+    pub fn probing_template_inputs(&self) -> bool {
+        self.probe_template_inputs
+    }
+
     /// Use the ordinary function checker to verify templates whose body
     /// does not depend on expansion. Preserve every authored coordinate.
     /// Only this provisional file receives the function declarations.
@@ -458,13 +464,14 @@ impl File {
             markers.extend(omitted);
             contracts.push(node.span);
         }
+        let mut candidate = self.clone();
+        candidate.probe_template_inputs = true;
         if contracts.is_empty() {
-            return Ok((self.clone(), contracts));
+            return Ok((candidate, contracts));
         }
         let mut tokens = self.tokens().to_vec();
         tokens.retain(|token| !markers.contains(&token.span));
         let ast = lang_syntax::parser::parse(self.source(), &tokens, self.kind)?;
-        let mut candidate = self.clone();
         candidate.ast = std::sync::Arc::new(ast);
         candidate.tokens = std::sync::Arc::new(tokens);
         Ok((candidate, contracts))

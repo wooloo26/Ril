@@ -177,6 +177,13 @@ pub(super) fn prepare(
                             .into_iter()
                             .map(|argument| match argument {
                                 TemplateInput::Data(data) => Ok(to_static(data)),
+                                TemplateInput::Inferred(view,invocation) => {
+                                    let contract=program.observed_input_type(view.authored(call.file))
+                                        .ok_or_else(||Diagnostic::error(Code::E0344,invocation,
+                                            "cannot infer the observed input's type before expansion")
+                                            .with_label(site,"the static helper requires a concrete type"))?;
+                                    Ok(Value::Observation(view,Some(Arc::new(contract))))
+                                }
                                 TemplateInput::Quoted(ty, view) => {
                                     // The contract belongs to the original input, even when
                                     // another generator shadows a type parameter of its own.

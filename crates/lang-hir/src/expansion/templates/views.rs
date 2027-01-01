@@ -61,7 +61,7 @@ impl Evaluator<'_> {
 }
 
 impl ExpressionView {
-    fn authored(self, file: &File) -> Span {
+    pub fn authored(self, file: &File) -> Span {
         file.origin(file.ast.expr(file.forwarded_input(self.0)).span)
             .authored
     }

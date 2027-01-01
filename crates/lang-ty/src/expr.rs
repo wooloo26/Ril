@@ -728,7 +728,20 @@ impl Checker<'_> {
                 self.check_tail_jump(env, id, target, args, span);
                 Ty::Never
             }
-            Expr::Macro(_) => Ty::Unknown,
+            Expr::Macro(call) => {
+                // If expansion is waiting on the type of an input, infer it
+                // in the user's lexical environment. Never evaluate that input.
+                if self.hir.file(env.ctx.file).probing_template_inputs()
+                    && let lang_syntax::macro_syntax::MacroExpression::Call(call) = call.as_ref()
+                {
+                    for input in &call.arguments {
+                        let mut child = env.clone();
+                        child.flags.observing_input = true;
+                        self.expr(&mut child, input.argument.value, None);
+                    }
+                }
+                Ty::Unknown
+            }
             Expr::Hole => {
                 self.record_hole_probe(env, span, ctx.expected, ctx.check_tail);
                 Ty::Never

@@ -623,6 +623,7 @@ pub struct File {
     original: Option<Arc<File>>,
     expansion_budget: u64,
     expansion_failed: bool,
+    probe_template_inputs: bool,
     pub(crate) template_constraints:
         Arc<BTreeMap<Span, lang_syntax::macro_syntax::TemplateConstraint>>,
     static_evaluator: Option<template_data::StaticEvaluator>,
@@ -651,6 +652,7 @@ impl File {
             original: None,
             expansion_budget: lang_source::DEFAULT_STATIC_BUDGET,
             expansion_failed: false,
+            probe_template_inputs: false,
             template_constraints: Arc::default(),
             static_evaluator: None,
             domain_planner: None,

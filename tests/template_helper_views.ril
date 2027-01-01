@@ -126,7 +126,7 @@ meta fn inner<T>(value: quote<T>) -> quote<int> { quote(1) }
 quote fn outer<T>(value: quote<T>) -> int { quote[inner<str>(value)] }
 fn run() -> int { macro(outer<int>(quote(42))) }
 
--- @case observer_that_needs_a_type_before_expansion compile-fail E0344
+-- @case infer_an_observed_type_before_expansion run-pass backend=both
 meta fn describe<T>(value: quote<T>) -> str {
     if <T> == <int> { value.view.source } else { "different type" }
 }
@@ -134,8 +134,20 @@ meta fn label<T>(value: quote<T>) -> quote<str> {
     let text = describe(value)
     quote(text)
 }
-fn run() -> str { macro(label(quote(42))) }
---                      ^ E0344
+fn main() -> () {
+    assert(macro(label(quote(42))) == "42")
+    assert(macro(label(quote(false))) == "different type")
+    let number = 7
+    assert(macro(label(quote(number))) == "number")
+}
+
+-- @case an_unconstrained_quoted_element_still_needs_type_evidence compile-fail E0344
+meta fn describe<T>(value: quote<T>) -> str { value.view.source }
+meta fn label<T>(value: quote<T>) -> quote<str> {
+    let text = describe(value)
+    quote(text)
+}
+fn run() -> str { macro(label(quote([]))) }
 
 -- @case passing_a_quote_to_a_record_parameter_does_not_project_it compile-fail E0301
 type Descriptor = .{ view: .{ source: str } }

@@ -25,6 +25,7 @@ pub struct ExpressionView(pub(crate) ExprId);
 pub enum TemplateInput {
     Data(TemplateData),
     Quoted(TypeId, ExpressionView),
+    Inferred(ExpressionView, Span),
 }
 
 pub type TemplateTypeBindings<'a> = BTreeMap<&'a str, (&'a Ast, TypeId)>;

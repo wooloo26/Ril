@@ -612,6 +612,13 @@ impl Walk<'_> {
                     );
                 }
             }
+            Expr::Macro(call) if self.program.file(node.span.file).probing_template_inputs() => {
+                if let lang_syntax::macro_syntax::MacroExpression::Call(call) = call.as_ref() {
+                    for input in &call.arguments {
+                        self.expr(input.argument.value);
+                    }
+                }
+            }
             Expr::Macro(_) if !self.program.file(node.span.file).expansion_failed => self.report(
                 Code::E0810,
                 node.span,

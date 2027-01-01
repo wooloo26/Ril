@@ -120,17 +120,13 @@ impl Evaluator<'_> {
                 if self.generic_parameter(*ty)
                     && self.active.first().is_none_or(|root| root.types.is_empty())
                 {
-                    return Err(Diagnostic::error(
-                        Code::E0344,
+                    inputs.push(TemplateInput::Inferred(
+                        ExpressionView(*expression),
                         self.site,
-                        "supply the template type argument for this quoted input",
-                    )
-                    .with_label(
-                        path.span,
-                        "this static helper needs the type before expansion",
                     ));
+                } else {
+                    inputs.push(TemplateInput::Quoted(*ty, ExpressionView(*expression)));
                 }
-                inputs.push(TemplateInput::Quoted(*ty, ExpressionView(*expression)));
                 has_views = true;
             } else {
                 inputs.push(TemplateInput::Data(input.data(path.span)?));

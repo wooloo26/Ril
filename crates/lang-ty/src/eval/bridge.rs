@@ -768,6 +768,24 @@ impl TypedProgram {
         checker.diagnostics.is_empty()
     }
 
+    /// Use only a fully determined type. Returning a provisional inference
+    /// variable would leak its checker-local identity into another session.
+    pub fn observed_input_type(&self, span: Span) -> Option<Ty> {
+        let ty = self.types.get(&span)?;
+        if crate::subst::any_ty(ty, &mut |ty| {
+            matches!(
+                ty,
+                Ty::Unknown | Ty::Infer(_) | Ty::Param(_) | Ty::Projection(..) | Ty::Computed(_)
+            )
+        }) {
+            return None;
+        }
+        Some(match ty {
+            Ty::Literal(value) => Ty::literal_base(value),
+            _ => ty.clone(),
+        })
+    }
+
     pub fn template_alias_type(
         &self,
         owner: lang_source::span::FileId,
