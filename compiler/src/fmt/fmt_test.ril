@@ -73,6 +73,17 @@ fn preserves_macro_insertions_between_list_members() -> () {
 }
 
 meta[Test::Case]
+fn preserves_macro_static_range_and_contract_boundaries() -> () {
+    let source = lines([
+        "type Byte = 0..(macro(bits {{ integer shift_left 1 8 }}))",
+        "fn check(number: int) -> int where macro(bits {{ integer and {{number}} 7 }}) == 0 {{",
+        "    number",
+        "}}",
+    ])
+    Test::assert_eq(fmt_idempotent(source), source)
+}
+
+meta[Test::Case]
 fn preserves_strings_tight_nominals_and_operators() -> () {
     let strings_src = lines([
         "fn demo(msg: str = \"hello\") -> str {{",

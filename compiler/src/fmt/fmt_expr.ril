@@ -350,7 +350,8 @@ fn print_type_range_bound(id: ExprId) @Fmt -> DocId {
         return doc
     }
     match spanned._.value {
-        Expr::Binary(..) -> Context::concat([Context::text("("), doc, Context::text(")")])
+        Expr::Binary(..) | Expr::Macro(_) ->
+            Context::concat([Context::text("("), doc, Context::text(")")])
         _ -> doc
     }
 }

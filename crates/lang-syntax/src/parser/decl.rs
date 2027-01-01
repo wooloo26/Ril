@@ -708,6 +708,7 @@ impl Parser<'_> {
 
     fn is_where_proof_start(&self) -> bool {
         if self.is("->")
+            || (self.is("macro") && self.next_text() == "(")
             || self.is("recur")
             || self.is("\\")
             || self.is("(")

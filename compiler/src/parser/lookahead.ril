@@ -275,7 +275,9 @@ pkg fn paren_starts_lambda() @Parser -> bool {
 -- Reports whether the current token starts a proof/invariant entry in a `where` clause
 -- (as opposed to a local helper declaration or block/effect delimiter).
 pkg fn is_where_proof_start() @Parser -> bool {
-    if State::is_text("->") || State::is_text("recur") || State::is_text("\\") ||
+    if State::is_text("->") || (State::is_text("macro") && State::next_text() == "(") ||
+        State::is_text("recur") ||
+        State::is_text("\\") ||
         State::is_text("(") ||
         State::is_text("-") ||
         State::is_text("!") ||

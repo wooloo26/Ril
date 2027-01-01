@@ -1711,6 +1711,13 @@ fn language_entries() -> Vec<(String, FileKind, Vec<u8>)> {
     let mut entries = Vec::new();
     for (name, source) in [
         (
+            "macro_static_contracts",
+            "fn check(number: int) -> int where macro(bits { integer and {number} 7 }) == 0 { number }\n\
+             type Word<size: int> = [size]U8\n\
+             type Wide = Word<{macro(bits { integer shift_left 1 5 })}>\n\
+             type Byte = 0..(macro(bits { integer shift_left 1 8 }))",
+        ),
+        (
             "macro_insertions",
             "type sum State { Idle; macro(enter()); macro(exit()); Done }\n\
              fn name(value: State) -> str { match value { macro(names<State>()) } }\n\
