@@ -447,6 +447,7 @@ struct ClosureModes {
 
 struct Analyzer<'a> {
     program: &'a TypedProgram,
+    match_instances: Vec<&'a ty::SpecializedMatchArm>,
     imports: &'a super::ImportedAccess,
     no: lang_source::target::NoProfile,
     tainted_defs: &'a BTreeSet<DefinitionId>,
@@ -595,6 +596,7 @@ fn collect_scoped<'a>(
 ) -> Analyzer<'a> {
     let mut analyzer = Analyzer {
         program,
+        match_instances: Vec::new(),
         imports,
         no,
         tainted_defs,
@@ -1631,7 +1633,20 @@ impl<'a> Analyzer<'a> {
     }
 
     fn ty(&self, span: Span) -> &'a Ty {
-        self.program.types.get(&span).unwrap_or(&Ty::Unknown)
+        self.match_instances
+            .iter()
+            .rev()
+            .find_map(|case| case.types.get(&span))
+            .or_else(|| self.program.types.get(&span))
+            .unwrap_or(&Ty::Unknown)
+    }
+
+    fn binding_type(&self, binding: DefinitionId) -> Option<&'a Ty> {
+        self.match_instances
+            .iter()
+            .rev()
+            .find_map(|case| case.bindings.get(&binding))
+            .or_else(|| self.program.bindings.get(&binding))
     }
 
     fn definition(&self, span: Span) -> Option<DefinitionId> {

@@ -528,10 +528,11 @@ impl Analyzer<'_> {
             Pattern::DynamicConstructor { payload, .. } => {
                 let input = self.ty(node.span);
                 let tag = self
-                    .program
-                    .staging
-                    .concrete_dynamic_tags
-                    .get(&node.span)
+                    .match_instances
+                    .iter()
+                    .rev()
+                    .find_map(|case| case.dynamic_tags.get(&node.span))
+                    .or_else(|| self.program.staging.concrete_dynamic_tags.get(&node.span))
                     .and_then(|name| {
                         value
                             .known_variant()

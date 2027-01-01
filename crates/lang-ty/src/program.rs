@@ -154,6 +154,7 @@ pub struct StagingTables {
     pub concrete_dynamic_targets: HashMap<Span, DefinitionId>,
     pub(crate) static_generic_wraps: HashMap<Span, staging::StaticGenericWrap>,
     pub(crate) static_match_recurs: HashMap<Span, staging::StaticMatchRecur>,
+    pub specialized_match_arms: HashMap<Span, Vec<Vec<staging::SpecializedMatchArm>>>,
     pub meta_if_decisions: HashMap<Span, bool>,
     pub meta_match_decisions: HashMap<Span, usize>,
     pub meta_match_bindings: HashMap<Span, BTreeMap<DefinitionId, Ty>>,

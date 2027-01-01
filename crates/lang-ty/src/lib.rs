@@ -49,7 +49,7 @@ pub use program::{
     NarrowDropCause, PortabilityAttrs, ProofTables, SliceViewKind, StagingTables, TypedProgram,
 };
 pub use stack_arrays::{MAX_STACK_ARRAY_LEN, StackArraySummaryHints, StackArrays};
-pub use staging::MappedIterationOverlay;
+pub use staging::{MappedIterationOverlay, SpecializedMatchArm};
 pub use tir::TirProgram;
 pub use value::{LiteralError, Value, arithmetic, literal, render, render_preview, render_shape};
 

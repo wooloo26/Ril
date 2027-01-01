@@ -45,6 +45,10 @@ impl<'a, K, V> CowMap<'a, K, V> {
     pub(crate) fn take_local(&mut self) -> HashMap<K, V> {
         std::mem::take(&mut self.local)
     }
+
+    pub(crate) fn local_entries(&self) -> impl Iterator<Item = (&K, &V)> {
+        self.local.iter()
+    }
 }
 
 impl<K: Eq + Hash, V> CowMap<'_, K, V> {

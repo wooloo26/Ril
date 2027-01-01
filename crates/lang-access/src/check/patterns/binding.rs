@@ -32,7 +32,7 @@ impl Analyzer<'_> {
         };
         let variable = own.variable || storage.variable;
         let access = Access::from_mode(mode);
-        let binding_ty = self.program.bindings.get(&binding);
+        let binding_ty = self.binding_type(binding);
         let binding_is_no_borrow = binding_ty.is_some_and(|ty| self.program.is_no_borrow_ty(ty));
         let binding_is_linear_root = binding_ty.is_some_and(|ty| self.program.is_linear_root(ty));
         let binding_is_user_linear = binding_is_linear_root && !binding_is_no_borrow;

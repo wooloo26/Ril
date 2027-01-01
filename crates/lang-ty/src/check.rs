@@ -540,6 +540,7 @@ impl<'a> CheckerStagingTables<'a> {
             concrete_dynamic_targets: self.concrete_dynamic_targets,
             static_generic_wraps: self.static_generic_wraps,
             static_match_recurs: self.static_match_recurs,
+            specialized_match_arms: HashMap::new(),
             meta_if_decisions: self.meta_if_decisions,
             meta_match_decisions: self.meta_match_decisions,
             meta_match_bindings: self.meta_match_bindings,

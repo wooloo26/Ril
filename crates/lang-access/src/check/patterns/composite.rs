@@ -648,7 +648,7 @@ impl Analyzer<'_> {
                 self.ty(span).clone()
             } else {
                 self.definition(field.name.span)
-                    .and_then(|id| self.program.bindings.get(&id))
+                    .and_then(|id| self.binding_type(id))
                     .cloned()
                     .unwrap_or_else(|| self.ty(span).clone())
             };
@@ -697,7 +697,7 @@ impl Analyzer<'_> {
                     Some(self.ty(span))
                 } else {
                     self.definition(field.name.span)
-                        .and_then(|id| self.program.bindings.get(&id))
+                        .and_then(|id| self.binding_type(id))
                 };
                 if let Some(ty) = pat_ty
                     && self.program.is_must_consume(ty)

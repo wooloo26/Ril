@@ -184,20 +184,15 @@ impl Checker<'_> {
         let staged = is_meta
             && arms.iter().all(|a| matches!(a, MatchArm::Case { .. }))
             && self.stage_match(env, span, value, arms);
-        let entry_unsat = env.flow.refinements.dbm.unsat;
-        let mut state = MatchCheckState {
-            prior: Vec::new(),
-            covered: HashSet::new(),
-            result: Ty::Never,
-            remaining_env: env.clone(),
-            merged_dbm: None,
-            merged_unpacked: HashSet::new(),
-            saw_dependent_meta_arms: false,
-            saw_meta_arm_error: false,
-            saw_gadt_narrowing: false,
-            arm_gadt_results: Vec::new(),
-            entry_unsat,
-        };
+        let entry = (!is_meta
+            && env.ctx.phase == crate::check::Phase::Runtime
+            && env.frame.staging_owner.is_some()
+            && !env.flags.shadow
+            && !env.flags.require_concrete_types
+            && !env.flags.checking_mapped_dependent
+            && arms.iter().any(|arm| !matches!(arm, MatchArm::Case { .. })))
+        .then(|| env.clone());
+        let mut state = MatchCheckState::new(env);
         let arm_ctx = MatchArmCheckCtx {
             is_meta,
             match_mode,
@@ -209,6 +204,25 @@ impl Checker<'_> {
             staged,
         };
         self.check_match_arms_list(env, &arm_ctx, arms, &mut state);
+        if state.saw_dependent_meta_arms
+            && let Some(entry) = entry
+        {
+            self.stage_type_check(
+                &entry,
+                span,
+                crate::staging::StaticObligation::MatchCoverage(Box::new(
+                    crate::staging::MatchCoverage {
+                        value,
+                        input: normalized_input,
+                        expected: expected.cloned(),
+                        mode: match_mode,
+                        arms: arms.to_vec(),
+                        function: entry.fn_ctx.clone(),
+                    },
+                )),
+            );
+        }
+        self.require_match_coverage(env, &state, is_meta, input, span);
         let value_span = self.ast(env.ctx.file).expr(value).span;
         if let Some((_, pre)) = env.flow.refinements.pop_pre_lens.remove(&value_span)
             && let Some(dbm) = state.merged_dbm.as_mut()
@@ -219,6 +233,17 @@ impl Checker<'_> {
             env.flow.refinements.dbm = dbm;
             env.flow.refinements.unpacked = state.merged_unpacked;
         }
+        state.result
+    }
+
+    fn require_match_coverage(
+        &mut self,
+        env: &Env,
+        state: &MatchCheckState,
+        is_meta: bool,
+        input: &Ty,
+        span: Span,
+    ) {
         let is_ext_extensible = matches!(
             input,
             Ty::Adt(adt) if adt.kind == AdtKind::Sum
@@ -238,7 +263,41 @@ impl Checker<'_> {
                 "match does not cover every possible value",
             );
         }
-        state.result
+    }
+
+    /// Replay the entire ordered match, including ordinary siblings and
+    /// guards. An isolated iteration cannot establish exhaustiveness.
+    pub(crate) fn check_specialized_match(
+        &mut self,
+        env: &mut Env,
+        plan: &crate::staging::MatchCoverage,
+        input: &Ty,
+        expected: Option<&Ty>,
+        span: Span,
+    ) -> Vec<crate::SpecializedMatchArm> {
+        let mut state = MatchCheckState::new(env);
+        state.instances = Some(Vec::new());
+        let arm_ctx = MatchArmCheckCtx {
+            is_meta: false,
+            match_mode: plan.mode,
+            value: plan.value,
+            input,
+            expected,
+            span,
+            check_tail: false,
+            staged: false,
+        };
+        self.check_match_arms_list(env, &arm_ctx, &plan.arms, &mut state);
+        if state.saw_dependent_meta_arms {
+            self.error(
+                Code::E0814,
+                span,
+                "match branches require concrete static inputs",
+            );
+        } else {
+            self.require_match_coverage(env, &state, false, input, span);
+        }
+        state.instances.unwrap_or_default()
     }
 
     pub(crate) fn check_match_arms_for_staging(
@@ -250,20 +309,7 @@ impl Checker<'_> {
         input: &Ty,
         match_span: Span,
     ) {
-        let entry_unsat = env.flow.refinements.dbm.unsat;
-        let mut state = MatchCheckState {
-            prior: Vec::new(),
-            covered: HashSet::new(),
-            result: Ty::Never,
-            remaining_env: env.clone(),
-            merged_dbm: None,
-            merged_unpacked: HashSet::new(),
-            saw_dependent_meta_arms: false,
-            saw_meta_arm_error: false,
-            saw_gadt_narrowing: false,
-            arm_gadt_results: Vec::new(),
-            entry_unsat,
-        };
+        let mut state = MatchCheckState::new(env);
         let arm_ctx = MatchArmCheckCtx {
             is_meta: false,
             match_mode,
@@ -387,6 +433,49 @@ impl Checker<'_> {
                     };
                     let arm_expected = arm_expected_owned.as_ref().or(expected);
                     let mut found = self.expr(&mut local, *body, arm_expected);
+                    if let Some(instances) = state.instances.as_mut() {
+                        let ast = self.ast(env.ctx.file);
+                        let extent = ast.pattern(*pattern).span.join(ast.expr(*body).span);
+                        let included = |span: Span| {
+                            span.file == extent.file
+                                && extent.start <= span.start
+                                && span.end <= extent.end
+                        };
+                        instances.push(crate::SpecializedMatchArm {
+                            arm: arm.clone(),
+                            types: self
+                                .types
+                                .local_entries()
+                                .filter(|(span, _)| included(**span))
+                                .map(|(&span, ty)| (span, ty.clone()))
+                                .collect(),
+                            bindings: self
+                                .bindings
+                                .local_entries()
+                                .filter(|(id, _)| included(self.hir.definition(**id).name.span))
+                                .map(|(&id, ty)| (id, ty.clone()))
+                                .collect(),
+                            dynamic_tags: self
+                                .staging
+                                .concrete_dynamic_tags
+                                .iter()
+                                .filter(|(span, _)| included(**span))
+                                .map(|(&span, name)| (span, name.clone()))
+                                .collect(),
+                            // A different iteration may select the opposite
+                            // branch at this very same template span.
+                            meta_if_decisions: self
+                                .staging
+                                .meta_if_decisions
+                                .extract_if(|span, _| included(*span))
+                                .collect(),
+                            meta_match_decisions: self
+                                .staging
+                                .meta_match_decisions
+                                .extract_if(|span, _| included(*span))
+                                .collect(),
+                        });
+                    }
                     if has_gadt_narrowing {
                         state.saw_gadt_narrowing = true;
                         if let Some(exp) = expected {
@@ -1150,7 +1239,28 @@ struct MatchArmCheckCtx<'a> {
     staged: bool,
 }
 
+impl MatchCheckState {
+    fn new(env: &Env) -> Self {
+        let entry_unsat = env.flow.refinements.dbm.unsat;
+        Self {
+            instances: None,
+            prior: Vec::new(),
+            covered: HashSet::new(),
+            result: Ty::Never,
+            remaining_env: env.clone(),
+            merged_dbm: None,
+            merged_unpacked: HashSet::new(),
+            saw_dependent_meta_arms: false,
+            saw_meta_arm_error: false,
+            saw_gadt_narrowing: false,
+            arm_gadt_results: Vec::new(),
+            entry_unsat,
+        }
+    }
+}
+
 struct MatchCheckState {
+    instances: Option<Vec<crate::SpecializedMatchArm>>,
     prior: Vec<crate::coverage::Shape>,
     covered: HashSet<String>,
     result: Ty,

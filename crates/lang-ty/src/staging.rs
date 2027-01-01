@@ -80,6 +80,7 @@ pub(super) struct StaticTypeCheck {
 }
 
 pub(super) enum StaticObligation {
+    MatchCoverage(Box<MatchCoverage>),
     Assignable {
         actual: Ty,
         expected: Ty,
@@ -94,6 +95,28 @@ pub(super) enum StaticObligation {
         guard: Span,
     },
 }
+
+pub(super) struct MatchCoverage {
+    pub value: ExprId,
+    pub input: Ty,
+    pub expected: Option<Ty>,
+    pub mode: syntax::Mode,
+    pub arms: Vec<MatchArm>,
+    pub function: std::sync::Arc<crate::env::FnCtx>,
+}
+
+/// Each iteration has its own payload types and binding identities even
+/// though the generated arms share the same underlying syntax.
+pub struct SpecializedMatchArm {
+    pub arm: MatchArm,
+    pub types: HashMap<Span, Ty>,
+    pub bindings: HashMap<DefinitionId, Ty>,
+    pub dynamic_tags: HashMap<Span, String>,
+    pub meta_if_decisions: HashMap<Span, bool>,
+    pub meta_match_decisions: HashMap<Span, usize>,
+}
+
+type MatchInstances = HashMap<Span, Vec<Vec<SpecializedMatchArm>>>;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum MappedKind {
@@ -862,6 +885,7 @@ impl TypedProgram {
         plan: &StaticTypeCheck,
         span: Span,
         context: &StaticContext,
+        matches: &mut MatchInstances,
     ) -> Result<(), Diagnostic> {
         use crate::solver::{Atom, Place};
         use num_traits::ToPrimitive;
@@ -882,6 +906,19 @@ impl TypedProgram {
         let mut checker = self.static_checker();
         let specialize = |ty: &Ty| self.specialize_ty(ty, &context.values, &context.types);
         match &plan.obligation {
+            StaticObligation::MatchCoverage(plan) => {
+                caller.fn_ctx = plan.function.clone();
+                let input = specialize(&plan.input);
+                let expected = plan.expected.as_ref().map(specialize);
+                let arms = checker.check_specialized_match(
+                    &mut caller,
+                    plan,
+                    &input,
+                    expected.as_ref(),
+                    span,
+                );
+                matches.entry(span).or_default().push(arms);
+            }
             StaticObligation::Assignable { actual, expected } => {
                 let actual = specialize(actual);
                 let expected = specialize(expected);
@@ -937,7 +974,8 @@ impl TypedProgram {
             .map_or(Ok(()), Err)
     }
 
-    pub(super) fn validate_specializations(&self) -> Result<(), Vec<Diagnostic>> {
+    pub(super) fn validate_specializations(&mut self) -> Result<(), Vec<Diagnostic>> {
+        let mut instances = MatchInstances::new();
         let mut sites = BTreeMap::<_, Vec<_>>::new();
         let calls = self
             .staging
@@ -1014,7 +1052,7 @@ impl TypedProgram {
                 };
                 let result = match site {
                     Site::TypeCheck(plan) => {
-                        self.validate_static_type_check(plan, span, &site_context)
+                        self.validate_static_type_check(plan, span, &site_context, &mut instances)
                     }
                     Site::Fold(_) => {
                         match self.static_value(span, &site_context.values, &site_context.types) {
@@ -1315,6 +1353,7 @@ impl TypedProgram {
                 }
             }
         }
+        self.staging.specialized_match_arms = instances;
         if diagnostics.is_empty() {
             Ok(())
         } else {

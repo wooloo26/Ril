@@ -8,6 +8,24 @@ struct MatchSpec<'a> {
 }
 
 impl Analyzer<'_> {
+    fn selected_if(&self, span: Span) -> Option<bool> {
+        self.match_instances
+            .iter()
+            .rev()
+            .find_map(|case| case.meta_if_decisions.get(&span))
+            .or_else(|| self.program.staging.meta_if_decisions.get(&span))
+            .copied()
+    }
+
+    fn selected_arm(&self, span: Span) -> Option<usize> {
+        self.match_instances
+            .iter()
+            .rev()
+            .find_map(|case| case.meta_match_decisions.get(&span))
+            .or_else(|| self.program.staging.meta_match_decisions.get(&span))
+            .copied()
+    }
+
     fn match_value(
         &mut self,
         ctx: &mut Context,
@@ -42,21 +60,48 @@ impl Analyzer<'_> {
         let mut alternatives = Vec::new();
         let mut output = None;
         let mut choice_idx = 0usize;
-        self.match_value_arms(
-            ctx,
-            &before,
-            value,
-            MatchSpec {
-                mode,
-                arms,
-                span,
-                exit,
-            },
-            &mut missed,
-            &mut alternatives,
-            &mut output,
-            &mut choice_idx,
-        );
+        if let Some(instances) = self.program.staging.specialized_match_arms.get(&span) {
+            // Each specialization starts with the original scrutinee. Within
+            // one specialization, pattern failures continue to the next case.
+            for cases in instances {
+                missed = Some(BTreeSet::new());
+                for case in cases {
+                    self.match_instances.push(case);
+                    self.match_value_arms(
+                        ctx,
+                        &before,
+                        value,
+                        MatchSpec {
+                            mode,
+                            arms: std::slice::from_ref(&case.arm),
+                            span,
+                            exit,
+                        },
+                        &mut missed,
+                        &mut alternatives,
+                        &mut output,
+                        &mut choice_idx,
+                    );
+                    self.match_instances.pop();
+                }
+            }
+        } else {
+            self.match_value_arms(
+                ctx,
+                &before,
+                value,
+                MatchSpec {
+                    mode,
+                    arms,
+                    span,
+                    exit,
+                },
+                &mut missed,
+                &mut alternatives,
+                &mut output,
+                &mut choice_idx,
+            );
+        }
         ledger.merge(&before, &alternatives);
         output.unwrap_or_default()
     }
@@ -131,7 +176,7 @@ impl Analyzer<'_> {
                     no,
                     span: mi_span,
                     ..
-                } => match self.program.staging.meta_if_decisions.get(mi_span).copied() {
+                } => match self.selected_if(*mi_span) {
                     Some(true) => self.match_value_arms(
                         ctx,
                         before,
@@ -582,7 +627,7 @@ impl Analyzer<'_> {
             self.consume_linear(ctx, ledger, &mut value);
         }
         if (is_meta || !ctx.runtime)
-            && let Some(&chosen) = self.program.staging.meta_match_decisions.get(&span)
+            && let Some(chosen) = self.selected_arm(span)
             && let Some(arm) = arms.get(chosen)
         {
             let single = std::slice::from_ref(arm);
@@ -662,7 +707,7 @@ impl Analyzer<'_> {
         };
         let (is_meta, yes, no) = (*is_meta, *yes, *no);
         if (is_meta || !ctx.runtime)
-            && let Some(&taken) = self.program.staging.meta_if_decisions.get(&span)
+            && let Some(taken) = self.selected_if(span)
         {
             if let Some(test) = condition.as_single_expr() {
                 let mut meta_ctx = ContextInner::new(ast.expr(test).span);
@@ -796,7 +841,7 @@ impl Analyzer<'_> {
         let mut inner = Box::new(ctx.clone());
         inner.scope = span;
         if (is_meta || !ctx.runtime)
-            && let Some(&chosen) = self.program.staging.meta_match_decisions.get(&span)
+            && let Some(chosen) = self.selected_arm(span)
             && let Some(arm) = arms.get(chosen)
         {
             return match arm {
