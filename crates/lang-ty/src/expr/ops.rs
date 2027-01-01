@@ -45,7 +45,7 @@ impl Checker<'_> {
         false
     }
 
-    pub(in crate::expr) fn check_target_availability(
+    pub(crate) fn check_target_availability(
         &mut self,
         env: &Env,
         id: DefinitionId,

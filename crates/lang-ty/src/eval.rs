@@ -1,3 +1,4 @@
+mod bridge;
 mod builtins;
 mod call;
 mod expr;
