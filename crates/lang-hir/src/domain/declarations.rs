@@ -1,0 +1,235 @@
+//! A layout signature and its implementation must apply the same resolved
+//! static function to the one view supplied by the caller. Parse the template
+//! body as Ril. No user input becomes freshly parsed source text.
+use std::{collections::BTreeMap, path::Path};
+
+use crate::{DefinitionId, File, Program, ScopeId, expansion::imports};
+use lang_source::{
+    diag::{Code, Diagnostic},
+    span::Span,
+};
+use lang_syntax::{
+    lexer::{Kind, Token},
+    macro_syntax::{InputKind, MacroDefinition, MacroParameterType},
+    parser::{self, FileKind},
+    syntax::{Ast, Expr, ExprId, Member, Mode, Name, Path as SyntaxPath, StmtKind, Type},
+};
+
+#[derive(Clone, Copy, Debug)]
+pub struct LayoutDeclaration {
+    pub planner: DefinitionId,
+    pub caller: Span,
+    pub output: DefinitionId,
+}
+
+fn builder(path: &SyntaxPath, name: &str) -> bool {
+    matches!(path.segments.as_slice(), [module, member]
+        if module.name.value == "Macro" && member.name.value == name
+            && module.arguments.is_empty() && member.arguments.is_empty())
+}
+
+fn parameter<'a>(ast: &Ast, definition: &'a MacroDefinition) -> Option<&'a Name> {
+    let [site] = definition.parameters.as_slice() else {
+        return None;
+    };
+    let MacroParameterType::Input(input) = &site.ty else {
+        return None;
+    };
+    let Type::Named(path) = &ast.ty(input.ty).value else {
+        return None;
+    };
+    (input.kind == InputKind::Value && builder(path, "Call")).then_some(&site.name)
+}
+
+fn call(ast: &Ast, expression: ExprId) -> Option<(&SyntaxPath, ExprId)> {
+    let Expr::Call { callee, args } = &ast.expr(expression).value else {
+        return None;
+    };
+    let Expr::Path(function) = &ast.expr(*callee).value else {
+        return None;
+    };
+    let [argument] = args.as_slice() else {
+        return None;
+    };
+    (argument.mode == Mode::Plain && argument.name.is_none()).then_some((function, argument.value))
+}
+
+fn single_expression(ast: &Ast, statements: &[lang_syntax::syntax::StmtId]) -> Option<ExprId> {
+    let [statement] = statements else { return None };
+    let StmtKind::Expr(expression) = ast.stmt(*statement).value.kind else {
+        return None;
+    };
+    Some(expression)
+}
+
+fn field(ast: &Ast, expression: ExprId, name: &str) -> Option<ExprId> {
+    let Expr::Member {
+        base,
+        member: Member::Name(member),
+        safe: false,
+    } = &ast.expr(expression).value
+    else {
+        return None;
+    };
+    (member.value == name).then_some(*base)
+}
+
+fn planner<'a>(ast: &'a Ast, expression: ExprId, site: &Name) -> Option<&'a SyntaxPath> {
+    let (function, argument) = call(ast, expression)?;
+    let receiver = field(ast, argument, "view")?;
+    let Expr::Path(path) = &ast.expr(receiver).value else {
+        return None;
+    };
+    let [binding] = path.segments.as_slice() else {
+        return None;
+    };
+    (binding.name.value == site.value && binding.arguments.is_empty()).then_some(function)
+}
+
+impl File {
+    pub fn declares_layouts(&self) -> bool {
+        self.ast
+            .statements()
+            .any(|statement| match &statement.value.kind {
+                StmtKind::Macro(definition) => parameter(&self.ast, definition).is_some(),
+                StmtKind::Import(import) => matches!(import.file.as_deref(),
+                Some([root, module]) if root.value == "std" && module.value == "bit_layout"),
+                _ => false,
+            })
+    }
+}
+
+impl Program {
+    fn layout_scope(&self, file: &File, declaration: Span) -> Option<ScopeId> {
+        let mut scope = self.module_scope(file.id);
+        let mut items = file.ast.items.as_slice();
+        while let Some((name, nested)) = items.iter().find_map(|&item| {
+            let node = file.ast.stmt(item);
+            match &node.value.kind {
+                StmtKind::Sub { name, items, .. }
+                    if node.span.start <= declaration.start && node.span.end >= declaration.end =>
+                {
+                    Some((name, items))
+                }
+                _ => None,
+            }
+        }) {
+            scope = self.namespace(self.lookup(scope, scope, name, Code::E0204).ok()?)?;
+            items = nested;
+        }
+        Some(scope)
+    }
+
+    fn layout_declaration(
+        &self,
+        file: &File,
+        definition: &MacroDefinition,
+        site: &Name,
+    ) -> Result<LayoutDeclaration, Diagnostic> {
+        let invalid = || {
+            Diagnostic::error(
+                Code::E0301,
+                definition.name.span,
+                "expected one layout planner applied to the call view in both the output type and the template",
+            )
+        };
+        if !definition.generics.is_empty() {
+            return Err(invalid());
+        }
+        let scope = self
+            .layout_scope(file, definition.name.span)
+            .ok_or_else(invalid)?;
+        let Type::Named(output) = &file.ast.ty(definition.result).value else {
+            return Err(invalid());
+        };
+        let mut output = output.clone();
+        let last = output.segments.last_mut().ok_or_else(invalid)?;
+        let [argument] = last.arguments.as_slice() else {
+            return Err(invalid());
+        };
+        let block = argument.as_value_expr().ok_or_else(invalid)?;
+        last.arguments.clear();
+        let output = self
+            .resolve_static_path(scope, &output)
+            .ok_or_else(invalid)?;
+        let Expr::Block {
+            statements,
+            helpers,
+        } = &file.ast.expr(block).value
+        else {
+            return Err(invalid());
+        };
+        if !helpers.is_empty() {
+            return Err(invalid());
+        }
+        let limits = single_expression(&file.ast, statements).ok_or_else(invalid)?;
+        let result_plan = field(&file.ast, limits, "limits").ok_or_else(invalid)?;
+        let path = planner(&file.ast, result_plan, site).ok_or_else(invalid)?;
+        let selected = self.resolve_static_path(scope, path).ok_or_else(invalid)?;
+
+        let contents = definition.body.contents_span();
+        let mut tokens = file.tokens_in(contents).to_vec();
+        tokens.push(Token {
+            kind: Kind::Eof,
+            span: file.source().span(contents.end, contents.end),
+            tight_left: false,
+        });
+        let tree = parser::parse(file.source(), &tokens, FileKind::Snippet)?;
+        let expression = single_expression(&tree, &tree.items).ok_or_else(invalid)?;
+        let (constructor, body_plan) = call(&tree, expression).ok_or_else(invalid)?;
+        let implementation = planner(&tree, body_plan, site).ok_or_else(invalid)?;
+        if !builder(constructor, "layout")
+            || self.resolve_static_path(scope, implementation) != Some(selected)
+        {
+            return Err(invalid());
+        }
+        Ok(LayoutDeclaration {
+            planner: selected,
+            caller: definition.name.span,
+            output,
+        })
+    }
+
+    pub fn layout_declarations(
+        &self,
+        caller: &File,
+    ) -> Result<BTreeMap<String, Result<LayoutDeclaration, Diagnostic>>, Diagnostic> {
+        let mut result = BTreeMap::new();
+        for (path, owner, item) in imports::macro_bindings(self, caller)? {
+            let Some(file) = imports::definition_file(self, owner) else {
+                continue;
+            };
+            let StmtKind::Macro(definition) = &file.ast.stmt(item).value.kind else {
+                continue;
+            };
+            if let Some(site) = parameter(&file.ast, definition) {
+                result.insert(path, self.layout_declaration(file, definition, site));
+            }
+        }
+        Ok(result)
+    }
+
+    /// The default layout is itself a library declaration. The compiler
+    /// selects its public entry, not a hard-coded meta-function name.
+    pub fn standard_layout(&self) -> Result<LayoutDeclaration, Diagnostic> {
+        for (module, scope) in self.module_scopes() {
+            if module != Path::new("std/bit_layout") {
+                continue;
+            }
+            let file = self.file(self.scope_file(scope)).original();
+            for &item in &file.ast.items {
+                if let StmtKind::Macro(definition) = &file.ast.stmt(item).value.kind
+                    && definition.name.value == "bits"
+                    && let Some(site) = parameter(&file.ast, definition)
+                {
+                    return self.layout_declaration(file, definition, site);
+                }
+            }
+        }
+        Err(Diagnostic::error(
+            Code::E0202,
+            Span::default(),
+            "missing standard layout declaration",
+        ))
+    }
+}

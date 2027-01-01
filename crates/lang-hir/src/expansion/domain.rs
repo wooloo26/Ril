@@ -20,6 +20,7 @@ pub(super) struct Site<'a> {
     pub invocation: Span,
     pub prefix: Option<Span>,
     pub body: &'a TokenGroup,
+    planner: Option<&'a crate::domain::LayoutPlanner>,
     pub inputs: Vec<Input>,
 }
 
@@ -66,27 +67,65 @@ fn invocation_span(file: &File, expression: Span) -> Span {
 }
 
 pub(super) fn sites(file: &File) -> Result<Vec<Site<'_>>, Diagnostic> {
-    if !file.tokens().iter().any(|token|token.kind==Kind::Keyword(Kw::Macro))
-        || file.ast.items.iter().any(|&item|matches!(&file.ast.stmt(item).value.kind,StmtKind::Macro(definition) if definition.name.value=="bits")) {
-        return Ok(Vec::new())
+    if !file
+        .tokens()
+        .iter()
+        .any(|token| token.kind == Kind::Keyword(Kw::Macro))
+    {
+        return Ok(Vec::new());
     }
+    let has_default = !file.ast.items.iter().any(|&item| {
+        matches!(&file.ast.stmt(item).value.kind, StmtKind::Macro(definition) if definition.name.value == "bits")
+    });
     let mut sites = Vec::new();
     for expression in file.ast.expressions() {
         let Expr::Macro(node) = &expression.value else {
             continue;
         };
+        let path = match node.as_ref() {
+            MacroExpression::Call(call) => &call.path,
+            MacroExpression::FunctionBody { path, .. } => path,
+            _ => continue,
+        };
+        let planner = if file.layout_planners.is_empty() {
+            None
+        } else {
+            let name = path
+                .segments
+                .iter()
+                .map(|segment| segment.name.value.as_str())
+                .collect::<Vec<_>>()
+                .join("::");
+            file.layout_planners.get(&name)
+        };
+        if planner.is_none()
+            && !(has_default
+                && matches!(path.segments.as_slice(), [segment] if segment.name.value == "bits"))
+        {
+            continue;
+        }
+        if path
+            .segments
+            .iter()
+            .any(|segment| !segment.arguments.is_empty())
+        {
+            return Err(Diagnostic::error(
+                Code::E0340,
+                path.span,
+                "a layout does not accept generic arguments",
+            ));
+        }
         let invocation = invocation_span(file, expression.span);
         let mut inputs = Vec::new();
         let (body, prefix) = match node.as_ref() {
-            MacroExpression::Call(call) if matches!(call.path.segments.as_slice(),[segment] if segment.name.value=="bits") =>
-            {
+            MacroExpression::Call(call) => {
                 for argument in &call.arguments {
                     let value = file.ast.expr(argument.argument.value);
                     if argument.quote.is_some() || argument.argument.mode != Mode::Plain {
                         return Err(Diagnostic::error(
                             Code::E0405,
                             value.span,
-                            "bits needs a strict value input",
+                            "a layout needs a strict value input",
                         ));
                     }
                     let name = argument
@@ -105,7 +144,7 @@ pub(super) fn sites(file: &File) -> Result<Vec<Site<'_>>, Diagnostic> {
                             Diagnostic::error(
                                 Code::E0120,
                                 value.span,
-                                "name this bits input or use a brace interpolation",
+                                "name this input or use a brace interpolation",
                             )
                         })?;
                     inputs.push(Input {
@@ -115,13 +154,12 @@ pub(super) fn sites(file: &File) -> Result<Vec<Site<'_>>, Diagnostic> {
                 }
                 (
                     call.body.as_ref().ok_or_else(|| {
-                        Diagnostic::error(Code::E0120, invocation, "expected a bits layout")
+                        Diagnostic::error(Code::E0120, invocation, "expected a layout body")
                     })?,
                     None,
                 )
             }
-            MacroExpression::FunctionBody { path, body } if matches!(path.segments.as_slice(),[segment] if segment.name.value=="bits") =>
-            {
+            MacroExpression::FunctionBody { path, body } => {
                 let (statement, function) = file
                     .ast
                     .statements()
@@ -157,14 +195,14 @@ pub(super) fn sites(file: &File) -> Result<Vec<Site<'_>>, Diagnostic> {
                         Diagnostic::error(
                             Code::E0120,
                             invocation,
-                            "bits requires named function parameters",
+                            "a layout requires named function parameters",
                         )
                     })?;
                     if parameter.mode != Mode::Plain {
                         return Err(Diagnostic::error(
                             Code::E0405,
                             name.span,
-                            "bits requires plain value parameters",
+                            "a layout requires plain value parameters",
                         ));
                     }
                     inputs.push(Input {
@@ -184,7 +222,7 @@ pub(super) fn sites(file: &File) -> Result<Vec<Site<'_>>, Diagnostic> {
                 return Err(Diagnostic::error(
                     Code::E0203,
                     input.span,
-                    format!("duplicate bits input '{name}'"),
+                    format!("duplicate layout input '{name}'"),
                 ));
             }
         }
@@ -193,6 +231,7 @@ pub(super) fn sites(file: &File) -> Result<Vec<Site<'_>>, Diagnostic> {
             invocation,
             prefix,
             body,
+            planner,
             inputs,
         });
     }
@@ -347,6 +386,9 @@ fn integer_type(
 
 impl Site<'_> {
     fn integer_mode(&self, file: &File) -> bool {
+        if self.planner.is_some() {
+            return false;
+        }
         let first = self
             .body
             .content
@@ -500,11 +542,19 @@ fn emit(
 }
 
 pub(crate) fn expand(file: &mut File, target: CompileTarget) -> Result<(), Diagnostic> {
-    expand_with(
+    let result = expand_with(
         file,
         file.domain_planner.map(|planner| (planner, target)),
         None,
-    )
+    );
+    // Release the preliminary typed environment before storing the final HIR.
+    if !file.layout_planners.is_empty() {
+        file.layout_planners = Default::default();
+        if let Some(original) = &mut file.original {
+            std::sync::Arc::make_mut(original).layout_planners = Default::default();
+        }
+    }
+    result
 }
 
 /// The embedded graph must load before its own static functions can be called.
@@ -581,7 +631,9 @@ fn expand_with(
                 emit_probe(writer, file, site, generated, pending);
                 return Ok(());
             }
-            let plan = if site.integer_mode(file) {
+            let plan = if let Some(planner) = site.planner {
+                (planner.0)(file.source(), site.invocation, inputs, &site.body.content)?
+            } else if site.integer_mode(file) {
                 if file.tokens_in(site.body.span()).len() as u64 > file.expansion_budget {
                     return Err(Diagnostic::error(
                         Code::E0811,

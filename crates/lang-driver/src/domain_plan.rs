@@ -47,6 +47,16 @@ pub(super) fn build(
     inputs: Vec<Argument>,
     nodes: &[TokenTree],
 ) -> Result<Plan, Diagnostic> {
+    checked(inputs, span, |inputs| {
+        bit_layout::plan_for_call(source, span, target, Some(budget), inputs, nodes)
+    })
+}
+
+pub(super) fn checked(
+    inputs: Vec<Argument>,
+    span: Span,
+    evaluate: impl FnOnce(Vec<Argument>) -> Result<bit_layout::Plan, Diagnostic>,
+) -> Result<Plan, Diagnostic> {
     // These widths are merely inferred. Re-establish every range in the
     // caller, even when an optimization discarded all uses of the input.
     let constraints = inputs
@@ -57,7 +67,7 @@ pub(super) fn build(
                 .map(|width| (BigInt::from(1) << width).to_string())
         })
         .collect();
-    let layout = bit_layout::plan_for_call(source, span, target, Some(budget), inputs, nodes)?;
+    let layout = evaluate(inputs)?;
     let results = layout
         .roots
         .into_iter()

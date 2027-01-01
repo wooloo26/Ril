@@ -116,8 +116,9 @@ pub(super) fn resolve(
     entry: FileId,
     files: &mut [File],
     context: Context<'_>,
-) {
+) -> Vec<lang_source::diag::Diagnostic> {
     super::template_constraints::prepare(package, entry, files, &context);
+    let diagnostics = super::declared_layouts::prepare(package, entry, files, &context);
     // A completed layout can determine the type of another input. Rebuild
     // the probe only after learning a new source slot, never on a blind retry.
     let mut known = BTreeSet::new();
@@ -159,6 +160,7 @@ pub(super) fn resolve(
     for file in files {
         file.set_domain_planner(crate::domain_plan::build);
     }
+    diagnostics
 }
 
 fn observe(

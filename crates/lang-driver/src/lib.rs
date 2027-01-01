@@ -28,6 +28,7 @@ use lang_ty::{self as ty, TypedProgram};
 pub mod bit_layout;
 #[cfg(feature = "native")]
 pub mod c;
+mod declared_layouts;
 pub mod doc;
 mod domain_inputs;
 mod domain_plan;
@@ -600,7 +601,12 @@ impl Compiler {
         for input in &mut parsed {
             input.set_expansion_budget(pkg.budget);
         }
-        domain_inputs::resolve(pkg, entry, &mut parsed, (&prepared).into());
+        diagnostics.extend(domain_inputs::resolve(
+            pkg,
+            entry,
+            &mut parsed,
+            (&prepared).into(),
+        ));
         let (mut hir_prog, hir_diags) = hir::lower_partial_with_packages(
             parsed,
             entry,
@@ -753,7 +759,12 @@ impl Compiler {
         for input in &mut parsed {
             input.set_expansion_budget(pkg.budget);
         }
-        domain_inputs::resolve(pkg, entry, &mut parsed, (&prepared).into());
+        diagnostics.extend(domain_inputs::resolve(
+            pkg,
+            entry,
+            &mut parsed,
+            (&prepared).into(),
+        ));
         let (mut hir_prog, hir_diags) = hir::lower_partial_with_packages(
             parsed,
             entry,
@@ -1504,7 +1515,7 @@ fn run_frontend_full(
     for input in &mut parsed {
         input.set_expansion_budget(pkg.budget);
     }
-    domain_inputs::resolve(
+    let layout_diagnostics = domain_inputs::resolve(
         pkg,
         entry,
         &mut parsed,
@@ -1517,6 +1528,9 @@ fn run_frontend_full(
             type_meta: &type_meta,
         },
     );
+    if !layout_diagnostics.is_empty() {
+        return Err(layout_diagnostics);
+    }
     let mut program = hir::lower_with_packages(
         parsed,
         entry,

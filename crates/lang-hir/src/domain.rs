@@ -1,6 +1,9 @@
 //! Binding information for a domain invocation. Probes own no runtime effects
 //! and their inferred widths are not proof certificates.
+mod declarations;
 mod integer;
+
+pub use declarations::LayoutDeclaration;
 
 pub use integer::{integer_plan, strict_input};
 
@@ -107,5 +110,44 @@ pub type Planner = fn(
 impl File {
     pub fn set_domain_planner(&mut self, planner: Planner) {
         self.domain_planner = Some(planner);
+    }
+}
+
+/// A bound planner accepts inert data and returns only the checked integer
+/// operation vocabulary. Its compiler environment remains outside the HIR.
+type LayoutHandler = dyn Fn(
+        &lang_source::span::SourceFile,
+        Span,
+        Vec<Argument>,
+        &[lang_syntax::macro_syntax::TokenTree],
+    ) -> Result<Plan, Diagnostic>
+    + Send
+    + Sync;
+
+#[derive(Clone)]
+pub(crate) struct LayoutPlanner(pub std::sync::Arc<LayoutHandler>);
+
+impl std::fmt::Debug for LayoutPlanner {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("LayoutPlanner")
+    }
+}
+
+impl File {
+    pub fn bind_layout(
+        &mut self,
+        name: String,
+        planner: impl Fn(
+            &lang_source::span::SourceFile,
+            Span,
+            Vec<Argument>,
+            &[lang_syntax::macro_syntax::TokenTree],
+        ) -> Result<Plan, Diagnostic>
+        + Send
+        + Sync
+        + 'static,
+    ) {
+        std::sync::Arc::make_mut(&mut self.layout_planners)
+            .insert(name, LayoutPlanner(std::sync::Arc::new(planner)));
     }
 }

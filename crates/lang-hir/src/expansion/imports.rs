@@ -315,6 +315,19 @@ impl<'a> Index<'a> {
     }
 }
 
+/// Include local and imported declarations, preserving aliases and the
+/// actual definition in its original source file.
+pub(crate) fn macro_bindings(
+    program: &Program,
+    caller: &File,
+) -> Result<Vec<(String, FileId, StmtId)>, Diagnostic> {
+    Ok(Index::new(program)
+        .module(caller.original())?
+        .into_iter()
+        .map(|(path, binding)| (path, binding.file, binding.declaration))
+        .collect())
+}
+
 pub(crate) fn visible_macros(
     program: &Program,
     caller: &File,
@@ -406,7 +419,7 @@ impl Program {
                             for &bound in &parameter.bound {
                                 let guards = file.ast.refined_named_guards(bound);
                                 let [guard] = guards.as_slice() else { continue };
-                                if let Some(target) = program.template_predicate(scope, guard) {
+                                if let Some(target) = program.resolve_static_path(scope, guard) {
                                     output.push((file.ast.ty(bound).span, target, scope));
                                 }
                             }
@@ -437,7 +450,7 @@ impl Program {
         predicates
     }
 
-    fn template_predicate(
+    pub(crate) fn resolve_static_path(
         &self,
         scope: ScopeId,
         path: &lang_syntax::syntax::Path,

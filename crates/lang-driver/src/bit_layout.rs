@@ -20,7 +20,7 @@ use lang_syntax::{
     lexer::{self, Kind},
     macro_syntax::TokenTree,
     parser::{self, FileKind},
-    syntax::{Literal, LiteralKind, Visibility},
+    syntax::{Literal, LiteralKind},
 };
 use lang_ty::{TypedProgram, Value, tir::TirBinaryOp};
 use num_bigint::{BigInt, Sign};
@@ -324,31 +324,23 @@ impl Plan {
 /// Plan a fixed-width layout using an already checked dependency environment.
 /// A same-named user declaration cannot substitute for the embedded planner.
 pub fn plan(program: &TypedProgram, caller: Span, view: &View) -> Result<Plan, Vec<Diagnostic>> {
-    let hir = &program.hir;
-    let function = hir
-        .module_scopes()
-        .find(|(path, scope)| {
-            path == &Path::new("std/bit_layout")
-                && hir.is_embedded_stdlib_file(hir.scope_file(*scope))
-        })
-        .and_then(|(_, scope)| {
-            hir.scope_entries(scope)
-                .into_iter()
-                .find_map(|(name, entry, visibility)| {
-                    if name != "plan" || visibility != Visibility::Public {
-                        return None;
-                    }
-                    let id = entry.definition()?;
-                    (hir.definition(id).scope == scope).then_some(id)
-                })
-        })
-        .ok_or_else(|| {
-            vec![Diagnostic::error(
-                Code::E0202,
-                caller,
-                "missing std/bit_layout planner",
-            )]
-        })?;
+    let declaration = program.hir.standard_layout().map_err(|error| vec![error])?;
+    if !program.hir.is_embedded_stdlib_file(declaration.caller.file) {
+        return Err(vec![Diagnostic::error(
+            Code::E0202,
+            caller,
+            "expected the embedded bit layout declaration",
+        )]);
+    }
+    plan_with(program, caller, declaration.planner, view)
+}
+
+pub(super) fn plan_with(
+    program: &TypedProgram,
+    caller: Span,
+    function: lang_hir::DefinitionId,
+    view: &View,
+) -> Result<Plan, Vec<Diagnostic>> {
     let result = program.evaluate_meta_function(caller, function, vec![view.value()])?;
     Plan::decode(result, &view.inputs).ok_or_else(|| {
         vec![Diagnostic::error(

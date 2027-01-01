@@ -619,6 +619,7 @@ pub struct File {
     pub(crate) template_constraints:
         Arc<BTreeMap<Span, lang_syntax::macro_syntax::TemplateConstraint>>,
     domain_planner: Option<domain::Planner>,
+    layout_planners: Arc<BTreeMap<String, domain::LayoutPlanner>>,
     input_widths: Arc<domain::InputWidths>,
     quote_checks: Arc<expansion::QuoteChecks>,
     origins: Arc<[expansion::origins::Origin]>,
@@ -638,6 +639,7 @@ impl File {
             expansion_budget: lang_source::DEFAULT_STATIC_BUDGET,
             template_constraints: Arc::default(),
             domain_planner: None,
+            layout_planners: Arc::default(),
             input_widths: Arc::default(),
             quote_checks: Arc::default(),
             origins: Arc::default(),

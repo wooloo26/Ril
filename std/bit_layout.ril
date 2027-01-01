@@ -375,3 +375,8 @@ pub meta fn plan(view: View) -> Plan {
     let roots = regroup(layout, widths)
     Plan.{ roots, limits: [per widths as width -> power_of_two(width)] }
 }
+
+-- Applies the fixed-width layout planner to the strict inputs of one invocation.
+pub macro fn bits(site: Macro::Call) -> Output<{ plan(site.view).limits }> {
+    Macro::layout(plan(site.view))
+}
