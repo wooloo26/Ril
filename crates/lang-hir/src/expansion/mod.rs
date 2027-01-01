@@ -1,6 +1,7 @@
 //! Structural expansion between source parsing and name resolution. The
 //! immutable parsed file remains available to source tools and interfaces.
 mod blocks;
+pub(crate) mod domain;
 mod observation;
 pub(super) mod origins;
 

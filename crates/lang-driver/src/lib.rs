@@ -29,6 +29,8 @@ pub mod bit_layout;
 #[cfg(feature = "native")]
 pub mod c;
 pub mod doc;
+mod domain_inputs;
+mod domain_plan;
 #[cfg(feature = "native")]
 mod ffi_c;
 #[cfg(feature = "native")]
@@ -597,6 +599,7 @@ impl Compiler {
         for input in &mut parsed {
             input.set_expansion_budget(pkg.budget);
         }
+        domain_inputs::resolve(pkg, entry, &mut parsed, (&prepared).into());
         let (mut hir_prog, hir_diags) = hir::lower_partial_with_packages(
             parsed,
             entry,
@@ -749,6 +752,7 @@ impl Compiler {
         for input in &mut parsed {
             input.set_expansion_budget(pkg.budget);
         }
+        domain_inputs::resolve(pkg, entry, &mut parsed, (&prepared).into());
         let (mut hir_prog, hir_diags) = hir::lower_partial_with_packages(
             parsed,
             entry,
@@ -1499,6 +1503,19 @@ fn run_frontend_full(
     for input in &mut parsed {
         input.set_expansion_budget(pkg.budget);
     }
+    domain_inputs::resolve(
+        pkg,
+        entry,
+        &mut parsed,
+        domain_inputs::Context {
+            package_names: &package_names,
+            interface_blobs: &interface_blobs,
+            imports: &imports,
+            must_consume: &must_consume_types,
+            must_consume_params: &must_consume_params,
+            type_meta: &type_meta,
+        },
+    );
     let mut program = hir::lower_with_packages(
         parsed,
         entry,

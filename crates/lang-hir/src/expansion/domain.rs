@@ -1,0 +1,435 @@
+use super::{File, Origin, Writer};
+use crate::domain::ProbeInput;
+use lang_source::{
+    diag::{Code, Diagnostic},
+    span::Span,
+};
+use lang_syntax::{
+    lexer::{Kind, Kw},
+    macro_syntax::{MacroExpression, TokenGroup, TokenTree},
+    syntax::{Expr, Mode, StmtKind},
+};
+
+#[derive(Clone, Debug)]
+pub(super) struct Input {
+    pub name: Option<String>,
+    pub span: Span,
+}
+
+pub(super) struct Site<'a> {
+    pub invocation: Span,
+    pub prefix: Option<Span>,
+    pub body: &'a TokenGroup,
+    pub inputs: Vec<Input>,
+}
+
+fn inline_inputs(group: &TokenGroup, inputs: &mut Vec<Input>) -> Result<(), Diagnostic> {
+    for tree in &group.content {
+        let TokenTree::Group(child) = tree else {
+            continue;
+        };
+        match child.open.kind {
+            Kind::LBrace => {
+                if child.content.is_empty() {
+                    return Err(Diagnostic::error(
+                        Code::E0120,
+                        child.span(),
+                        "expected a Ril input",
+                    ));
+                }
+                inputs.push(Input {
+                    name: None,
+                    span: child.contents_span(),
+                });
+            }
+            Kind::LParen | Kind::LBracket => inline_inputs(child, inputs)?,
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn sites(file: &File) -> Result<Vec<Site<'_>>, Diagnostic> {
+    if !file.tokens().iter().any(|token|token.kind==Kind::Keyword(Kw::Macro))
+        || file.ast.items.iter().any(|&item|matches!(&file.ast.stmt(item).value.kind,StmtKind::Macro(definition) if definition.name.value=="bits")) {
+        return Ok(Vec::new())
+    }
+    let mut sites = Vec::new();
+    for expression in file.ast.expressions() {
+        let Expr::Macro(node) = &expression.value else {
+            continue;
+        };
+        let invocation = expression.span;
+        let mut inputs = Vec::new();
+        let (body, prefix) = match node.as_ref() {
+            MacroExpression::Call(call) if matches!(call.path.segments.as_slice(),[segment] if segment.name.value=="bits") =>
+            {
+                for argument in &call.arguments {
+                    let value = file.ast.expr(argument.argument.value);
+                    if argument.quote.is_some() || argument.argument.mode != Mode::Plain {
+                        return Err(Diagnostic::error(
+                            Code::E0405,
+                            value.span,
+                            "bits needs a strict value input",
+                        ));
+                    }
+                    let name = argument
+                        .argument
+                        .name
+                        .as_ref()
+                        .map(|name| name.value.clone())
+                        .or_else(|| match &value.value {
+                            Expr::Path(path) if path.segments.len() == 1 => path
+                                .segments
+                                .first()
+                                .map(|segment| segment.name.value.clone()),
+                            _ => None,
+                        })
+                        .ok_or_else(|| {
+                            Diagnostic::error(
+                                Code::E0120,
+                                value.span,
+                                "name this bits input or use a brace interpolation",
+                            )
+                        })?;
+                    inputs.push(Input {
+                        name: Some(name),
+                        span: value.span,
+                    });
+                }
+                (
+                    call.body.as_ref().ok_or_else(|| {
+                        Diagnostic::error(Code::E0120, invocation, "expected a bits layout")
+                    })?,
+                    None,
+                )
+            }
+            MacroExpression::FunctionBody { path, body } if matches!(path.segments.as_slice(),[segment] if segment.name.value=="bits") =>
+            {
+                let (statement, function) = file
+                    .ast
+                    .statements()
+                    .find_map(|statement| {
+                        let StmtKind::Function(function) = &statement.value.kind else {
+                            return None;
+                        };
+                        (file.ast.expr(function.body?).span == invocation)
+                            .then_some((statement, function))
+                    })
+                    .ok_or_else(|| {
+                        Diagnostic::error(Code::E0120, invocation, "unbound domain function")
+                    })?;
+                let mut prefix = file
+                    .tokens_in(Span::new(
+                        file.id,
+                        statement.span.start,
+                        function.name.span.start,
+                    ))
+                    .iter();
+                let start = prefix
+                    .find(|token| token.kind == Kind::Keyword(Kw::Macro))
+                    .ok_or_else(|| {
+                        Diagnostic::error(Code::E0120, invocation, "missing macro prefix")
+                    })?;
+                let end = prefix
+                    .find(|token| token.kind == Kind::RParen)
+                    .ok_or_else(|| {
+                        Diagnostic::error(Code::E0122, path.span, "unterminated macro prefix")
+                    })?;
+                for parameter in &function.signature.params {
+                    let name = parameter.name.as_ref().ok_or_else(|| {
+                        Diagnostic::error(
+                            Code::E0120,
+                            invocation,
+                            "bits requires named function parameters",
+                        )
+                    })?;
+                    if parameter.mode != Mode::Plain {
+                        return Err(Diagnostic::error(
+                            Code::E0405,
+                            name.span,
+                            "bits requires plain value parameters",
+                        ));
+                    }
+                    inputs.push(Input {
+                        name: Some(name.value.clone()),
+                        span: name.span,
+                    });
+                }
+                (body, Some(start.span.join(end.span)))
+            }
+            _ => continue,
+        };
+        let mut seen = std::collections::BTreeSet::new();
+        for input in &inputs {
+            if let Some(name) = &input.name
+                && !seen.insert(name)
+            {
+                return Err(Diagnostic::error(
+                    Code::E0203,
+                    input.span,
+                    format!("duplicate bits input '{name}'"),
+                ));
+            }
+        }
+        inline_inputs(body, &mut inputs)?;
+        sites.push(Site {
+            invocation,
+            prefix,
+            body,
+            inputs,
+        });
+    }
+    sites.sort_by_key(|site| {
+        (
+            site.invocation.start,
+            std::cmp::Reverse(site.invocation.end),
+        )
+    });
+    Ok(sites)
+}
+
+pub(super) fn replace(
+    file: &File,
+    sites: &[Site<'_>],
+    mut write: impl FnMut(&mut Writer, &Site<'_>, Origin) -> Result<(), Diagnostic>,
+) -> Result<File, Diagnostic> {
+    let mut writer = Writer::default();
+    let mut tokens = file.tokens().iter().copied().peekable();
+    let mut end = 0;
+    for (index, site) in sites.iter().enumerate() {
+        if site.invocation.start < end {
+            continue;
+        }
+        while tokens
+            .peek()
+            .is_some_and(|token| token.span.start < site.invocation.start)
+        {
+            if let Some(token) = tokens.next()
+                && !site.prefix.is_some_and(|prefix| {
+                    token.span.start >= prefix.start && token.span.end <= prefix.end
+                })
+            {
+                writer.copy(file, token);
+            }
+        }
+        while tokens
+            .peek()
+            .is_some_and(|token| token.kind != Kind::Eof && token.span.start < site.invocation.end)
+        {
+            tokens.next();
+        }
+        let authored = file.authored_span(site.invocation);
+        let generated = Origin {
+            context: index + 1,
+            authored,
+            invocation: Some(authored),
+            probe: false,
+        };
+        writer.punctuation(Kind::LBrace, generated);
+        write(&mut writer, site, generated)?;
+        writer.punctuation(Kind::RBrace, generated);
+        end = site.invocation.end;
+    }
+    for token in tokens {
+        writer.copy(file, token);
+    }
+    let mut output = file.clone();
+    writer.finish(&mut output)?;
+    Ok(output)
+}
+
+pub(crate) fn probe(file: &File) -> Result<Option<(File, Vec<ProbeInput>)>, Diagnostic> {
+    let sites = sites(file)?;
+    if sites.is_empty() {
+        return Ok(None);
+    }
+    let mut inputs = Vec::new();
+    let output = replace(file, &sites, |writer, site, generated| {
+        for (index, input) in site.inputs.iter().enumerate() {
+            writer.punctuation(Kind::Keyword(Kw::Let), generated);
+            writer.binding(&format!("input_{index}"), generated);
+            writer.punctuation(Kind::Eq, generated);
+            writer.punctuation(Kind::LParen, generated);
+            let start = writer.last_span().start;
+            for &token in file.tokens_in(input.span) {
+                writer.copy(file, token);
+            }
+            writer.punctuation(Kind::RParen, generated);
+            let expression = Span::new(file.id, start, writer.last_span().end);
+            inputs.push(ProbeInput {
+                invocation: site.invocation,
+                index,
+                expression,
+            });
+            writer.punctuation(Kind::Semi, generated);
+        }
+        // An unexpanded template has unknown type during partial analysis.
+        // Unlike a hole, it does not cut off subsequent control flow.
+        writer.push(Kind::Keyword(Kw::Macro), "macro", false, generated);
+        writer.punctuation(Kind::LBrace, generated);
+        writer.punctuation(Kind::RBrace, generated);
+        Ok(())
+    })?;
+    Ok(Some((output, inputs)))
+}
+
+use crate::domain::{Argument, Expression, Operator, Plan};
+use lang_source::target::CompileTarget;
+use lang_syntax::lexer::Prim;
+
+fn number(writer: &mut Writer, text: &str, origin: Origin) -> Result<(), Diagnostic> {
+    if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(Diagnostic::error(
+            Code::E0816,
+            origin.authored,
+            "invalid generated unsigned integer",
+        ));
+    }
+    writer.push(Kind::Int, text, false, origin);
+    Ok(())
+}
+
+fn integer_type(
+    writer: &mut Writer,
+    limit: Option<&str>,
+    origin: Origin,
+) -> Result<(), Diagnostic> {
+    if let Some(limit) = limit {
+        number(writer, "0", origin)?;
+        writer.push(Kind::DotDot, "..", true, origin);
+        number(writer, limit, origin)?;
+    } else {
+        writer.push(Kind::Primitive(Prim::Int), "int", false, origin);
+    }
+    Ok(())
+}
+
+fn integer(
+    writer: &mut Writer,
+    value: &Expression,
+    slots: usize,
+    origin: Origin,
+) -> Result<(), Diagnostic> {
+    match value {
+        Expression::Integer(literal) => number(writer, literal, origin)?,
+        Expression::Input(index) => {
+            if *index >= slots {
+                return Err(Diagnostic::error(
+                    Code::E0814,
+                    origin.authored,
+                    "invalid macro input index",
+                ));
+            }
+            writer.binding(&format!("input_{index}"), origin);
+        }
+        Expression::Complement(argument) => {
+            writer.punctuation(Kind::LParen, origin);
+            writer.push(Kind::Tilde, "~", false, origin);
+            integer(writer, argument, slots, origin)?;
+            writer.punctuation(Kind::RParen, origin);
+        }
+        Expression::Binary(operator, left, right) => {
+            writer.punctuation(Kind::LParen, origin);
+            integer(writer, left, slots, origin)?;
+            let (kind, spelling) = match operator {
+                Operator::And => (Kind::Amp, "&"),
+                Operator::Or => (Kind::Pipe, "|"),
+                Operator::Xor => (Kind::Caret, "^"),
+                Operator::ShiftLeft => (Kind::Lt, "<"),
+                Operator::ShiftRight => (Kind::Gt, ">"),
+            };
+            writer.push(kind, spelling, false, origin);
+            if matches!(operator, Operator::ShiftLeft | Operator::ShiftRight) {
+                writer.push(kind, spelling, true, origin);
+            }
+            integer(writer, right, slots, origin)?;
+            writer.punctuation(Kind::RParen, origin);
+        }
+    }
+    Ok(())
+}
+
+fn emit(
+    writer: &mut Writer,
+    file: &File,
+    site: &Site<'_>,
+    generated: Origin,
+    plan: Plan,
+) -> Result<(), Diagnostic> {
+    if plan.inputs.len() != site.inputs.len() || plan.results.is_empty() {
+        return Err(Diagnostic::error(
+            Code::E0314,
+            site.invocation,
+            "invalid layout arity",
+        ));
+    }
+    for (index, (input, limit)) in site.inputs.iter().zip(&plan.inputs).enumerate() {
+        writer.punctuation(Kind::Keyword(Kw::Let), generated);
+        writer.binding(&format!("input_{index}"), generated);
+        writer.punctuation(Kind::Colon, generated);
+        integer_type(writer, limit.as_deref(), generated)?;
+        writer.punctuation(Kind::Eq, generated);
+        writer.punctuation(Kind::LParen, generated);
+        for &token in file.tokens_in(input.span) {
+            writer.copy(file, token);
+        }
+        writer.punctuation(Kind::RParen, generated);
+        writer.punctuation(Kind::Semi, generated);
+    }
+    for (index, (value, limit)) in plan.results.iter().enumerate() {
+        writer.punctuation(Kind::Keyword(Kw::Let), generated);
+        writer.binding(&format!("output_{index}"), generated);
+        writer.punctuation(Kind::Colon, generated);
+        integer_type(writer, limit.as_deref(), generated)?;
+        writer.punctuation(Kind::Eq, generated);
+        integer(writer, value, plan.inputs.len(), generated)?;
+        writer.punctuation(Kind::Semi, generated);
+    }
+    writer.punctuation(Kind::LParen, generated);
+    for index in 0..plan.results.len() {
+        if index != 0 {
+            writer.punctuation(Kind::Comma, generated);
+        }
+        writer.binding(&format!("output_{index}"), generated);
+    }
+    writer.punctuation(Kind::RParen, generated);
+    Ok(())
+}
+
+pub(crate) fn expand(file: &mut File, target: CompileTarget) -> Result<(), Diagnostic> {
+    let Some(planner) = file.domain_planner else {
+        return Ok(());
+    };
+    let sites = sites(file)?;
+    if sites.is_empty() {
+        return Ok(());
+    }
+    let result = replace(file, &sites, |writer, site, generated| {
+        let inputs = site
+            .inputs
+            .iter()
+            .enumerate()
+            .map(|(index, input)| {
+                let key = (file.authored_span(site.invocation), index);
+                let width = file.input_widths.get(&key).copied().unwrap_or_default();
+                Argument {
+                    name: input.name.clone(),
+                    width: width.width,
+                    required_width: width.required_width,
+                }
+            })
+            .collect();
+        let plan = planner(
+            file.source(),
+            site.invocation,
+            target,
+            file.expansion_budget,
+            inputs,
+            &site.body.content,
+        )?;
+        emit(writer, file, site, generated, plan)
+    })?;
+    *file = result;
+    Ok(())
+}

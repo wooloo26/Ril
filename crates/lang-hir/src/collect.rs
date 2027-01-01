@@ -114,7 +114,9 @@ fn lower_impl(
     let mut expansion_errors = Vec::new();
     for file in program.files.values_mut() {
         let mut expanded = file.clone();
-        match super::expansion::expand(&mut expanded) {
+        match super::expansion::domain::expand(&mut expanded, target)
+            .and_then(|()| super::expansion::expand(&mut expanded))
+        {
             Ok(()) => *file = expanded,
             Err(mut diagnostic) => {
                 expanded.project_diagnostic(&mut diagnostic);

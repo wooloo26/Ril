@@ -3,6 +3,7 @@
 
 mod builtins;
 mod collect;
+pub mod domain;
 mod effects;
 mod expansion;
 mod imports;
@@ -615,6 +616,8 @@ pub struct File {
     trivia: Option<Arc<Vec<Trivia>>>,
     original: Option<Arc<File>>,
     expansion_budget: u64,
+    domain_planner: Option<domain::Planner>,
+    input_widths: Arc<domain::InputWidths>,
     quote_checks: Arc<expansion::QuoteChecks>,
     origins: Arc<[expansion::origins::Origin]>,
 }
@@ -631,6 +634,8 @@ impl File {
             trivia: None,
             original: None,
             expansion_budget: lang_source::DEFAULT_STATIC_BUDGET,
+            domain_planner: None,
+            input_widths: Arc::default(),
             quote_checks: Arc::default(),
             origins: Arc::default(),
         }
