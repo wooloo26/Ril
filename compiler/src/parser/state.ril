@@ -4,7 +4,7 @@ use pkg/ast/arena
 use pkg/ast/arena::(Ast, AstLen)
 use pkg/ast/ids::(ExprId, Mode, Name, PatternId, Spanned, StmtId, TypeId)
 use pkg/ast/ids
-use pkg/ast/nodes::(Expr, Pattern, Stmt, TypeNode)
+use pkg/ast/nodes::(Expr, MacroInsertion, Pattern, Stmt, TypeNode)
 use pkg/diag
 use pkg/diag::(Code, Diagnostic)
 use pkg/parser/cursor
@@ -127,6 +127,7 @@ pub eff Parser {
     fn add_ty(span: Span, value: TypeNode) -> TypeId
     fn add_pattern(span: Span, value: Pattern) -> PatternId
     fn add_stmt(span: Span, value: Stmt) -> StmtId
+    fn add_macro_insertion(insertion: MacroInsertion) -> ()
     fn set_stmt(id: StmtId, node: Spanned<Stmt>) -> ()
     fn add_group(span: Span, inner: ExprId) -> ExprId
 }
@@ -167,6 +168,7 @@ pub type ParserHandle = .{
     ^mut add_ty: fn(span: Span, value: TypeNode) &up -> TypeId,
     ^mut add_pattern: fn(span: Span, value: Pattern) &up -> PatternId,
     ^mut add_stmt: fn(span: Span, value: Stmt) &up -> StmtId,
+    ^mut add_macro_insertion: fn(insertion: MacroInsertion) &up -> (),
     ^mut set_stmt: fn(id: StmtId, node: Spanned<Stmt>) &up -> (),
     ^mut add_group: fn(span: Span, inner: ExprId) &up -> ExprId,
     ^mut extend_items: fn(ref items: []StmtId) &up -> (),
@@ -230,6 +232,7 @@ pub fn new_parser(
         ^mut add_ty: \span, value -> Arena::add_ty(mut st.ast, span, value),
         ^mut add_pattern: \span, value -> Arena::add_pattern(mut st.ast, span, value),
         ^mut add_stmt: \span, value -> Arena::add_stmt(mut st.ast, span, value),
+        ^mut add_macro_insertion: \insertion -> Arena::add_macro_insertion(mut st.ast, insertion),
         ^mut set_stmt: \id, node -> Arena::set_stmt(mut st.ast, id, node),
         ^mut add_group: \span, inner -> Arena::add_group(mut st.ast, span, inner),
         ^mut extend_items: \ref ids -> Arena::extend_items(mut st.ast, ref ids),

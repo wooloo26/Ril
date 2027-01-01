@@ -247,6 +247,21 @@ impl<'source> AstHasher<'source> {
         }
     }
 
+    fn hash_macro_insertions(&mut self, ast: &Ast) {
+        use lang_syntax::macro_syntax::MacroPosition;
+        self.mix(ast.macro_insertions().len());
+        for insertion in ast.macro_insertions() {
+            self.mix(match insertion.position {
+                MacroPosition::MatchArms => 1,
+                MacroPosition::Variants => 2,
+                MacroPosition::ForeignFunctions => 3,
+            });
+            self.mix_span(insertion.opening);
+            self.mix(insertion.index);
+            self.hash_expr(ast, insertion.expression);
+        }
+    }
+
     fn hash_storage(&mut self, ast: &Ast, st: &Storage) {
         self.mix_bool(st.variable);
         self.mix_mode(st.mode);
@@ -1593,6 +1608,7 @@ impl<'source> AstHasher<'source> {
 fn hash_ast(ast: &Ast, source: &SourceFile, tokens: &[lexer::Token]) -> String {
     let mut h = AstHasher::new(source, tokens);
     h.hash_stmts(ast, &ast.items);
+    h.hash_macro_insertions(ast);
     h.finish()
 }
 
@@ -1693,6 +1709,38 @@ fn run_self_hosted_parity_batch(items: &[(String, Option<FileKind>, Vec<u8>)]) -
 
 fn language_entries() -> Vec<(String, FileKind, Vec<u8>)> {
     let mut entries = Vec::new();
+    for (name, source) in [
+        (
+            "macro_insertions",
+            "type sum State { Idle; macro(enter()); macro(exit()); Done }\n\
+             fn name(value: State) -> str { match value { macro(names<State>()) } }\n\
+             ffi(c) Input { macro(first()); fn read() @io -> int; macro(last()) }",
+        ),
+        (
+            "macro_insertions_only",
+            "type sum State { macro(variants()) }\n\
+             ffi(c) Output { macro(declarations()) }\n\
+             fn run(n: int) -> int { match n { 0 -> 0; macro(more()); _ -> 1 } }",
+        ),
+        (
+            "invalid_variant_splice",
+            "type sum Unknown { macro[names] }",
+        ),
+        (
+            "invalid_foreign_template",
+            "ffi(c) Unknown { macro { declarations } }",
+        ),
+        (
+            "missing_arm_separator",
+            "fn f(n: int) -> int { match n { macro(more()) _ -> 1 } }",
+        ),
+    ] {
+        entries.push((
+            format!("{name}.ril"),
+            FileKind::Module,
+            source.as_bytes().to_vec(),
+        ));
+    }
     for suite in lang_test::discover(&repo_root().join("tests")).expect("discover language suites")
     {
         for case in suite.cases {
@@ -1765,6 +1813,7 @@ fn semantic_hash(src: &SourceFile, kind: FileKind) -> Option<String> {
     let mut hasher = AstHasher::new(src, &tokens);
     hasher.compare_layout = false;
     hasher.hash_stmts(&ast, &ast.items);
+    hasher.hash_macro_insertions(&ast);
     Some(hasher.finish())
 }
 

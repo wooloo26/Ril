@@ -37,6 +37,7 @@ use pkg/ast/nodes::(
     InTarget,
     MatchArm,
     MacroExpression,
+    MacroPosition,
     Member,
     Obligations,
     Parameter,
@@ -1427,5 +1428,17 @@ mut fn hash_pat(via ast: Ast, mut h: Hasher, id: PatternId) -> () {
 pub fn hash_ast(via ast: Ast, source: SourceFile, tokens: []Token) -> str {
     let mut h = Hasher.{ var h1: 2166136261, var h2: 3326293297, source, tokens }
     hash_stmts(ast, mut h, Arena::items(ast))
+    let insertions = Arena::macro_insertions(ast)
+    mix(mut h, len(insertions))
+    per insertions as insertion {
+        mix(mut h, match insertion.position {
+            MacroPosition::MatchArms -> 1
+            MacroPosition::Variants -> 2
+            MacroPosition::ForeignFunctions -> 3
+        })
+        mix_span(mut h, insertion.opening)
+        mix(mut h, insertion.index)
+        hash_expr(ast, mut h, insertion.expression)
+    }
     "{h.h1}_{h.h2}"
 }

@@ -8,6 +8,7 @@ use pkg/ast/nodes::(
     InputKind,
     MacroExpression,
     MacroParameterType,
+    MacroPosition,
     StmtKind,
     TypeDefinition,
     TypeNode,
@@ -257,6 +258,43 @@ fn rejects_invalid_macro_boundaries() -> () {
     Test::assert_eq(
         parse_err_code(66, "macro fn main() -> () {{ () }}", FileKind::Module),
         Code::E0904,
+    )
+}
+
+meta[Test::Case]
+fn list_macro_insertions_are_not_synthetic_members() -> () {
+    let text = lines([
+        "type sum State {{ Idle; macro(enter()); macro(exit()); Done }}",
+        "fn name(value: State) -> str {{ match value {{ macro(names<State>()) }} }}",
+        "ffi(c) Input {{ macro(first()); fn read() @io -> int; macro(last()) }}",
+    ])
+    let tree = parse_ok(71, text, FileKind::Module)
+    let [state, _, foreign] = Arena::items(tree) else { Test::fail("expected three items") }
+    let StmtKind::TypeDeclStmt(declaration) = Arena::stmt(tree, state)._.value.kind else {
+        Test::fail("expected a sum")
+    }
+    let TypeDefinition::Sum(variants) = declaration.definition else {
+        Test::fail("expected sum members")
+    }
+    Test::assert_eq(len(variants), 2)
+    let StmtKind::ForeignUse(.., functions) = Arena::stmt(tree, foreign)._.value.kind else {
+        Test::fail("expected foreign declarations")
+    }
+    Test::assert_eq(len(functions), 1)
+    let [enter, exit, names, first, last] = Arena::macro_insertions(tree) else {
+        Test::fail("expected five macro insertions")
+    }
+    Test::assert_eq(enter.position, MacroPosition::Variants)
+    Test::assert_eq(enter.opening, exit.opening)
+    Test::assert(enter.index == 1 && exit.index == 1)
+    Test::assert_eq(names.position, MacroPosition::MatchArms)
+    Test::assert_eq(names.index, 0)
+    Test::assert_eq(first.position, MacroPosition::ForeignFunctions)
+    Test::assert_eq(first.opening, last.opening)
+    Test::assert(first.index == 0 && last.index == 1)
+    Test::assert_eq(
+        parse_err_code(72, "type sum Wrong {{ macro[variants] }}", FileKind::Module),
+        Code::E0120,
     )
 }
 

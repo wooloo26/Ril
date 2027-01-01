@@ -12,8 +12,10 @@ use pkg/ast/nodes::(
     MacroArgument,
     MacroDefinition,
     MacroExpression,
+    MacroInsertion,
     MacroParameter,
     MacroParameterType,
+    MacroPosition,
     Path,
 )
 use pkg/diag
@@ -221,6 +223,15 @@ fn call() @Parser -> !<MacroExpression, Diagnostic> {
     State::skip_lines()
     ^State::close_delim(")")
     Ok(MacroExpression::Call(path, arguments, body))
+}
+
+pkg fn insertion(position: MacroPosition, opening: Span, index: Nat) @Parser -> !<(), Diagnostic> {
+    if State::next_text() != "(" {
+        return Err(State::unexpected("expected a macro invocation in this list"))
+    }
+    let invocation = ^expression()
+    Parser::add_macro_insertion(MacroInsertion.{ expression: invocation, position, opening, index })
+    Ok()
 }
 
 pkg fn expression() @Parser -> !<ExprId, Diagnostic> {

@@ -13,6 +13,7 @@ use pkg/ast/nodes::(
     Import,
     ImportTarget,
     MacroExpression,
+    MacroPosition,
     StmtKind,
     WhereProof,
     WhereProofKind,
@@ -290,6 +291,16 @@ pkg fn print_stmt(id: StmtId) @Fmt -> DocId {
     if let StmtKind::Function(function) = stmt.kind &&
         let Some(body) = function.body &&
         let Expr::Macro(MacroExpression::FunctionBody(..)) = Arena::expr(Fmt::ast(), body)._.value {
+        return Context::macro_syntax(stmt_span)
+    }
+    let preserve = match stmt.kind {
+        StmtKind::TypeDeclStmt(_) ->
+            Arena::has_macro_insertion(Fmt::ast(), stmt_span, MacroPosition::Variants)
+        StmtKind::ForeignUse(..) ->
+            Arena::has_macro_insertion(Fmt::ast(), stmt_span, MacroPosition::ForeignFunctions)
+        _ -> false
+    }
+    if preserve {
         return Context::macro_syntax(stmt_span)
     }
     let has_macro_body = match stmt.kind {

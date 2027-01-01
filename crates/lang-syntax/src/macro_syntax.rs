@@ -5,12 +5,30 @@
 //! macro that accepts it. Spans retain comments and whitespace between tokens.
 use crate::{
     lexer::{Kind, Token},
-    syntax::{Argument, GenericParam, Name, Path, TypeId},
+    syntax::{Argument, ExprId, GenericParam, Name, Path, TypeId},
 };
 use lang_source::{
     diag::{Code, Diagnostic},
     span::Span,
 };
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MacroPosition {
+    MatchArms,
+    Variants,
+    ForeignFunctions,
+}
+
+/// A call in a list awaiting expansion. The opening delimiter identifies
+/// the owner. The index counts preceding ordinary members, so adjacent
+/// insertions may have the same index and retain their source order.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct MacroInsertion {
+    pub expression: ExprId,
+    pub position: MacroPosition,
+    pub opening: Span,
+    pub index: usize,
+}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum TokenTree {

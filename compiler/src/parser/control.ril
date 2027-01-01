@@ -11,6 +11,7 @@ use pkg/ast/nodes::(
     GuardArm,
     LoopInit,
     LoopSpec,
+    MacroPosition,
     MatchArm,
     RecurArg,
     WhereProof,
@@ -20,6 +21,7 @@ use pkg/diag
 use pkg/diag::(Code, Diagnostic)
 use pkg/parser/cursor
 use pkg/parser/lookahead
+use pkg/parser/macros
 use pkg/parser/parse_expr
 use pkg/parser/parse_stmt
 use pkg/parser/pat
@@ -251,12 +253,16 @@ pkg fn parse_match_expr(is_meta: bool) @Parser -> !<Expr, Diagnostic> {
 }
 
 fn parse_match_arms_block() @Parser -> new !<[]MatchArm, Diagnostic> {
-    ^State::open_delim("{{", "}}", Layout::Block)
+    let opening = ^State::open_delim("{{", "}}", Layout::Block)
     State::separators()
     let mut arms: []MatchArm = []
     loop @diverge {
         if !State::is_text("}}") {
-            Array::push(mut arms, ^parse_match_arm())
+            if State::is_text("macro") {
+                ^Macros::insertion(MacroPosition::MatchArms, opening, len(ref arms))
+            } else {
+                Array::push(mut arms, ^parse_match_arm())
+            }
             if State::separators() {
                 recur()
             }

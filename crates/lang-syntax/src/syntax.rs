@@ -32,12 +32,14 @@ macro_rules! arenas {
         #[derive(Clone, Copy, Debug)]
         pub(crate) struct AstLen {
             $( $field: usize, )*
+            macro_insertions: usize,
         }
 
         #[derive(Clone, Debug, Default)]
         pub struct Ast {
             $( $field: Vec<Spanned<$node>>, )*
             grouped: HashSet<ExprId>,
+            macro_insertions: Vec<crate::macro_syntax::MacroInsertion>,
             pub items: Vec<StmtId>,
         }
 
@@ -57,11 +59,13 @@ macro_rules! arenas {
             pub(crate) fn snapshot_len(&self) -> AstLen {
                 AstLen {
                     $( $field: self.$field.len(), )*
+                    macro_insertions: self.macro_insertions.len(),
                 }
             }
 
             pub(crate) fn truncate(&mut self, len: AstLen) {
                 $( self.$field.truncate(len.$field); )*
+                self.macro_insertions.truncate(len.macro_insertions);
                 self.grouped.retain(|id| id.0 < len.exprs);
             }
         }
@@ -76,6 +80,14 @@ arenas! {
 }
 
 impl Ast {
+    pub fn macro_insertions(&self) -> &[crate::macro_syntax::MacroInsertion] {
+        &self.macro_insertions
+    }
+
+    pub(crate) fn add_macro_insertion(&mut self, insertion: crate::macro_syntax::MacroInsertion) {
+        self.macro_insertions.push(insertion);
+    }
+
     pub(crate) fn add_group(&mut self, span: Span, inner: ExprId) -> ExprId {
         if let Some(node) = self.exprs.get_mut(inner.0) {
             node.span = span;

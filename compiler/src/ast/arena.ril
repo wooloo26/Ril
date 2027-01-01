@@ -2,7 +2,7 @@
 
 use pkg/ast/ids
 use pkg/ast/ids::(ExprId, PatternId, Spanned, StmtId, TypeId)
-use pkg/ast/nodes::(Expr, Pattern, RefinementPred, Stmt, TypeNode)
+use pkg/ast/nodes::(Expr, MacroInsertion, MacroPosition, Pattern, RefinementPred, Stmt, TypeNode)
 use pkg/spans::(Span)
 
 pub type nom AstLen(.{
@@ -10,6 +10,7 @@ pub type nom AstLen(.{
     types: Nat,
     patterns: Nat,
     statements: Nat,
+    macro_insertions: Nat,
 })
 
 -- Invariant: `len(grouped) == len(exprs)` across all pushes, rollbacks, and snapshots.
@@ -18,6 +19,7 @@ pub type(sub) nom Ast(.{
     mut types: []Spanned<TypeNode>,
     mut patterns: []Spanned<Pattern>,
     mut statements: []Spanned<Stmt>,
+    mut macro_insertions: []MacroInsertion,
     mut grouped: []bool,
     mut items: []StmtId,
 })
@@ -28,18 +30,20 @@ pub fn empty() -> new Ast {
         mut types: [],
         mut patterns: [],
         mut statements: [],
+        mut macro_insertions: [],
         mut grouped: [],
         mut items: [],
     })
 }
 
--- Returns a detached shallow snapshot copying the 6 node-ID arrays, not node payloads.
+-- Returns a detached shallow snapshot of the node tables.
 pub ref fn snapshot(ref ast: Ast) -> new Ast {
     Ast::(.{
         mut exprs: ast._.exprs[..],
         mut types: ast._.types[..],
         mut patterns: ast._.patterns[..],
         mut statements: ast._.statements[..],
+        mut macro_insertions: ast._.macro_insertions[..],
         mut grouped: ast._.grouped[..],
         mut items: ast._.items[..],
     })
@@ -47,6 +51,24 @@ pub ref fn snapshot(ref ast: Ast) -> new Ast {
 
 pub fn items(via ast: Ast) -> new []StmtId {
     ast._.items[..]
+}
+
+pub fn macro_insertions(via ast: Ast) -> new []MacroInsertion {
+    ast._.macro_insertions[..]
+}
+
+pub fn has_macro_insertion(via ast: Ast, span: Span, position: MacroPosition) -> bool {
+    per ref ast._.macro_insertions as insertion {
+        if insertion.position == position &&
+            in(insertion.opening._.start, span._.start..span._.end) {
+            return true
+        }
+    }
+    false
+}
+
+pub mut fn add_macro_insertion(mut ast: Ast, insertion: MacroInsertion) -> () {
+    Array::push(mut ast._.macro_insertions, insertion)
 }
 
 pub mut fn extend_items(mut ast: Ast, via ids: []StmtId) -> () {
@@ -63,6 +85,7 @@ pub fn snapshot_len(via ast: Ast) -> AstLen {
         types: len(ref ast._.types),
         patterns: len(ref ast._.patterns),
         statements: len(ref ast._.statements),
+        macro_insertions: len(ref ast._.macro_insertions),
     })
 }
 
@@ -72,6 +95,7 @@ pub mut fn truncate(mut ast: Ast, saved: AstLen) -> () {
     Array::truncate(mut ast._.types, saved._.types)
     Array::truncate(mut ast._.patterns, saved._.patterns)
     Array::truncate(mut ast._.statements, saved._.statements)
+    Array::truncate(mut ast._.macro_insertions, saved._.macro_insertions)
 }
 
 pub mut fn add_expr(mut ast: Ast, span: Span, value: Expr) -> ExprId {

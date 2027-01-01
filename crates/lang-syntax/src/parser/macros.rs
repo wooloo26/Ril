@@ -5,13 +5,32 @@ use crate::{
     lexer::{IdentKind, Kind, Word},
     macro_syntax::{
         InputKind, InputType, MacroArgument, MacroCall, MacroDefinition, MacroExpression,
-        MacroParameter, MacroParameterType, TokenGroup,
+        MacroInsertion, MacroParameter, MacroParameterType, MacroPosition, TokenGroup,
     },
     syntax::{Expr, ExprId, Path},
 };
-use lang_source::diag::Code;
+use lang_source::{diag::Code, span::Span};
 
 impl Parser<'_> {
+    pub(super) fn macro_insertion(
+        &mut self,
+        position: MacroPosition,
+        opening: Span,
+        index: usize,
+    ) -> Result<()> {
+        if self.next_text() != "(" {
+            return Err(self.unexpected("expected a macro invocation in this list"));
+        }
+        let expression = self.macro_expression()?;
+        self.ast.add_macro_insertion(MacroInsertion {
+            expression,
+            position,
+            opening,
+            index,
+        });
+        Ok(())
+    }
+
     pub(super) fn token_group(&mut self) -> Result<TokenGroup> {
         let (group, next) = TokenGroup::parse(
             self.tokens,
@@ -221,7 +240,7 @@ impl Parser<'_> {
 mod tests {
     use crate::{
         lexer::{Kind, lex},
-        macro_syntax::{InputKind, MacroExpression, MacroParameterType, TokenTree},
+        macro_syntax::{InputKind, MacroExpression, MacroParameterType, MacroPosition, TokenTree},
         parser::{FileKind, parse, parse_with_recovery},
         syntax::{Ast, Expr, StmtKind},
     };
@@ -327,6 +346,81 @@ macro fn source_of(quote value: int) -> str { macro { value } }",
             matches!(&tree.expr(function.body.ok_or("missing body")?).value,Expr::Macro(expression) if matches!(expression.as_ref(), MacroExpression::FunctionBody{..}))
         );
         Ok(())
+    }
+
+    #[test]
+    fn list_insertions_keep_owner_and_order_without_dummy_members() -> Result<(), String> {
+        use crate::syntax::TypeDefinition;
+        let mut tree = parse_input(
+            r"
+type sum Event {
+    Start
+    macro(enter())
+    macro(exit())
+    Stop
+}
+fn name(event: Event) -> str {
+    match event { macro(names<Event>()) }
+}
+ffi(c) Input {
+    macro(declarations())
+    fn read() @io -> int
+    macro(remaining())
+}
+",
+        )?;
+        let [event, _, input] = tree.items.as_slice() else {
+            return Err("expected three declarations".into());
+        };
+        assert!(
+            matches!(&tree.stmt(*event).value.kind, StmtKind::Type(declaration)
+            if matches!(&declaration.definition, TypeDefinition::Sum(items) if items.len() == 2))
+        );
+        assert!(
+            matches!(&tree.stmt(*input).value.kind, StmtKind::ForeignUse { items, .. } if items.len() == 1)
+        );
+        assert!(
+            tree.expressions()
+                .any(|node| matches!(&node.value, Expr::Match { arms, .. } if arms.is_empty()))
+        );
+        let [enter, exit, names, declarations, remaining] = tree.macro_insertions() else {
+            return Err("missing list insertions".into());
+        };
+        assert_eq!((enter.position, enter.index), (MacroPosition::Variants, 1));
+        assert_eq!(enter.opening, exit.opening);
+        assert_eq!(exit.index, 1);
+        assert!(tree.expr(enter.expression).span.end < tree.expr(exit.expression).span.start);
+        assert_eq!((names.position, names.index), (MacroPosition::MatchArms, 0));
+        assert_eq!(
+            (declarations.position, declarations.index),
+            (MacroPosition::ForeignFunctions, 0)
+        );
+        assert_eq!(declarations.opening, remaining.opening);
+        assert_eq!(remaining.index, 1);
+        let extra = *remaining;
+        let saved = tree.snapshot_len();
+        tree.add_macro_insertion(extra);
+        tree.truncate(saved);
+        assert_eq!(tree.macro_insertions().len(), 5);
+        Ok(())
+    }
+
+    #[test]
+    fn list_insertions_require_calls_and_statement_boundaries() {
+        for text in [
+            "type sum Only { macro(variants()) }",
+            "ffi(c) Only { macro(functions()) }",
+            "fn only(n: int) -> int { match n { macro(arms()) } }",
+        ] {
+            assert!(parse_input(text).is_ok(), "{text}");
+        }
+        for text in [
+            "type sum Invalid { macro[variants] }",
+            "ffi(c) Invalid { macro { fn read() -> int } }",
+            "fn invalid(n: int) -> int { match n { macro(name()) _ -> 0 } }",
+        ] {
+            assert!(parse_input(text).is_err(), "{text}");
+        }
     }
 
     #[test]

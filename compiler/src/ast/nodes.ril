@@ -312,6 +312,19 @@ pub type MacroDefinition = .{
 
 pub type MacroArgument = .{ quote: ?Span, argument: Argument }
 
+pub type sum MacroPosition {
+    MatchArms
+    Variants
+    ForeignFunctions
+}
+
+pub type MacroInsertion = .{
+    expression: ExprId,
+    position: MacroPosition,
+    opening: Span,
+    index: Nat,
+}
+
 pub type sum MacroExpression {
     Call(Path, []MacroArgument, ?Span)
     FunctionBody(Path, Span)

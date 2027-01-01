@@ -1643,8 +1643,16 @@ impl Parser<'_> {
         let mut variants = Vec::new();
         self.separators();
         while !self.is("}") {
-            let variant = self.parse_sum_variant(true)?;
-            variants.push(variant);
+            if self.is("macro") {
+                self.macro_insertion(
+                    crate::macro_syntax::MacroPosition::Variants,
+                    body_start,
+                    variants.len(),
+                )?;
+            } else {
+                let variant = self.parse_sum_variant(true)?;
+                variants.push(variant);
+            }
             if !self.separators() {
                 break;
             }
@@ -2259,10 +2267,21 @@ impl Parser<'_> {
             ));
         }
         let name = self.name(Some(Word::Pascal), false)?;
-        self.open("{", "}", Layout::Block)?;
+        let opening = self.open("{", "}", Layout::Block)?;
         let mut items = Vec::new();
         self.separators();
         while !self.is("}") {
+            if self.is("macro") {
+                self.macro_insertion(
+                    crate::macro_syntax::MacroPosition::ForeignFunctions,
+                    opening,
+                    items.len(),
+                )?;
+                if !self.separators() {
+                    break;
+                }
+                continue;
+            }
             let start = self.current().span;
             let attrs = self.attributes()?;
             if self.eat("pub") || self.eat("pkg") {

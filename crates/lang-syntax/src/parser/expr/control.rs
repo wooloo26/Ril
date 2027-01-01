@@ -335,11 +335,17 @@ impl Parser<'_> {
     }
 
     fn parse_match_arms_block(&mut self) -> Result<Vec<MatchArm>> {
-        self.open("{", "}", Layout::Block)?;
+        let opening = self.open("{", "}", Layout::Block)?;
         self.separators();
         let mut arms = Vec::new();
         while !self.is("}") {
-            if (self.is("meta") && self.next_text() == "per") || self.is("per") {
+            if self.is("macro") {
+                self.macro_insertion(
+                    crate::macro_syntax::MacroPosition::MatchArms,
+                    opening,
+                    arms.len(),
+                )?;
+            } else if (self.is("meta") && self.next_text() == "per") || self.is("per") {
                 let start = self.current().span;
                 let is_meta = self.eat("meta");
                 let (_, _, pattern, source) = self.parse_per_clause(false)?;

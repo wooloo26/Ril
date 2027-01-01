@@ -56,6 +56,23 @@ fn preserves_macro_spelling_and_embedded_comments() -> () {
 }
 
 meta[Test::Case]
+fn preserves_macro_insertions_between_list_members() -> () {
+    let source = lines([
+        "type sum State {{ Idle; macro(enter()); macro(exit()); Done }}",
+        "",
+        "fn name(value: State) -> str {{",
+        "    match value {{",
+        "        -- Domain-specific names.",
+        "        macro(names<State>())",
+        "    }}",
+        "}}",
+        "",
+        "ffi(c) Input {{ macro(first()); fn read() @io -> int; macro(last()) }}",
+    ])
+    Test::assert_eq(fmt_idempotent(source), source)
+}
+
+meta[Test::Case]
 fn preserves_strings_tight_nominals_and_operators() -> () {
     let strings_src = lines([
         "fn demo(msg: str = \"hello\") -> str {{",

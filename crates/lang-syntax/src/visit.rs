@@ -132,6 +132,9 @@ pub trait AstVisitor<'ast> {
 
 pub fn walk_ast<'ast, V: AstVisitor<'ast> + ?Sized>(v: &mut V, ast: &'ast Ast) {
     v.visit_stmt_list(ast, &ast.items);
+    for insertion in ast.macro_insertions() {
+        v.visit_expr(ast, insertion.expression);
+    }
 }
 
 pub fn walk_stmt_list<'ast, V: AstVisitor<'ast> + ?Sized>(

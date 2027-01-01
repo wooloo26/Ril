@@ -5,12 +5,21 @@
 
 use pkg/ast/ids::(ExprId, RepVisibility, TypeId, TypeKind)
 use pkg/ast/nodes
-use pkg/ast/nodes::(Storage, TypeDecl, TypeDefinition, TypeFnReturn, TypeNode, Variant)
+use pkg/ast/nodes::(
+    MacroPosition,
+    Storage,
+    TypeDecl,
+    TypeDefinition,
+    TypeFnReturn,
+    TypeNode,
+    Variant,
+)
 use pkg/diag
 use pkg/diag::(Code, Diagnostic)
 use pkg/parser/control
 use pkg/parser/cursor::(FileKind)
 use pkg/parser/decl
+use pkg/parser/macros
 use pkg/parser/parse_path
 use pkg/parser/parse_stmt
 use pkg/parser/state
@@ -288,8 +297,8 @@ fn parse_sum_type_decl(is_linear: bool, rep_vis: RepVisibility) @Parser -> !<Typ
             "place '(sub)'/'(pkg)' right after 'type', e.g. 'type(sub) sum Name {{ ... }}'",
         ))
     }
-    ^State::open_delim("{{", "}}", Layout::Block)
-    let variants = ^parse_sum_variants()
+    let opening = ^State::open_delim("{{", "}}", Layout::Block)
+    let variants = ^parse_sum_variants(opening)
     ^State::close_delim("}}")
     if State::is_text("|>") {
         return Err(Diag::error(
@@ -422,13 +431,17 @@ fn parse_data_type_definition() @Parser -> new !<TypeDefinition, Diagnostic> {
     Ok(TypeDefinition::Data(ty))
 }
 
-fn parse_sum_variants() @Parser -> new !<[]Variant, Diagnostic> {
+fn parse_sum_variants(opening: Span) @Parser -> new !<[]Variant, Diagnostic> {
     let mut variants: []Variant = []
     State::separators()
     loop @diverge {
         if !State::is_text("}}") {
-            let v = ^parse_sum_variant(true)
-            Array::push(mut variants, v)
+            if State::is_text("macro") {
+                ^Macros::insertion(MacroPosition::Variants, opening, len(ref variants))
+            } else {
+                let variant = ^parse_sum_variant(true)
+                Array::push(mut variants, variant)
+            }
             if State::separators() {
                 recur()
             }
