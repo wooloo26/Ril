@@ -119,3 +119,20 @@ macro fn passthrough(site: Macro::Call) -> int {
     }
 }
 fn main() -> () { assert(macro(passthrough(41)) == 42) }
+
+-- @case generated_function_can_select_its_own_body_macro run-pass backend=both
+macro fn pick(site: Macro::Call) -> int { Macro::input(site, 0) }
+
+macro fn factory(meta name: str) -> Macro::Declarations {
+    let function = Macro::identifier(name)
+    macro {
+        macro(pick) fn macro[function](value: int) -> int {}
+    }
+}
+
+macro(factory("identity"))
+
+fn main() -> () {
+    let callback: fn(int) -> int = identity
+    assert(callback(42) == 42)
+}

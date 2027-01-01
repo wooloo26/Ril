@@ -483,9 +483,11 @@ pub(super) fn expand(file: &mut File, program: &crate::Program) -> Result<(), Di
     {
         return Ok(());
     }
-    functions::expand(file)?;
     let extra = libraries::attach(program, file)?;
     loop {
+        // A declaration template may itself define a domain function.
+        // The new body must be an invocation before scanning this round.
+        functions::expand(file)?;
         let mut positions: BTreeMap<_, _> = file
             .ast
             .macro_insertions()
