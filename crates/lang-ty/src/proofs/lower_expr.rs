@@ -312,6 +312,20 @@ impl Checker<'_> {
                             }
                         }
                     }
+                    if op.value == "=="
+                        && let Some(predicate) =
+                            super::product_equality(self.ast(file), *left, *right, |factor| {
+                                match self.lower_tf_lin(file, factor, locals).ok()? {
+                                    LinExpr::Pos { atom, offset: 0 } => Some(atom),
+                                    LinExpr::Const(value) => {
+                                        Some(ProofAtom::Const(KeyConst::Int(value)))
+                                    }
+                                    _ => None,
+                                }
+                            })
+                    {
+                        return Ok(predicate);
+                    }
                     // Targeted 2D stride / rectangle product bound: `a * b <= rhs` or `rhs >= a * b`.
                     if matches!(op.value.as_str(), "<=" | ">=") {
                         let (mul_side, rhs_side) = if op.value == "<=" {

@@ -5190,7 +5190,7 @@ fn private_inc(n: Nat) -> int {
     n + 1
 }
 
-fn ok(buf: []U8, n: 1..=1000, x: U8) -> int where len(buf) == 4 * n {
+fn ok(buf: []U8, n: 1..=1000, x: U8) -> int where Len<buf> == 4 * n {
     let low: 0..=7 = x & 7
     let hi: 0..=15 = x >> 4
     let inc: 1.. = private_inc(low)
@@ -7711,4 +7711,152 @@ fn run() -> int {
     let mut xs: []Ticket = [Ticket::(1), Ticket::(2)]
     -- ^ E0625
     take(Array::remove(mut xs, 0))
+}
+
+-- @case length_contract_rejects_runtime_length_in_signature compile-fail E0810
+fn capacity(values: []int, index: Nat) -> () where len(values) > index { () }
+--                                                 ^ E0810
+
+-- @case length_contract_rejects_runtime_length_in_exit compile-fail E0810
+fn fixed(values: []int) -> () where -> len(values) == 4 { () }
+--                                      ^ E0810
+
+-- @case length_contract_implicit_size_narrows_index compile-pass
+fn read(values: [size]int, index: Nat) -> int where size > index {
+    values[index]
+}
+fn example() -> int {
+    read(index: 0, values: [10]) + read([10, 20], 1)
+}
+
+-- @case length_contract_implicit_size_does_not_prove_lower_bound compile-fail E0362
+fn read(values: [size]int, index: int) -> int where size > index {
+    values[index]
+    -- ^ E0362
+}
+
+-- @case length_contract_implicit_size_checks_reordered_arguments compile-fail E0364
+fn read(values: [size]int, index: Nat) -> int where size > index { values[index] }
+fn example() -> int {
+    read(index: 2, values: [10, 20])
+    -- ^ E0364
+}
+
+-- @case length_contract_empty_input_fails compile-fail E0364
+fn check(values: []int, index: Nat) -> () where index < Len<values> { () }
+fn example() -> () {
+    check([], 0)
+    -- ^ E0364
+}
+
+-- @case length_contract_indirect_call_checks_boundary compile-fail E0364
+fn check(values: []int, index: Nat) -> () where index < Len<values> { () }
+fn example() -> () {
+    let required = check
+    required([10, 20], 2)
+    -- ^ E0364
+}
+
+-- @case length_contract_guard_static_and_builtin_function_value run-pass
+meta let COUNT = len([1, 2, 3])
+fn read(values: []int, index: Nat) -> int where index < Len<values> { values[index] }
+ref fn live(ref values: []int, index: Nat) -> int {
+    if index < len(ref values) { values[index] } else { 0 }
+}
+fn main() -> () {
+    let measure = len<[]int>
+    let values = [10, 20]
+    let required = read
+    assert(COUNT == 3 && measure(values) == 2)
+    assert(required(values, 0) == 10)
+    assert(read(index: 1, values: values) == 20)
+    assert(live(values, 2) == 0)
+}
+
+-- @case length_contract_shadowed_len_does_not_prove_bounds compile-fail E0362
+sub Numbers { pub fn len(values: []int) -> int { 10 } }
+fn read(values: []int, index: Nat) -> int {
+    if index < Numbers::len(values) {
+        values[index]
+        -- ^ E0362
+    } else { 0 }
+}
+
+-- @case length_contract_guard_invalidated_after_write compile-fail E0362
+mut fn clear_then_read(mut values: []int, index: Nat) -> int {
+    if index < len(ref values) {
+        Array::clear(mut values)
+        values[index]
+        -- ^ E0362
+    } else { 0 }
+}
+
+-- @case length_contract_rejects_unsupported_symbolic_signature compile-fail E0365
+fn square(values: []int, width: Nat) -> () where Len<values> == width * width + width { () }
+--                                               ^ E0365
+
+-- @case length_contract_constant_scale_checks_boundary compile-fail E0364
+fn rows(values: []int, count: Nat) -> () where Len<values> == 2 * count { () }
+fn check() -> () {
+    rows([1, 2], 1)
+    rows([1, 2], 2)
+    -- ^ E0364
+}
+
+-- @case length_contract_implicit_function_value_fails_at_boundary compile-fail E0364
+fn read(values: [size]int, index: Nat) -> int where index < size { values[index] }
+fn check() -> int {
+    let required = read
+    required([10], 1)
+    -- ^ E0364
+}
+
+-- @case length_contract_postcondition_distinguishes_entry compile-fail E0364
+mut fn append(mut values: []int) -> () where -> Len<values> == Len<Pre<values>> {
+    Array::push(mut values, 4)
+    -- ^ E0364
+}
+
+-- @case length_contract_pre_and_post_change_together compile-pass
+mut fn append(mut values: []int) -> () where -> Len<values> == Len<Pre<values>> + 1 {
+    Array::push(mut values, 4)
+}
+mut fn forward(mut values: []int) -> () where -> Len<values> == Len<Pre<values>> + 1 {
+    append(mut values)
+}
+
+-- @case length_contract_static_limit_survives_function_value compile-fail E0364
+meta fn minimum_length(base: Nat) -> int { base + 1 }
+fn require_pair(values: []int) -> () where minimum_length(1) <= Len<values> { () }
+fn example() -> () {
+    let check = require_pair
+    check([1, 2])
+    check([1])
+    -- ^ E0364
+}
+
+-- @case length_contract_symbolic_product_survives_indirect_calls compile-fail E0364
+fn area(data: []int, width: Nat, height: Nat) -> int
+where Len<data> == width * height {
+    len(data)
+}
+fn relay(data: []int, width: Nat, height: Nat) -> int
+where Len<data> == width * height {
+    area(data, width, height)
+}
+fn example() -> int {
+    let check = relay
+    let _ = check([0, 1, 2, 3], 2, 2)
+    check([0, 1, 2, 3], 2, 3)
+    -- ^ E0364
+}
+
+-- @case length_contract_loop_division_rejects_bad_initial_state compile-fail E0364
+fn bad(data: []int) -> int {
+    let size = len(data)
+    loop size as remaining
+    -- ^ E0364
+    where 0 <= remaining && remaining <= size / 2 {
+        remaining
+    }
 }

@@ -692,15 +692,25 @@ impl Checker<'_> {
                 Ty::Unknown
             }
         };
-        if !named {
-            for wp in &signature.where_proofs {
+        // Fold static calls in expression contracts while the formal slots are
+        // bound. A function can be used as a value before its body is checked.
+        for wp in &signature.where_proofs {
+            if !named
+                || matches!(
+                    wp.kind,
+                    syntax::WhereProofKind::Entry(syntax::RefinementPred::Expr(_))
+                        | syntax::WhereProofKind::Exit(syntax::RefinementPred::Expr(_))
+                )
+            {
                 self.check_where_proof_item(env, wp);
             }
+        }
+        if !named {
             self.validate_implicit_indices(env, env.ctx.file, signature);
         }
         let param_tys: Vec<Ty> = params.iter().map(|p| p.ty.clone()).collect();
         let (preconditions, postconditions) =
-            self.export_signature_proofs(env.ctx.file, signature, &param_tys, &result);
+            self.export_signature_proofs(env.ctx.file, signature, &param_tys, &result, !named);
         for (pid, prev) in saved_bindings.into_iter().rev() {
             if let Some(old) = prev {
                 self.bindings.insert(pid, old);

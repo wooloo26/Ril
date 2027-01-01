@@ -14,7 +14,7 @@ use crate::{
 };
 
 use super::{
-    CallReturnProof, ExportProof, ProofArgVal, ReturnAtom, ReturnPredExt, TfLocal,
+    CallReturnProof, ExportProof, LinExpr, ProofArgVal, ReturnAtom, ReturnPredExt, TfLocal,
     ast_arg_to_proof_val, remap_pre_to_post_entry,
 };
 
@@ -225,6 +225,7 @@ impl Checker<'_> {
         signature: &syntax::Signature,
         param_tys: &[Ty],
         result_ty: &Ty,
+        checked: bool,
     ) -> (Vec<ExportProof>, Vec<ExportProof>) {
         let mut param_locals: HashMap<DefinitionId, TfLocal> = HashMap::new();
         let mut return_locals: HashMap<DefinitionId, TfLocal> = HashMap::new();
@@ -288,6 +289,43 @@ impl Checker<'_> {
             });
             if let Some(pty) = pty {
                 let norm_pty = self.normalize(&pty);
+                // Implicit indices have no argument slot. Express an exact array
+                // dimension in terms of its determining argument, including on
+                // function values whose declaration is no longer available.
+                if let Ty::Refined(_, refinements) = &norm_pty {
+                    for refinement in refinements {
+                        let crate::TypeRefinement::ArrayLen {
+                            lo: Some(crate::BoundExpr::Place(lower, 0)),
+                            hi: Some(crate::BoundExpr::Place(upper, 0)),
+                            inclusive: true,
+                        } = refinement
+                        else {
+                            continue;
+                        };
+                        if lower != upper
+                            || !lower.path.is_empty()
+                            || !self.hir.is_erased_index(lower.root)
+                        {
+                            continue;
+                        }
+                        let dimension = |param_idx, is_entry| {
+                            TfLocal::Lin(LinExpr::Pos {
+                                atom: ProofAtom::Len(ProofPlace {
+                                    param_idx,
+                                    path: Vec::new(),
+                                    is_entry,
+                                }),
+                                offset: 0,
+                            })
+                        };
+                        param_locals
+                            .entry(lower.root)
+                            .or_insert_with(|| dimension(idx, false));
+                        return_locals
+                            .entry(lower.root)
+                            .or_insert_with(|| dimension(idx + 1, true));
+                    }
+                }
                 self.export_ty_refinements(
                     &norm_pty,
                     &subject_place,
@@ -307,19 +345,12 @@ impl Checker<'_> {
                         param_proofs.push(self.export_where_proof(file, path, &param_locals));
                     }
                     syntax::RefinementPred::Expr(expr) => {
-                        let pred = self
-                            .lower_tf_bool(file, *expr, &param_locals, &mut HashSet::new())
-                            .ok();
-                        let fallback = if pred.is_none() {
-                            self.ast_expr_fingerprint(file, *expr)
-                        } else {
-                            String::new()
-                        };
-                        param_proofs.push(ExportProof {
-                            pred,
-                            fallback,
-                            is_payload: false,
-                        });
+                        param_proofs.push(self.export_where_expression(
+                            file,
+                            *expr,
+                            &param_locals,
+                            checked,
+                        ));
                     }
                     _ => {}
                 }
@@ -349,25 +380,51 @@ impl Checker<'_> {
                         return_proofs.push(self.export_where_proof(file, path, &return_locals));
                     }
                     syntax::RefinementPred::Expr(expr) => {
-                        let pred = self
-                            .lower_tf_bool(file, *expr, &return_locals, &mut HashSet::new())
-                            .ok();
-                        let fallback = if pred.is_none() {
-                            self.ast_expr_fingerprint(file, *expr)
-                        } else {
-                            String::new()
-                        };
-                        return_proofs.push(ExportProof {
-                            pred,
-                            fallback,
-                            is_payload: false,
-                        });
+                        return_proofs.push(self.export_where_expression(
+                            file,
+                            *expr,
+                            &return_locals,
+                            checked,
+                        ));
                     }
                     _ => {}
                 }
             }
         }
         (param_proofs, return_proofs)
+    }
+
+    fn export_where_expression(
+        &mut self,
+        file: FileId,
+        expression: ExprId,
+        locals: &HashMap<DefinitionId, TfLocal>,
+        checked: bool,
+    ) -> ExportProof {
+        let predicate = self.lower_tf_bool(file, expression, locals, &mut HashSet::new());
+        // A named signature is first collected before its static calls have
+        // been folded. Its final contract must be usable by indirect callers.
+        if checked
+            && let Err(error) = &predicate
+            && !self.diagnostics.iter().any(|diagnostic| {
+                diagnostic.primary.is_some_and(|span| {
+                    span.file == file
+                        && error.span.start <= span.start
+                        && span.end <= error.span.end
+                })
+            })
+        {
+            self.error(Code::E0365, error.span, error.reason);
+        }
+        ExportProof {
+            fallback: if predicate.is_err() {
+                self.ast_expr_fingerprint(file, expression)
+            } else {
+                String::new()
+            },
+            pred: predicate.ok(),
+            is_payload: false,
+        }
     }
 
     pub(crate) fn collect_export_proofs(
@@ -387,7 +444,18 @@ impl Checker<'_> {
             })
             .unwrap_or_else(|| (Vec::new(), Ty::Unknown));
         let (param_proofs, return_proofs) =
-            self.export_signature_proofs(file, &fun.signature, &param_tys, &result_ty);
+            self.export_signature_proofs(file, &fun.signature, &param_tys, &result_ty, true);
+        // Static constants may have become available since the declaration pass.
+        // Retain the finalized contracts on function values as well as exports.
+        if !fun.signature.where_proofs.is_empty()
+            && let Some(callable) = self.callables.get(&fn_id)
+            && (callable.preconditions != param_proofs || callable.postconditions != return_proofs)
+        {
+            let mut updated = (**callable).clone();
+            updated.preconditions.clone_from(&param_proofs);
+            updated.postconditions.clone_from(&return_proofs);
+            self.callables.insert(fn_id, std::sync::Arc::new(updated));
+        }
         if !param_proofs.is_empty() {
             self.proofs
                 .exported_param_proofs
@@ -1219,9 +1287,8 @@ impl Checker<'_> {
         for pre in &call.preconditions {
             let Some(ref pred) = pre.pred else { continue };
             let mut scratch = env.flow.refinements.dbm.clone();
-            if let Some(goal) = self.instantiate_proof_pred(env, &mut scratch, pred, &arg_vals)
-                && !scratch.entails(&goal)
-            {
+            let goal = self.instantiate_proof_pred(env, &mut scratch, pred, &arg_vals);
+            if !goal.is_some_and(|goal| scratch.entails(&goal)) {
                 self.error(
                     Code::E0364,
                     call_span,

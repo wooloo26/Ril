@@ -660,25 +660,6 @@ impl Checker<'_> {
                 }
                 // Targeted ND stride / product bound `f0 * ... * fk <= rhs` or `== rhs` (`2 <= k <= 4`).
                 if matches!(effective, "<=" | ">=" | "==") {
-                    let collect_mul_exprs = |root: ExprId| -> Option<Vec<ExprId>> {
-                        fn rec(ast: &lang_syntax::syntax::Ast, e: ExprId, out: &mut Vec<ExprId>) {
-                            if out.len() >= 4 {
-                                out.push(e);
-                                return;
-                            }
-                            if let Expr::Binary { op, left, right } = &ast.expr(e).value
-                                && op.value == "*"
-                            {
-                                rec(ast, *left, out);
-                                rec(ast, *right, out);
-                            } else {
-                                out.push(e);
-                            }
-                        }
-                        let mut out = Vec::new();
-                        rec(ast, root, &mut out);
-                        (2..=4).contains(&out.len()).then_some(out)
-                    };
                     let pairs: Vec<(ExprId, ExprId)> = match effective {
                         "<=" => vec![(*left, *right)],
                         ">=" => vec![(*right, *left)],
@@ -686,7 +667,7 @@ impl Checker<'_> {
                         _ => Vec::new(),
                     };
                     for (mul_side, rhs_side) in pairs {
-                        if let Some(fac_exprs) = collect_mul_exprs(mul_side) {
+                        if let Some(fac_exprs) = crate::proofs::product_factors(ast, mul_side) {
                             let fac_atoms: Vec<Atom> = fac_exprs
                                 .into_iter()
                                 .map(|e| self.expr_to_atom(dctx, dbm, e))

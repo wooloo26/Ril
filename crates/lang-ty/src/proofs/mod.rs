@@ -31,6 +31,47 @@ use super::{
 
 pub(crate) const VARIANT_PAYLOAD_PROOF: &str = "variant payload does not satisfy refined type";
 
+/// Recognize the same two-to-four-factor products in guard narrowing,
+/// callable signatures, and call-site verification.
+pub(crate) fn product_factors(ast: &lang_syntax::syntax::Ast, root: ExprId) -> Option<Vec<ExprId>> {
+    fn collect(ast: &lang_syntax::syntax::Ast, expression: ExprId, factors: &mut Vec<ExprId>) {
+        if factors.len() < 4
+            && let lang_syntax::syntax::Expr::Binary { op, left, right } =
+                &ast.expr(expression).value
+            && op.value == "*"
+        {
+            collect(ast, *left, factors);
+            collect(ast, *right, factors);
+        } else {
+            factors.push(expression);
+        }
+    }
+    let mut factors = Vec::new();
+    collect(ast, root, &mut factors);
+    (2..=4).contains(&factors.len()).then_some(factors)
+}
+
+fn product_equality<A>(
+    ast: &lang_syntax::syntax::Ast,
+    left: ExprId,
+    right: ExprId,
+    mut resolve: impl FnMut(ExprId) -> Option<A>,
+) -> Option<ProofPred<A>> {
+    for (product, other) in [(left, right), (right, left)] {
+        if let Some(factors) = product_factors(ast, product) {
+            return Some(ProofPred::MulEq {
+                factors: factors
+                    .into_iter()
+                    .map(&mut resolve)
+                    .collect::<Option<Vec<_>>>()?,
+                rhs: resolve(other)?,
+                negated: false,
+            });
+        }
+    }
+    None
+}
+
 /// Canonical static proof recorded in `.rili` function exports for ABI hashing and variance checking.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ExportProof {

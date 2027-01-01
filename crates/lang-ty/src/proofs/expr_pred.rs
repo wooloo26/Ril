@@ -48,6 +48,16 @@ impl Checker<'_> {
                     ) {
                         return LinExpr::compare(&op.value, l, r);
                     }
+                    if op.value == "=="
+                        && self.is_int_expr_in(dctx.file, *left)
+                        && self.is_int_expr_in(dctx.file, *right)
+                        && let Some(predicate) =
+                            super::product_equality(self.ast(dctx.file), *left, *right, |factor| {
+                                Some(self.expr_to_atom(dctx, dbm, factor))
+                            })
+                    {
+                        return Some(predicate);
+                    }
                     if matches!(op.value.as_str(), "==" | "!=") {
                         let ast = self.ast(dctx.file);
                         let align_pair = |e: ExprId| -> Option<(Atom, u64)> {
@@ -510,14 +520,31 @@ impl Checker<'_> {
                 if op.value == "+" { l.add(r) } else { l.sub(r) }
             }
             Expr::Binary { op, .. }
-                if op.value == "*"
-                    && self
-                        .hir
-                        .references_within(span)
-                        .any(|(_, id)| self.staging.meta_parameters.contains(&id)) =>
+                if matches!(op.value.as_str(), "/" | "%")
+                    && self.is_int_expr_in(dctx.file, expr) =>
             {
-                let atom = self.expr_to_atom(dctx, dbm, expr);
-                Some(LinExpr::Pos { atom, offset: 0 })
+                Some(LinExpr::Pos {
+                    atom: self.expr_to_atom(dctx, dbm, expr),
+                    offset: 0,
+                })
+            }
+            Expr::Binary { op, left, right } if op.value == "*" => {
+                if self
+                    .hir
+                    .references_within(span)
+                    .any(|(_, id)| self.staging.meta_parameters.contains(&id))
+                {
+                    let atom = self.expr_to_atom(dctx, dbm, expr);
+                    return Some(LinExpr::Pos { atom, offset: 0 });
+                }
+                let left = self.lower_proof_expr_to_lin(dctx, dbm, *left)?;
+                let right = self.lower_proof_expr_to_lin(dctx, dbm, *right)?;
+                match (left, right) {
+                    (LinExpr::Const(factor), other) | (other, LinExpr::Const(factor)) => {
+                        other.scale(factor)
+                    }
+                    _ => None,
+                }
             }
             _ => None,
         }
@@ -534,6 +561,11 @@ impl Checker<'_> {
     ) -> Option<ProofPred<Atom>> {
         let ast = self.ast(def_file);
         match &ast.expr(expr).value {
+            Expr::Literal(literal) => match crate::literal(literal).ok()? {
+                Value::Bool(true) => Some(ProofPred::True),
+                Value::Bool(false) => Some(ProofPred::False),
+                _ => None,
+            },
             Expr::Binary { op, left, right } => match op.value.as_str() {
                 "&&" => {
                     let l = self.lower_callee_expr_pred(
@@ -574,23 +606,40 @@ impl Checker<'_> {
                     Some(ProofPred::or(vec![l, r]))
                 }
                 "<" | "<=" | ">" | ">=" | "==" | "!=" => {
-                    let l = self.lower_callee_lin(
-                        env,
-                        dbm,
-                        def_file,
-                        *left,
-                        formal_to_caller,
-                        bound_subst,
-                    )?;
-                    let r = self.lower_callee_lin(
-                        env,
-                        dbm,
-                        def_file,
-                        *right,
-                        formal_to_caller,
-                        bound_subst,
-                    )?;
-                    LinExpr::compare(&op.value, l, r)
+                    let mut lower = |operand| {
+                        self.lower_callee_lin(
+                            env,
+                            dbm,
+                            def_file,
+                            operand,
+                            formal_to_caller,
+                            bound_subst,
+                        )
+                    };
+                    if let (Some(left), Some(right)) = (lower(*left), lower(*right)) {
+                        return LinExpr::compare(&op.value, left, right);
+                    }
+                    if op.value != "==" {
+                        return None;
+                    }
+                    super::product_equality(ast, *left, *right, |factor| {
+                        match self.lower_callee_lin(
+                            env,
+                            dbm,
+                            def_file,
+                            factor,
+                            formal_to_caller,
+                            bound_subst,
+                        )? {
+                            LinExpr::Pos { atom, offset: 0 } => Some(atom),
+                            LinExpr::Const(value) => {
+                                let atom = dbm.fresh_temp();
+                                dbm.add_eq(atom.clone(), Atom::Zero, value);
+                                Some(atom)
+                            }
+                            _ => None,
+                        }
+                    })
                 }
                 _ => None,
             },
@@ -705,6 +754,9 @@ impl Checker<'_> {
         bound_subst: &HashMap<DefinitionId, crate::BoundExpr>,
     ) -> Option<LinExpr<Atom>> {
         let ast = self.ast(def_file);
+        if let Some(Value::Int(value)) = self.staging.static_values.get(&ast.expr(expr).span) {
+            return value.to_i128().map(LinExpr::Const);
+        }
         match &ast.expr(expr).value {
             Expr::Literal(lit) => {
                 if let Ok(Value::Int(n)) = crate::literal(lit) {
@@ -739,6 +791,12 @@ impl Checker<'_> {
                             offset: 0,
                         });
                     }
+                    let place =
+                        self.callee_place_to_caller(env, def_file, *arg, formal_to_caller)?;
+                    return Some(LinExpr::Pos {
+                        atom: Atom::Len(place),
+                        offset: 0,
+                    });
                 }
                 if let Some((_, Intrinsic::Pre, pre_args)) =
                     self.erased_type_fn_call(def_file, expr)
@@ -755,13 +813,16 @@ impl Checker<'_> {
                 if let Some(b) = bound_subst.get(&id) {
                     return self.bound_expr_to_lin(env.dbm_ctx(), dbm, b);
                 }
+                if let Some(Value::Int(value)) = self.static_constant_value(id) {
+                    return value.to_i128().map(LinExpr::Const);
+                }
                 if let Some(&caller_e) = formal_to_caller.get(&id) {
                     let a = self.expr_to_atom(env.dbm_ctx(), dbm, caller_e);
                     return Some(LinExpr::Pos { atom: a, offset: 0 });
                 }
                 None
             }
-            Expr::Binary { op, left, right } if matches!(op.value.as_str(), "+" | "-") => {
+            Expr::Binary { op, left, right } if matches!(op.value.as_str(), "+" | "-" | "*") => {
                 let l = self.lower_callee_lin(
                     env,
                     dbm,
@@ -778,10 +839,15 @@ impl Checker<'_> {
                     formal_to_caller,
                     bound_subst,
                 )?;
-                if op.value == "+" {
-                    LinExpr::add(l, r)
-                } else {
-                    LinExpr::sub(l, r)
+                match op.value.as_str() {
+                    "+" => LinExpr::add(l, r),
+                    "-" => LinExpr::sub(l, r),
+                    _ => match (l, r) {
+                        (LinExpr::Const(factor), other) | (other, LinExpr::Const(factor)) => {
+                            other.scale(factor)
+                        }
+                        _ => None,
+                    },
                 }
             }
             Expr::Unary { op, value } if op.value == "-" => {

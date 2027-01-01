@@ -428,9 +428,6 @@ impl Checker<'_> {
                 all_ok = false;
             }
         }
-        if had_static_proof && all_ok {
-            self.proofs.proved_ops.insert(call_span);
-        }
         // Check first-class `Ty::Refined` / `Ty::Literal` on parameters & `RefinementPred::Expr` in `where`.
         if let Some(call_sig) = self.callables.get(&callee_id).cloned() {
             let mut param_bound_subst = self.static_bound_substitutions(generics);
@@ -457,8 +454,6 @@ impl Checker<'_> {
                 );
             }
             // 3. Verify each refined/literal parameter type (post-generic-substitution!) against its caller argument!
-            let mut ref_all_ok = true;
-            let mut had_ref = false;
             for (idx, param) in call_sig.parameters.iter().enumerate() {
                 if param.is_meta {
                     continue;
@@ -498,7 +493,7 @@ impl Checker<'_> {
                     strip_checked_top_guards(norm_param, &checked_param_guards)
                 };
                 if Self::ty_contains_refinement(&remaining_param) {
-                    had_ref = true;
+                    had_static_proof = true;
                     let arg_span = self.ast(env.ctx.file).expr(*caller_expr).span;
                     let subst_ty = self.substitute_ty_bounds(&remaining_param, &param_bound_subst);
                     let prev_diags = self.diagnostics.len();
@@ -511,7 +506,7 @@ impl Checker<'_> {
                         failure_code,
                     );
                     if self.diagnostics.len() > prev_diags {
-                        ref_all_ok = false;
+                        all_ok = false;
                     }
                 }
             }
@@ -520,18 +515,18 @@ impl Checker<'_> {
                 if let syntax::WhereProofKind::Entry(syntax::RefinementPred::Expr(pred_expr)) =
                     &wp.kind
                 {
-                    had_ref = true;
+                    had_static_proof = true;
                     let mut scratch = env.flow.refinements.dbm.clone();
-                    if let Some(pred) = self.lower_callee_expr_pred(
+                    let predicate = self.lower_callee_expr_pred(
                         env,
                         &mut scratch,
                         def_file,
                         *pred_expr,
                         &formal_to_caller,
                         &param_bound_subst,
-                    ) && !scratch.entails(&pred)
-                    {
-                        ref_all_ok = false;
+                    );
+                    if !predicate.as_ref().is_some_and(|goal| scratch.entails(goal)) {
+                        all_ok = false;
                         let mut diag = Diagnostic::error(
                             failure_code,
                             call_span,
@@ -540,19 +535,21 @@ impl Checker<'_> {
                         if !self.hir.is_stdlib_file(wp.span.file) {
                             diag = diag.with_label(wp.span, "required by this where clause");
                         }
-                        self.attach_proof_failure_notes(
-                            Some(&env.frame),
-                            &mut diag,
-                            &scratch,
-                            &pred,
-                        );
+                        if let Some(goal) = predicate {
+                            self.attach_proof_failure_notes(
+                                Some(&env.frame),
+                                &mut diag,
+                                &scratch,
+                                &goal,
+                            );
+                        }
                         self.diagnostics.push(diag);
                     }
                 }
             }
-            if had_ref && ref_all_ok {
-                self.proofs.proved_ops.insert(call_span);
-            }
+        }
+        if had_static_proof && all_ok {
+            self.proofs.proved_ops.insert(call_span);
         }
         self.record_fn_sct_call(env, callee_id, def_file, generics, arg_by_formal, call_span);
     }

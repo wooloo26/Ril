@@ -462,7 +462,7 @@ mut fn compute_aead_tag_len(
         let steps = (ct_len + 63) / 64
         -- lint: allow(deep_nesting) -- process full blocks and the final partial block in fixed stack buffers
         per 0..steps
-        where pos <= ct_len && len(ref tag_out) == n {
+        where pos <= ct_len && Len<tag_out> == n {
             let rem = ct_len - pos
             let take = if rem < 64 { rem } else { 64 }
             if take == 64 {

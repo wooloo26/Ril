@@ -116,9 +116,15 @@ impl Checker<'_> {
                         return self.is_int_expr_in(file, *arg);
                     }
                 }
-                self.resolve(path.span)
-                    .and_then(|id| self.bindings.get(&id))
-                    .is_some_and(|ty| matches!(self.normalize(ty).erased_base(), Ty::Int))
+                // An implicit array length is an erased integer. Entry predicates
+                // can refer to it before their expressions have been typechecked.
+                self.resolve(path.span).is_some_and(|id| {
+                    self.hir.is_erased_index(id)
+                        || self
+                            .bindings
+                            .get(&id)
+                            .is_some_and(|ty| matches!(self.normalize(ty).erased_base(), Ty::Int))
+                })
             }
             Expr::Call { .. }
             | Expr::Pipeline {

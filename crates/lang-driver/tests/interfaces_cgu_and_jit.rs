@@ -2198,6 +2198,36 @@ fn bad() @A -> (int, bool) { Lib::pair(\-> A::read(), \-> B::check()) }",
 }
 
 #[test]
+fn length_contracts_follow_formal_positions_and_implicit_sizes() -> Result<(), String> {
+    check_imported_cases(
+        r#"
+pub fn read(values: [size]int, index: Nat) -> int where index < size { values[index] }
+pub fn required(values: []int, index: Nat) -> () where index < Len<values> { () }
+"#,
+        &[
+            (
+                "fn last() -> int { Lib::read(index: 1, values: [10, 20]) }",
+                None,
+            ),
+            ("fn empty() -> () { Lib::required([], 0) }", Some("E0364")),
+            ("fn first() -> () { Lib::required([10], 0) }", None),
+            (
+                "fn past_end() -> () { Lib::required(index: 2, values: [10, 20]) }",
+                Some("E0364"),
+            ),
+            (
+                "fn indirect() -> int { let read = Lib::read; read([10, 20], 2) }",
+                Some("E0364"),
+            ),
+            (
+                "fn indirect() -> int { let read = Lib::read; read([10, 20], 1) }",
+                None,
+            ),
+        ],
+    )
+}
+
+#[test]
 fn mapped_tuple_bounds_survive_interface_specialization() -> Result<(), String> {
     check_imported_cases(
         r#"

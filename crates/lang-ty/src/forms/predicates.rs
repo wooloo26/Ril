@@ -27,7 +27,6 @@ impl Checker<'_> {
             syntax::RefinementPred::Expr(expr) => {
                 let mut pred_env = env.clone();
                 pred_env.ctx.phase = Phase::TypeEval;
-                pred_env.flags.shadow = true;
                 pred_env.clear_effects_seen();
                 let _ = self.expect(&mut pred_env, *expr, &Ty::Bool);
                 if pred_env.has_effects_seen() {

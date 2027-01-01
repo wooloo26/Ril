@@ -160,7 +160,7 @@ pub mut fn remove<V>(mut m: SlotMap<V>, key: Key) -> ?V {
 pub mut fn clear<V>(mut m: SlotMap<V>) -> () {
     let n = len(ref m._.values)
     per 0..n as i
-    where len(ref m._.values) == n && len(ref m._.generations) == n {
+    where Len<m._.values> == n && Len<m._.generations> == n {
         if let Some(_) = m._.values[i] {
             release(mut m._.generations, mut m._.values, mut m._.free_list, i)
         }

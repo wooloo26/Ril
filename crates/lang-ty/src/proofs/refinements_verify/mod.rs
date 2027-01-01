@@ -80,9 +80,15 @@ impl Checker<'_> {
             return;
         }
         let mut scratch = env.flow.refinements.dbm.clone();
-        if let Some(pred) = self.lower_expr_to_pred(env, &mut scratch, pred_expr)
-            && !scratch.entails(&pred)
-        {
+        let Some(pred) = self.lower_expr_to_pred(env, &mut scratch, pred_expr) else {
+            self.error(
+                Code::E0365,
+                guard_span,
+                "predicate is outside the decidable symbolic proof fragment",
+            );
+            return;
+        };
+        if !scratch.entails(&pred) {
             let mut diag = Diagnostic::error(Code::E0364, report_span, msg_prefix.to_owned());
             if !self.hir.is_stdlib_file(guard_span.file) {
                 diag = diag.with_label(guard_span, "required by this refinement predicate");
