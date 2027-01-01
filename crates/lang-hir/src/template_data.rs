@@ -67,6 +67,7 @@ pub trait TemplateTypes: Send + Sync {
         site: Span,
         subject: TemplateData,
         lookup: &dyn Fn(&str) -> Option<TemplateData>,
+        helpers: &mut BTreeMap<Span, Path>,
         remaining: &mut u64,
     ) -> Result<(usize, BTreeMap<String, TemplateData>), Diagnostic>;
 }

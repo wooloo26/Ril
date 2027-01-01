@@ -486,3 +486,33 @@ fn main() -> () { let _ = Choice::First }
         .collect();
     assert_eq!(unused, [Some("unrelated")], "{:?}", report.lint.diagnostics);
 }
+
+#[test]
+fn static_data_pattern_guard_retains_its_private_helper() {
+    let source = r#"meta fn positive(value: int) -> bool { value > 0 }
+meta fn choose(value: int) -> quote<int> {
+    match value {
+        n if positive(n) -> quote(n)
+        _ -> quote(0)
+    }
+}
+pub fn read() -> int { macro(choose(42)) }
+"#;
+    let package = make_pkg(Unit::Lib, source);
+    let report =
+        Compiler::new(CompileOptions::default()).lint_package(&package, &LintConfig::default());
+    assert!(
+        report.partial.diagnostics.is_empty(),
+        "{:?}",
+        report.partial.diagnostics
+    );
+    assert!(
+        report
+            .lint
+            .diagnostics
+            .iter()
+            .all(|issue| issue.rule != "unused_private_item"),
+        "{:?}",
+        report.lint.diagnostics
+    );
+}

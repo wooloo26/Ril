@@ -31,6 +31,7 @@ impl TypedProgram {
         site: Span,
         subject: Value,
         lookup: impl Fn(&str) -> Option<Value>,
+        helpers: &mut std::collections::BTreeMap<Span, lang_syntax::syntax::Path>,
         remaining: &mut u64,
     ) -> Result<(usize, std::collections::BTreeMap<String, Value>), Diagnostic> {
         use lang_syntax::syntax::Expr;
@@ -75,8 +76,21 @@ impl TypedProgram {
                     continue;
                 }
                 if let Some(guard) = guard {
-                    for (_, id) in self.hir.references_within(guard.span) {
+                    for (reference, id) in self.hir.references_within(guard.span) {
                         let definition = self.hir.definition(id);
+                        // A guard is evaluated here, outside the template
+                        // evaluator that normally tracks static calls.
+                        if definition.kind == DefinitionKind::Function
+                            && let Some(path) =
+                                ast.expressions().find_map(|expr| match &expr.value {
+                                    Expr::Path(path) if path.span == reference => Some(path),
+                                    _ => None,
+                                })
+                        {
+                            helpers
+                                .entry(file.token_source(reference))
+                                .or_insert_with(|| path.clone());
+                        }
                         if definition.kind == DefinitionKind::Local
                             && let std::collections::hash_map::Entry::Vacant(slot) =
                                 slots.locals.entry(id)

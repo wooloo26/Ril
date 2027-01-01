@@ -503,12 +503,14 @@ impl lang_hir::TemplateTypes for Signatures {
         site: Span,
         subject: TemplateData,
         lookup: &dyn Fn(&str) -> Option<TemplateData>,
+        helpers: &mut std::collections::BTreeMap<Span, lang_syntax::syntax::Path>,
         remaining: &mut u64,
     ) -> Result<(usize, std::collections::BTreeMap<String, TemplateData>), Diagnostic> {
         let (index, bindings) = self.0.select_template_arm(
             site,
             to_static(subject),
             |name| lookup(name).map(to_static),
+            helpers,
             remaining,
         )?;
         let data = bindings

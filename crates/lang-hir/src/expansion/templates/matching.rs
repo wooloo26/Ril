@@ -32,6 +32,7 @@ impl Evaluator<'_> {
                 self.file.token_source(span),
                 subject.data(span)?,
                 &|name| environment.get(name)?.data(span).ok(),
+                &mut self.static_helpers,
                 self.remaining,
             )?;
             let Some((_, _, body)) = arms.get(index).and_then(MatchArm::as_case) else {
