@@ -8,6 +8,8 @@ mod effects;
 mod expansion;
 pub use expansion::trace::{MacroExpansion, MacroInput, MacroInputMode};
 mod imports;
+mod integer;
+pub use integer::integer_arithmetic;
 pub mod literal;
 mod names;
 mod prelude;

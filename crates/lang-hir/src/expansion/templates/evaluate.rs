@@ -412,33 +412,38 @@ impl<'a> Evaluator<'a> {
                     }
                     (Value::Integer(left), Value::Integer(right)) => {
                         self.spend(span, (left.bits() + right.bits()).div_ceil(64) as usize)?;
-                        match op.value.as_str() {
-                            "+" => return Ok(Value::Integer(left + right)),
-                            "-" => return Ok(Value::Integer(left - right)),
-                            "*" => return Ok(Value::Integer(left * right)),
-                            "/" | "%" if right == num_bigint::BigInt::ZERO => {
-                                return Err(Diagnostic::error(
-                                    Code::E0361,
-                                    span,
-                                    "expected a nonzero divisor",
-                                ));
-                            }
-                            "/" => return Ok(Value::Integer(left / right)),
-                            "%" => return Ok(Value::Integer(left % right)),
-                            _ => left.cmp(&right),
+                        if matches!(op.value.as_str(), "+" | "-" | "*" | "/" | "%") {
+                            return crate::integer_arithmetic(&op.value, left, right)
+                                .map(Value::Integer)
+                                .map_err(|reason| Diagnostic::error(Code::E0361, span, reason));
                         }
+                        left.cmp(&right)
                     }
                     (Value::Boolean(_), Value::Boolean(value))
                         if matches!(op.value.as_str(), "&&" | "||") =>
                     {
                         return Ok(Value::Boolean(value));
                     }
-                    (Value::String(left, _), Value::String(right, _)) if op.value == "+" => {
-                        self.spend(span, left.len() + right.len())?;
-                        return Ok(Value::String(format!("{left}{right}").into(), Some(span)));
+                    (Value::String(..), Value::String(..)) if op.value == "+" => {
+                        return Err(Diagnostic::error(
+                            Code::E0327,
+                            op.span,
+                            "operator does not accept str",
+                        ));
                     }
                     (Value::String(a, _), Value::String(b, _)) => a.cmp(&b),
-                    (Value::Boolean(a), Value::Boolean(b)) => a.cmp(&b),
+                    (Value::Boolean(a), Value::Boolean(b))
+                        if matches!(op.value.as_str(), "==" | "!=") =>
+                    {
+                        a.cmp(&b)
+                    }
+                    (Value::Boolean(_), Value::Boolean(_)) => {
+                        return Err(Diagnostic::error(
+                            Code::E0327,
+                            op.span,
+                            "operator does not accept bool",
+                        ));
+                    }
                     _ => {
                         return Err(error(
                             span,

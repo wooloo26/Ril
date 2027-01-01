@@ -173,3 +173,14 @@ quote fn read(meta text: str, meta code: int, meta number: int) -> (str, int, in
     (text, code, number)
 }
 fn main() -> () { assert(macro(read("\u{41}", 'λ', 0X41)) == ("A", 955, 65)) }
+
+-- @case nested_structural_condition_rejects_boolean_ordering compile-fail E0327
+quote fn choose(meta flag: bool) -> int {
+    quote[if flag < true { quote(1) } else { quote(2) }]
+}
+fn read() -> int { macro(choose(false)) }
+
+-- @case nested_structural_arithmetic_uses_ordinary_integer_rules run-pass backend=both
+meta fn constant(value: int) -> quote<int> { quote(value) }
+quote fn remainder(meta number: int) -> int { quote[constant(number % 5)] }
+fn main() -> () { assert(macro(remainder(-17)) == -2) }

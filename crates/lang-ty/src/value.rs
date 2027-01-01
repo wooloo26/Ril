@@ -4,7 +4,6 @@ use lang_hir::{DefinitionId, ScopeId};
 use lang_source::span::FileId;
 use lang_syntax::syntax::{ExprId, Literal, LiteralKind};
 use num_bigint::BigInt;
-use num_traits::{Signed, ToPrimitive, Zero};
 
 use super::{Adt, GenericValue, Ty};
 
@@ -414,39 +413,7 @@ pub fn arithmetic(op: &str, left: Value, right: Value) -> Result<Value, &'static
             _ => Err("invalid boolean operator"),
         },
         (Value::Int(left), Value::Int(right)) => {
-            if right.is_zero() && matches!(op, "/" | "%") {
-                return Err("integer division by zero");
-            }
-            if right.is_negative() && matches!(op, "<<" | ">>") {
-                return Err("negative shift count");
-            }
-            Ok(Value::Int(match op {
-                "+" => left + right,
-                "-" => left - right,
-                "*" => left * right,
-                "/" => left / right,
-                "%" => left % right,
-                "&" => left & right,
-                "|" => left | right,
-                "^" => left ^ right,
-                "<<" => {
-                    let count = right
-                        .to_usize()
-                        .filter(|&c| c <= 65_536)
-                        .ok_or("left shift count exceeds maximum of 65536 bits")?;
-                    left << count
-                }
-                ">>" => {
-                    if let Some(count) = right.to_usize() {
-                        left >> count
-                    } else if left.is_negative() {
-                        BigInt::from(-1)
-                    } else {
-                        BigInt::ZERO
-                    }
-                }
-                _ => return Err("invalid integer operator"),
-            }))
+            lang_hir::integer_arithmetic(op, left, right).map(Value::Int)
         }
         (Value::F32(left), Value::F32(right)) => {
             let (left, right) = (f32::from_bits(left), f32::from_bits(right));
