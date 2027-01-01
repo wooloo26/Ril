@@ -112,6 +112,7 @@ fn lower_impl(
     };
     program.init_prelude();
     let mut expansion_errors = Vec::new();
+    let mut failed_expansions = BTreeSet::new();
     for id in program.files.keys().copied().collect::<Vec<_>>() {
         let Some(mut expanded) = program.files.get(&id).cloned() else {
             continue;
@@ -129,6 +130,7 @@ fn lower_impl(
             }
             Err(mut diagnostic) => {
                 expanded.project_diagnostic(&mut diagnostic);
+                failed_expansions.insert(id);
                 expansion_errors.push(diagnostic);
             }
         }
@@ -219,6 +221,17 @@ fn lower_impl(
     }
     for root in executable_roots {
         program.validate_main(root, &mut errors);
+    }
+    // A failed expansion leaves the original syntax in a partial program.
+    // Walking that file must not report the untouched calls as new failures.
+    if !failed_expansions.is_empty() {
+        errors.retain(|error| {
+            !(error.code == Some(Code::E0810)
+                && error.message == "unexpanded macro expression"
+                && error
+                    .primary
+                    .is_some_and(|span| failed_expansions.contains(&span.file.0)))
+        });
     }
     program.project_diagnostics(&mut errors);
     errors.extend(expansion_errors);

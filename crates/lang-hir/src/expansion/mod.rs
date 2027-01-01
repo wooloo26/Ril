@@ -3,6 +3,7 @@
 mod blocks;
 mod body;
 mod contracts;
+mod control;
 pub(crate) mod domain;
 mod functions;
 pub(crate) mod imports;
@@ -381,11 +382,14 @@ fn expand_call(
         if ty.kind == InputKind::Static && !detached {
             writer.punctuation(Kind::Keyword(Kw::Meta), generated);
         }
-        writer.punctuation(Kind::LParen, generated);
+        // Grouping preserves precedence, but an input mismatch belongs to
+        // the caller's expression, never to the generated let declaration.
+        let input_origin = file.origin(value.span);
+        writer.punctuation(Kind::LParen, input_origin);
         for &token in file.tokens_in(value.span) {
             writer.copy(file, token);
         }
-        writer.punctuation(Kind::RParen, generated);
+        writer.punctuation(Kind::RParen, input_origin);
         writer.punctuation(Kind::Semi, generated);
     }
     if position == Some(MacroPosition::Statements) {
@@ -530,6 +534,7 @@ pub(super) fn expand(file: &mut File, program: &crate::Program) -> Result<(), Di
             libraries::detach(file, extra)?;
             file.isolate_quotations();
             file.collect_input_handoffs();
+            control::check(file)?;
             return Ok(());
         }
         calls.sort_by_key(|(span, _)| (span.start, std::cmp::Reverse(span.end)));

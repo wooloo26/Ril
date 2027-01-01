@@ -71,3 +71,35 @@ fn bad(value: Counter) -> Counter {
         macro(when(true) { return draft })
     }
 }
+
+-- @case template_cannot_return_for_caller compile-fail E0707
+macro fn guard(ok: bool) -> () { macro { if !ok { return 0 } } }
+fn read(ok: bool) -> int { macro(guard(ok)); 42 }
+
+-- @case template_cannot_leave_caller_loop compile-fail E0707
+macro fn stop() -> () { macro { leave } }
+fn run() -> () { per 0..4 { macro(stop()) } }
+
+-- @case template_cannot_propagate_for_caller compile-fail E0707
+macro fn extract(value: ?int) -> int { macro { ^value } }
+fn read(value: ?int) -> ?int { Some(macro(extract(value))) }
+
+-- @case own_targets_and_caller_exit run-pass backend=both
+macro fn own() -> int {
+    macro {
+        per 0..4 { leave }
+        let answer: fn() -> int = \-> { return 7 }
+        answer()
+    }
+}
+macro fn guard(ok: bool, action: Macro::Block<()>) -> () {
+    macro { if !ok { macro[action] } }
+}
+fn read(ok: bool) -> int {
+    macro(guard(ok) { return 0 })
+    macro(own())
+}
+fn main() -> () {
+    assert(read(false) == 0)
+    assert(read(true) == 7)
+}

@@ -112,3 +112,16 @@ fn main() -> () {
     assert(macro(available { consume(ticket) }) == 42)
     assert(consume(ticket) == 7)
 }
+
+-- @case transparent_forwarding_keeps_the_expression_and_its_children run-pass backend=both
+macro fn see(value: int) -> (str, str) {
+    let source = Meta::source(value)
+    let tag = Meta::shape(value).kind
+    macro { (source, tag) }
+}
+macro fn relay(value: int) -> (str, str) { macro { macro(see(value)) } }
+macro fn adjust(value: int) -> (str, str) { macro { macro(see(value + 1)) } }
+fn main() -> () {
+    assert(macro(relay(10  +  32)) == ("10  +  32", "binary"))
+    assert(macro(adjust(10  +  32)) == ("value + 1", "binary"))
+}
