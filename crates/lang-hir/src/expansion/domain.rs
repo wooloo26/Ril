@@ -226,9 +226,7 @@ pub(super) fn replace(
             invocation: Some(authored),
             probe: false,
         };
-        writer.punctuation(Kind::LBrace, generated);
         write(&mut writer, site, generated)?;
-        writer.punctuation(Kind::RBrace, generated);
         end = site.invocation.end;
     }
     for token in tokens {
@@ -240,12 +238,14 @@ pub(super) fn replace(
 }
 
 pub(crate) fn probe(file: &File) -> Result<Option<(File, Vec<ProbeInput>)>, Diagnostic> {
-    let sites = sites(file)?;
+    let mut sites = sites(file)?;
+    sites.retain(|site| !site.integer_mode(file));
     if sites.is_empty() {
         return Ok(None);
     }
     let mut inputs = Vec::new();
     let output = replace(file, &sites, |writer, site, generated| {
+        writer.punctuation(Kind::LBrace, generated);
         for (index, input) in site.inputs.iter().enumerate() {
             writer.punctuation(Kind::Keyword(Kw::Let), generated);
             writer.binding(&format!("input_{index}"), generated);
@@ -268,6 +268,7 @@ pub(crate) fn probe(file: &File) -> Result<Option<(File, Vec<ProbeInput>)>, Diag
         // Unlike a hole, it does not cut off subsequent control flow.
         writer.push(Kind::Keyword(Kw::Macro), "macro", false, generated);
         writer.punctuation(Kind::LBrace, generated);
+        writer.punctuation(Kind::RBrace, generated);
         writer.punctuation(Kind::RBrace, generated);
         Ok(())
     })?;
@@ -305,33 +306,72 @@ fn integer_type(
     Ok(())
 }
 
+impl Site<'_> {
+    fn integer_mode(&self, file: &File) -> bool {
+        let first = self
+            .body
+            .content
+            .iter()
+            .find(|item| !matches!(item,TokenTree::Token(token) if token.kind==Kind::Newline));
+        matches!(first, Some(TokenTree::Token(token)) if token.text(file.source())=="integer")
+    }
+}
+
+// A direct expression retains relational and termination proofs on the
+// original places. Inline only if each leaf occurs once in source order.
+fn ordered(expression: &Expression, next: &mut usize) -> bool {
+    match expression {
+        Expression::Integer(_) => true,
+        Expression::Input(index) => {
+            if *index != *next {
+                return false;
+            }
+            *next += 1;
+            true
+        }
+        Expression::Complement(value) => ordered(value, next),
+        Expression::Binary(_, left, right) => ordered(left, next) && ordered(right, next),
+    }
+}
+
 fn integer(
     writer: &mut Writer,
     value: &Expression,
-    slots: usize,
+    slots: &[Input],
     origin: Origin,
+    inline: Option<&File>,
 ) -> Result<(), Diagnostic> {
     match value {
         Expression::Integer(literal) => number(writer, literal, origin)?,
         Expression::Input(index) => {
-            if *index >= slots {
+            if *index >= slots.len() {
                 return Err(Diagnostic::error(
                     Code::E0814,
                     origin.authored,
                     "invalid macro input index",
                 ));
             }
-            writer.binding(&format!("input_{index}"), origin);
+            if let Some(file) = inline
+                && let Some(slot) = slots.get(*index)
+            {
+                writer.punctuation(Kind::LParen, origin);
+                for &token in file.tokens_in(slot.span) {
+                    writer.copy(file, token);
+                }
+                writer.punctuation(Kind::RParen, origin);
+            } else {
+                writer.binding(&format!("input_{index}"), origin);
+            }
         }
         Expression::Complement(argument) => {
             writer.punctuation(Kind::LParen, origin);
             writer.push(Kind::Tilde, "~", false, origin);
-            integer(writer, argument, slots, origin)?;
+            integer(writer, argument, slots, origin, inline)?;
             writer.punctuation(Kind::RParen, origin);
         }
         Expression::Binary(operator, left, right) => {
             writer.punctuation(Kind::LParen, origin);
-            integer(writer, left, slots, origin)?;
+            integer(writer, left, slots, origin, inline)?;
             let (kind, spelling) = match operator {
                 Operator::And => (Kind::Amp, "&"),
                 Operator::Or => (Kind::Pipe, "|"),
@@ -343,7 +383,7 @@ fn integer(
             if matches!(operator, Operator::ShiftLeft | Operator::ShiftRight) {
                 writer.push(kind, spelling, true, origin);
             }
-            integer(writer, right, slots, origin)?;
+            integer(writer, right, slots, origin, inline)?;
             writer.punctuation(Kind::RParen, origin);
         }
     }
@@ -364,6 +404,22 @@ fn emit(
             "invalid layout arity",
         ));
     }
+    let mut next = 0;
+    if let [(root, None)] = plan.results.as_slice()
+        && !matches!(root, Expression::Input(_))
+        && ordered(root, &mut next)
+        && next == site.inputs.len()
+    {
+        if site.prefix.is_some() {
+            writer.punctuation(Kind::LBrace, generated);
+        }
+        integer(writer, root, &site.inputs, generated, Some(file))?;
+        if site.prefix.is_some() {
+            writer.punctuation(Kind::RBrace, generated);
+        }
+        return Ok(());
+    }
+    writer.punctuation(Kind::LBrace, generated);
     for (index, (input, limit)) in site.inputs.iter().zip(&plan.inputs).enumerate() {
         writer.punctuation(Kind::Keyword(Kw::Let), generated);
         writer.binding(&format!("input_{index}"), generated);
@@ -383,7 +439,7 @@ fn emit(
         writer.punctuation(Kind::Colon, generated);
         integer_type(writer, limit.as_deref(), generated)?;
         writer.punctuation(Kind::Eq, generated);
-        integer(writer, value, plan.inputs.len(), generated)?;
+        integer(writer, value, &site.inputs, generated, None)?;
         writer.punctuation(Kind::Semi, generated);
     }
     writer.punctuation(Kind::LParen, generated);
@@ -394,6 +450,7 @@ fn emit(
         writer.binding(&format!("output_{index}"), generated);
     }
     writer.punctuation(Kind::RParen, generated);
+    writer.punctuation(Kind::RBrace, generated);
     Ok(())
 }
 
@@ -401,35 +458,36 @@ pub(crate) fn expand(file: &mut File, target: CompileTarget) -> Result<(), Diagn
     let Some(planner) = file.domain_planner else {
         return Ok(());
     };
-    let sites = sites(file)?;
-    if sites.is_empty() {
-        return Ok(());
+    loop {
+        let sites = sites(file)?;
+        if sites.is_empty() {
+            return Ok(());
+        }
+        let result = replace(file, &sites, |writer, site, generated| {
+            let inputs = site
+                .inputs
+                .iter()
+                .enumerate()
+                .map(|(index, input)| {
+                    let key = (file.authored_span(site.invocation), index);
+                    let width = file.input_widths.get(&key).copied().unwrap_or_default();
+                    Argument {
+                        name: input.name.clone(),
+                        width: width.width,
+                        required_width: width.required_width,
+                    }
+                })
+                .collect();
+            let plan = planner(
+                file.source(),
+                site.invocation,
+                target,
+                file.expansion_budget,
+                inputs,
+                &site.body.content,
+            )?;
+            emit(writer, file, site, generated, plan)
+        })?;
+        *file = result;
     }
-    let result = replace(file, &sites, |writer, site, generated| {
-        let inputs = site
-            .inputs
-            .iter()
-            .enumerate()
-            .map(|(index, input)| {
-                let key = (file.authored_span(site.invocation), index);
-                let width = file.input_widths.get(&key).copied().unwrap_or_default();
-                Argument {
-                    name: input.name.clone(),
-                    width: width.width,
-                    required_width: width.required_width,
-                }
-            })
-            .collect();
-        let plan = planner(
-            file.source(),
-            site.invocation,
-            target,
-            file.expansion_budget,
-            inputs,
-            &site.body.content,
-        )?;
-        emit(writer, file, site, generated, plan)
-    })?;
-    *file = result;
-    Ok(())
 }
