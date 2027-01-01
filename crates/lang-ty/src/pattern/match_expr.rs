@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use lang_source::{diag::Code, span::Span};
 use lang_syntax::syntax::{ExprId, MatchArm, Pattern, PatternId, StmtKind, TypeDefinition};
@@ -8,7 +8,70 @@ use crate::{
     check::{Checker, Env},
 };
 
+type ArmResults = HashMap<ExprId, Vec<Ty>>;
+
 impl Checker<'_> {
+    fn require_arm_contract(
+        &mut self,
+        env: &mut Env,
+        expression: ExprId,
+        span: Span,
+        actual: &Ty,
+        expected: &Ty,
+    ) {
+        if self.require(env, span, actual, expected)
+            && !matches!(actual, Ty::Never | Ty::Unknown)
+            && Self::ty_contains_refinement(&self.normalize(expected))
+        {
+            self.verify_ty_refinements(
+                env,
+                expression,
+                expected,
+                span,
+                "match value does not satisfy the macro's declared refinement",
+            );
+        }
+    }
+
+    fn arm_contracts(&mut self, env: &mut Env, value: ExprId, input: &Ty) -> ArmResults {
+        let ast = self.ast(env.ctx.file);
+        let mut outputs = ArmResults::new();
+        for contract in ast.arm_contracts(value) {
+            let subject = self.type_expr(env, contract.subject);
+            self.require_arm_contract(env, value, ast.ty(contract.subject).span, input, &subject);
+            let result = self.type_expr(env, contract.result);
+            for &body in &contract.bodies {
+                outputs.entry(body).or_default().push(result.clone());
+            }
+        }
+        outputs
+    }
+
+    // Check the actual body once under its pattern and guard refinements.
+    // An arm signature supplies a missing hint, but never replaces the
+    // inferred result or imposes its type on handwritten sibling arms.
+    fn check_arm_body(
+        &mut self,
+        env: &mut Env,
+        body: ExprId,
+        expected: Option<&Ty>,
+        contracts: &ArmResults,
+    ) -> Ty {
+        let Some(outputs) = contracts.get(&body) else {
+            return self.expr(env, body, expected);
+        };
+        let results: Vec<_> = outputs
+            .iter()
+            .map(|ty| crate::subst::substitute(ty, &env.generics.values))
+            .collect();
+        let found = self.expr(env, body, expected.or_else(|| results.first()));
+        let span = self.ast(env.ctx.file).expr(body).span;
+        for result in &results {
+            self.require_arm_contract(env, body, span, &found, result);
+        }
+        found
+    }
+
     pub(crate) fn check_match(
         &mut self,
         env: &mut Env,
@@ -25,6 +88,7 @@ impl Checker<'_> {
             ..
         } = ctx;
         let normalized_input = self.normalize(input);
+        let contracts = self.arm_contracts(env, value, input);
         let static_meta = is_meta || env.ctx.phase != crate::check::Phase::Runtime;
         if static_meta && arms.iter().all(|a| matches!(a, MatchArm::Case { .. })) {
             let mut concrete = env.clone();
@@ -142,7 +206,7 @@ impl Checker<'_> {
                         if check_tail {
                             local.flags.checking_fn_tail = true;
                         }
-                        let found = self.expr(&mut local, arm_body, expected);
+                        let found = self.check_arm_body(&mut local, arm_body, expected, &contracts);
                         env.merge_effects_from(&local);
                         return found;
                     }
@@ -194,6 +258,7 @@ impl Checker<'_> {
         .then(|| env.clone());
         let mut state = MatchCheckState::new(env);
         let arm_ctx = MatchArmCheckCtx {
+            contracts: &contracts,
             is_meta,
             match_mode,
             value,
@@ -278,6 +343,7 @@ impl Checker<'_> {
         let mut state = MatchCheckState::new(env);
         state.instances = Some(Vec::new());
         let arm_ctx = MatchArmCheckCtx {
+            contracts: &self.arm_contracts(env, plan.value, input),
             is_meta: false,
             match_mode: plan.mode,
             value: plan.value,
@@ -311,6 +377,7 @@ impl Checker<'_> {
     ) {
         let mut state = MatchCheckState::new(env);
         let arm_ctx = MatchArmCheckCtx {
+            contracts: &self.arm_contracts(env, value, input),
             is_meta: false,
             match_mode,
             value,
@@ -331,6 +398,7 @@ impl Checker<'_> {
         state: &mut MatchCheckState,
     ) {
         let MatchArmCheckCtx {
+            contracts,
             is_meta,
             match_mode,
             value,
@@ -432,7 +500,7 @@ impl Checker<'_> {
                         None
                     };
                     let arm_expected = arm_expected_owned.as_ref().or(expected);
-                    let mut found = self.expr(&mut local, *body, arm_expected);
+                    let mut found = self.check_arm_body(&mut local, *body, arm_expected, contracts);
                     if let Some(instances) = state.instances.as_mut() {
                         let ast = self.ast(env.ctx.file);
                         let extent = ast.pattern(*pattern).span.join(ast.expr(*body).span);
@@ -1179,6 +1247,7 @@ impl Checker<'_> {
 }
 
 struct MatchArmCheckCtx<'a> {
+    contracts: &'a ArmResults,
     is_meta: bool,
     match_mode: lang_syntax::syntax::Mode,
     value: ExprId,

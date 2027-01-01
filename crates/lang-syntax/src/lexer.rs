@@ -387,6 +387,7 @@ pub enum Kind {
     // never produces these, even inside a raw token group.
     TemplateIteration,
     TemplateSelection,
+    TemplateArms,
     TemplateIdentifier,
     BitOperation(BitOperator),
     BitComplement,

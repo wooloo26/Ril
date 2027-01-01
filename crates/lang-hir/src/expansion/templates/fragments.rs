@@ -1,9 +1,12 @@
 use super::{Environment, Evaluator, Origin, Result, Value, Writer, error};
-use lang_source::span::Span;
+use lang_source::{
+    diag::{Code, Diagnostic},
+    span::Span,
+};
 use lang_syntax::{
     lexer::{IdentKind, Kind, Kw, Token},
-    macro_syntax::TokenTree,
-    syntax::TypeId,
+    macro_syntax::{MacroPosition, TokenTree},
+    syntax::{GenericArg, Type, TypeId},
 };
 
 pub(super) enum Piece {
@@ -26,9 +29,11 @@ impl Evaluator<'_> {
         let Value::Fragment(fragment) = value else {
             return Err(error(span, "a macro must return a template"));
         };
-        if super::result_position(&self.file.ast, result).is_some()
-            || self.generic_parameter(result)
-        {
+        let position = super::result_position(&self.file.ast, result);
+        if position == Some(MacroPosition::MatchArms) {
+            return self.arm_contract(fragment, result);
+        }
+        if position.is_some() || self.generic_parameter(result) {
             return Ok(value);
         }
         if self.fragments.get(fragment).is_none_or(|pieces| {
@@ -65,6 +70,47 @@ impl Evaluator<'_> {
             generated(Kind::Semi, ";"),
             generated(binding, "macro_result"),
             generated(Kind::RBrace, "}"),
+        ]);
+        let index = self.fragments.len();
+        self.fragments.push(pieces);
+        Ok(Value::Fragment(index))
+    }
+
+    /// Keep the two declared types with this sequence through nested splices,
+    /// including the case where the generator contributes no arms at all.
+    fn arm_contract(&mut self, fragment: usize, result: TypeId) -> Result<Value> {
+        let declaration = self.file.ast.ty(result);
+        let span = declaration.span;
+        let Type::Named(path) = &declaration.value else {
+            lang_source::ice!("missing match arm type")
+        };
+        let Some([GenericArg::Type(subject), GenericArg::Type(output)]) = path
+            .segments
+            .last()
+            .map(|segment| segment.arguments.as_slice())
+        else {
+            return Err(Diagnostic::error(
+                Code::E0314,
+                span,
+                "Macro::Arms requires a subject type and a result type",
+            ));
+        };
+        let context = self.fresh_context(span)?;
+        let origin = self.origin(span, context);
+        let marker = |kind, text: &str| Piece::Inserted(kind, text.to_owned(), false, origin);
+        let mut pieces = vec![marker(Kind::TemplateArms, "arms")];
+        for (separator, ty) in [
+            (marker(Kind::LParen, "("), subject),
+            (marker(Kind::Comma, ","), output),
+        ] {
+            pieces.push(separator);
+            self.signature_type(&self.file.ast, *ty, self.active.len(), &mut pieces)?;
+        }
+        pieces.extend([
+            marker(Kind::RParen, ")"),
+            marker(Kind::LBrace, "{"),
+            Piece::Nested(fragment),
+            marker(Kind::RBrace, "}"),
         ]);
         let index = self.fragments.len();
         self.fragments.push(pieces);

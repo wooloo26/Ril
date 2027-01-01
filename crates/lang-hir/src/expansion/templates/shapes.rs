@@ -64,7 +64,6 @@ struct Shape {
     // of which actual arguments happen to be supplied at this invocation.
     parameter: Option<(Span, bool)>,
     needs_sequence: bool,
-    arm_contract: Option<Vec<String>>,
 }
 
 impl Shape {
@@ -73,7 +72,6 @@ impl Shape {
             allowed: [true; lang_syntax::macro_syntax::TEMPLATE_SHAPES.len()],
             parameter: None,
             needs_sequence: false,
-            arm_contract: None,
         }
     }
 
@@ -203,18 +201,6 @@ impl Constraints {
                 span,
                 "incompatible macro fragment positions",
             ));
-        }
-        if let (Some(expected), Some(actual)) = (&target.arm_contract, &source.arm_contract)
-            && expected != actual
-        {
-            return Err(Diagnostic::error(
-                Code::E0301,
-                span,
-                "match fragments have different subject or result types",
-            ));
-        }
-        if target.arm_contract.is_none() {
-            target.arm_contract = source.arm_contract.take();
         }
         *parent = keep;
         Ok(keep)
@@ -357,16 +343,6 @@ impl Check<'_, '_> {
             }
             if let Some(position) = result_position(tree, ty) {
                 shape = Shape::single(category(position));
-                if position == MacroPosition::MatchArms {
-                    let file = self.evaluator.file;
-                    shape.arm_contract = Some(
-                        file.tokens_in(path.span)
-                            .iter()
-                            .filter(|token| token.kind != Kind::Newline)
-                            .map(|token| token.text(file.source()).to_owned())
-                            .collect(),
-                    );
-                }
             }
         }
         self.constraints.variable(shape)

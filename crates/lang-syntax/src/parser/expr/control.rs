@@ -325,7 +325,7 @@ impl Parser<'_> {
         let mode = self.mode(&[Mode::Ref, Mode::Mut, Mode::Shared, Mode::Via]);
         let value = self.expr()?;
         self.skip_lines();
-        let arms = self.parse_match_arms_block()?;
+        let arms = self.parse_match_arms_block(value)?;
         Ok(Expr::Match {
             is_meta,
             mode,
@@ -334,12 +334,31 @@ impl Parser<'_> {
         })
     }
 
-    fn parse_match_arms_block(&mut self) -> Result<Vec<MatchArm>> {
+    fn parse_match_arms_block(&mut self, value: ExprId) -> Result<Vec<MatchArm>> {
         let opening = self.open("{", "}", Layout::Block)?;
         self.separators();
         let mut arms = Vec::new();
         while !self.is("}") {
-            if self.is("macro") && !self.macro_pattern_ahead() {
+            if self.at_kind(Kind::TemplateArms) {
+                self.bump();
+                self.open("(", ")", Layout::List)?;
+                let subject = self.type_expr(false)?;
+                self.require(",")?;
+                let result = self.type_expr(false)?;
+                self.close(")")?;
+                let generated = self.nested(|parser| parser.parse_match_arms_block(value))?;
+                let mut bodies = Vec::new();
+                for arm in &generated {
+                    arm.for_each_case(&mut |_, _, body| bodies.push(body));
+                }
+                self.ast.add_arm_contract(crate::syntax::ArmContract {
+                    value,
+                    subject,
+                    result,
+                    bodies,
+                });
+                arms.extend(generated);
+            } else if self.is("macro") && !self.macro_pattern_ahead() {
                 self.macro_insertion(
                     crate::macro_syntax::MacroPosition::MatchArms,
                     opening,
@@ -349,9 +368,9 @@ impl Parser<'_> {
                 self.current().kind,
                 Kind::TemplateIteration | Kind::TemplateSelection
             ) {
-                arms.push(MatchArm::Expansion(
-                    self.template_expansion(Self::parse_match_arms_block)?,
-                ));
+                arms.push(MatchArm::Expansion(self.template_expansion(|parser| {
+                    parser.parse_match_arms_block(value)
+                })?));
             } else {
                 if self.eat("|") {
                     self.skip_lines();

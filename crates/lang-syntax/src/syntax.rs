@@ -33,6 +33,7 @@ macro_rules! arenas {
         pub(crate) struct AstLen {
             $( $field: usize, )*
             macro_insertions: usize,
+            arm_contracts: usize,
         }
 
         #[derive(Clone, Debug, Default)]
@@ -40,6 +41,7 @@ macro_rules! arenas {
             $( $field: Vec<Spanned<$node>>, )*
             grouped: HashSet<ExprId>,
             macro_insertions: Vec<crate::macro_syntax::MacroInsertion>,
+            arm_contracts: Vec<ArmContract>,
             pub items: Vec<StmtId>,
         }
 
@@ -60,12 +62,14 @@ macro_rules! arenas {
                 AstLen {
                     $( $field: self.$field.len(), )*
                     macro_insertions: self.macro_insertions.len(),
+                    arm_contracts: self.arm_contracts.len(),
                 }
             }
 
             pub(crate) fn truncate(&mut self, len: AstLen) {
                 $( self.$field.truncate(len.$field); )*
                 self.macro_insertions.truncate(len.macro_insertions);
+                self.arm_contracts.truncate(len.arm_contracts);
                 self.grouped.retain(|id| id.0 < len.exprs);
             }
         }
@@ -80,6 +84,16 @@ arenas! {
 }
 
 impl Ast {
+    pub fn arm_contracts(&self, value: ExprId) -> impl Iterator<Item = &ArmContract> {
+        self.arm_contracts
+            .iter()
+            .filter(move |contract| contract.value == value)
+    }
+
+    pub(crate) fn add_arm_contract(&mut self, contract: ArmContract) {
+        self.arm_contracts.push(contract);
+    }
+
     pub fn macro_insertions(&self) -> &[crate::macro_syntax::MacroInsertion] {
         &self.macro_insertions
     }
@@ -803,6 +817,16 @@ pub enum Transfer {
 pub enum StringPart {
     Text(String),
     Interpolation(ExprId),
+}
+
+/// The signature attached to one generated sequence. Empty sequences still
+/// constrain the subject. Nested generators can constrain the same body.
+#[derive(Clone, Debug)]
+pub struct ArmContract {
+    pub value: ExprId,
+    pub subject: TypeId,
+    pub result: TypeId,
+    pub bodies: Vec<ExprId>,
 }
 
 #[derive(Clone, Debug)]

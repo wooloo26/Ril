@@ -8,6 +8,7 @@ mod evaluate;
 mod fragments;
 mod matching;
 mod shapes;
+mod signatures;
 mod views;
 pub(super) use shapes::returns_sequence;
 
@@ -30,6 +31,20 @@ use std::{
 
 type Environment = BTreeMap<String, Value>;
 type Result<T> = std::result::Result<T, Diagnostic>;
+type TypeBindings = BTreeMap<String, TypeBinding>;
+
+#[derive(Clone)]
+struct TypeBinding {
+    tree: Arc<Ast>,
+    ty: TypeId,
+    span: Span,
+}
+
+struct Invocation {
+    span: Span,
+    context: usize,
+    types: TypeBindings,
+}
 
 #[derive(Clone)]
 enum Value {
@@ -92,7 +107,7 @@ struct Evaluator<'a> {
     remaining: &'a mut u64,
     next_context: &'a mut usize,
     parsed: BTreeMap<Span, (Arc<Ast>, ExprId)>,
-    active: Vec<Span>,
+    active: Vec<Invocation>,
     fragments: Vec<Vec<fragments::Piece>>,
     reserved_names: Option<BTreeSet<&'a str>>,
     explicit_names: BTreeSet<Span>,
@@ -135,7 +150,7 @@ pub(super) fn expand(
         .with_label(definition.name.span, "declared here"));
     }
     let mut environment = Environment::new();
-    evaluator.bind_types(&file.ast, &call.path, definition, &mut environment)?;
+    let types = evaluator.bind_types(&file.ast, &call.path, definition, &mut environment)?;
     if let Some(body) = &call.body {
         let parameter = definition
             .parameters
@@ -203,7 +218,7 @@ pub(super) fn expand(
         evaluator.check_input(&parameter.ty, &mut value, span)?;
         environment.insert(parameter.name.value.clone(), value);
     }
-    let value = evaluator.invoke(definition, environment, generated.context)?;
+    let value = evaluator.invoke(definition, environment, types, generated.context)?;
     let Value::Fragment(fragment) = value else {
         return Err(error(
             definition.body.span(),
@@ -345,10 +360,11 @@ impl Evaluator<'_> {
         &mut self,
         definition: &MacroDefinition,
         environment: Environment,
+        types: TypeBindings,
         context: usize,
     ) -> Result<Value> {
         let span = definition.body.span();
-        if self.active.contains(&span) {
+        if self.active.iter().any(|frame| frame.span == span) {
             return Err(Diagnostic::error(
                 Code::E0811,
                 span,
@@ -364,24 +380,32 @@ impl Evaluator<'_> {
         }
         let (body, expression) = self.parse(span)?;
         self.check_shapes(definition, &body, expression, &environment)?;
-        self.active.push(span);
-        let result = self.evaluate(&body, expression, &environment, context);
+        self.active.push(Invocation {
+            span,
+            context,
+            types,
+        });
+        let result = self
+            .evaluate(&body, expression, &environment, context)
+            .and_then(|value| {
+                self.finish_fragment(value, definition.result, self.active.len() > 1)
+            });
         self.active.pop();
-        self.finish_fragment(result?, definition.result, !self.active.is_empty())
+        result
     }
 
     fn bind_types(
         &self,
-        tree: &Ast,
+        tree: &Arc<Ast>,
         path: &Path,
         definition: &MacroDefinition,
         environment: &mut Environment,
-    ) -> Result<()> {
+    ) -> Result<TypeBindings> {
         let Some(segment) = path.segments.last() else {
             return Err(error(path.span, "missing macro path"));
         };
         if segment.arguments.is_empty() {
-            return Ok(());
+            return Ok(TypeBindings::new());
         }
         if segment.arguments.len() != definition.generics.len() {
             return Err(Diagnostic::error(
@@ -390,14 +414,23 @@ impl Evaluator<'_> {
                 "wrong number of macro type arguments",
             ));
         }
+        let mut types = TypeBindings::new();
         for (parameter, argument) in definition.generics.iter().zip(&segment.arguments) {
             let id = argument
                 .as_type_id()
                 .ok_or_else(|| error(path.span, "expected a type argument"))?;
             let span = tree.ty(id).span;
             environment.insert(parameter.name.value.clone(), Value::Type(span));
+            types.insert(
+                parameter.name.value.clone(),
+                TypeBinding {
+                    tree: Arc::clone(tree),
+                    ty: id,
+                    span,
+                },
+            );
         }
-        Ok(())
+        Ok(types)
     }
 
     fn matches_input(&self, input: &InputType, value: &Value) -> bool {

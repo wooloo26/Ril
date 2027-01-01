@@ -644,13 +644,13 @@ impl<'a> Evaluator<'a> {
             return Err(arity_error());
         }
         let mut local = Environment::new();
-        self.bind_types(tree, path, definition, &mut local)?;
+        let types = self.bind_types(tree, path, definition, &mut local)?;
         for (parameter, mut value) in definition.parameters.iter().zip(values) {
             self.check_input(&parameter.ty, &mut value, span)?;
             local.insert(parameter.name.value.clone(), value);
         }
         let scope = self.fresh_context(span)?;
-        self.invoke(definition, local, scope)
+        self.invoke(definition, local, types, scope)
     }
 
     pub(super) fn resolve(&self, path: &Path) -> Result<&'a MacroDefinition> {

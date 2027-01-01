@@ -478,6 +478,10 @@ impl Walk<'_> {
             }
             Expr::Match { arms, value, .. } => {
                 self.expr(*value);
+                for contract in self.ast.arm_contracts(*value) {
+                    self.ty(contract.subject);
+                    self.ty(contract.result);
+                }
                 self.walk_match_arms(arms);
             }
             Expr::GuardMatch { arms, .. } => {
