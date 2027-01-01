@@ -1329,7 +1329,7 @@ use std/sys
 meta let STEP: int = 2
 
 ref fn check_prefix(ref buf: Sys::Buffer<U8>, n |> U62, pos |> 0..n) -> bool
-where n <= len(ref buf) {
+where n <= Len<buf> {
     let needle = bytes"RI"
     let m = len(needle)
     if n - pos < m {

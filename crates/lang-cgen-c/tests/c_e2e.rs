@@ -682,14 +682,15 @@ mut fn push_imu(
     az: f64,
     ts |> U62,
 ) @no(gc, panic, abort, diverge) -> ()
-    where idx < len(ref ring) {
+    where idx < Len<ring>
+    -> Len<ring> == Len<Pre<ring>> {
     ring[idx] = ImuSample::(.{ ax: ax, ay: ay, az: az, ts: ts })
 }
 
 ref fn read_sum(ref ring: Sys::Buffer<ImuSample>) @no(gc, panic, abort, diverge) -> U32 {
     let n = len(ref ring)
     loop 0..n as i, 0 as total
-    where 0 <= total && total <= 1000000 {
+    where in(total, 0..=1000000) {
         let ts = ring[i]._.ts
         let ax = ring[i]._.ax
         let ay = ring[i]._.ay
