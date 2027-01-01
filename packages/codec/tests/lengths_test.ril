@@ -43,6 +43,28 @@ fn leb128_u32_limits_final_group_to_four_bits() @no(alloc) -> () {
 }
 
 meta[Test::Case]
+fn leb128_split_words_preserve_offsets_and_final_bit() @no(alloc) -> () {
+    let input: [11]U8 = [0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 1]
+    let Ok(low, high, used) = Varint::decode_u64_parts(input, offset: 1) else {
+        panic("valid ten-byte varint")
+    }
+    Test::assert(low == Int::U32_MAX && high == Int::U32_MAX && used == 10)
+    let crossed: [5]U8 = [0x81, 0x80, 0x80, 0x80, 0x10]
+    let Ok(first, second, length) = Varint::decode_u64_parts(crossed) else {
+        panic("valid split varint")
+    }
+    Test::assert(first == 1 && second == 1 && length == 5)
+    let oversized: [10]U8 = [0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 2]
+    let Err(overflow) = Varint::decode_u64_parts(oversized) else { panic("oversized varint") }
+    Test::assert(overflow == Codec::Error::Overflow)
+    let partial: [2]U8 = [0, 0x80]
+    let Err(truncated) = Varint::decode_u64_parts(partial, offset: 1) else {
+        panic("expected truncated varint")
+    }
+    Test::assert(truncated == Codec::Error::UnexpectedEof)
+}
+
+meta[Test::Case]
 fn variable_length_codecs_agree_with_their_sizing_functions() -> () {
     Test::assert_eq(Url::encoded_component_len(bytes"a b"), 5)
     Test::assert_eq(Url::encoded_component_len(bytes"a b", space_as_plus: true), 3)

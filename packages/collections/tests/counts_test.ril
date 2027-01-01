@@ -28,9 +28,14 @@ fn bit_indices_and_counts_survive_growth_and_set_operations() -> () {
     Test::assert_eq(BitSet::size(either), 7)
     Test::assert_eq(Test::expect_ok(BitSet::to_array(ref a)), expected)
     Test::assert_eq(Test::expect_ok(BitSet::to_array(shared)), [31, 64])
-    Test::assert(BitSet::remove(mut a, 1023))
-    Test::assert(!BitSet::remove(mut a, 1023))
-    Test::assert_eq(BitSet::size(ref a), 7)
+    let deleted: []U62 = [0, 31, 32, 1023]
+    per deleted as bit {
+        Test::assert(BitSet::remove(mut a, bit))
+        Test::assert(!BitSet::remove(mut a, bit))
+        Test::assert(!BitSet::contains(ref a, bit))
+    }
+    Test::assert_eq(BitSet::size(ref a), 4)
+    Test::assert_eq(Test::expect_ok(BitSet::to_array(ref a)), [63, 64, 127, 128])
     BitSet::clear(mut a)
     Test::assert(BitSet::is_empty(ref a))
     Test::assert_eq(len(Test::expect_ok(BitSet::to_array(ref a))), 0)

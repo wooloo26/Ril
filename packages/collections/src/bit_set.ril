@@ -45,11 +45,18 @@ pub mut fn clear(mut s: BitSet) -> () {
     s._.count = 0
 }
 
+fn bit_mask(position: 0..WORD_BITS) -> U32 {
+    macro(bits { integer shift_left 1 {position} })
+}
+
+macro(bits) fn clear_mask(word: U32, mask: U32) -> U32 {
+    and word (not mask)
+}
+
 -- Inserts `bit` into `s`, returning `true` if `bit` was not previously set.
 pub mut fn insert(mut s: BitSet, bit: U62) -> bool {
     let word_idx = bit / WORD_BITS
-    let shift: 0..WORD_BITS = bit % WORD_BITS
-    let mask: U32 = macro(bits { integer shift_left 1 {shift} })
+    let mask = bit_mask(bit % WORD_BITS)
     per len(ref s._.words)..=word_idx {
         Array::push(mut s._.words, 0)
     }
@@ -68,13 +75,12 @@ pub mut fn remove(mut s: BitSet, bit: U62) -> bool {
     if s._.count == 0 || word_idx >= len(ref s._.words) {
         return false
     }
-    let shift: 0..WORD_BITS = bit % WORD_BITS
-    let mask: U32 = macro(bits { integer shift_left 1 {shift} })
+    let mask = bit_mask(bit % WORD_BITS)
     let old = s._.words[word_idx]
     if macro(bits { integer and {old} {mask} }) == 0 {
         return false
     }
-    s._.words[word_idx] = macro(bits { integer and {old} (xor 0xFFFFFFFF {mask}) })
+    s._.words[word_idx] = clear_mask(old, mask)
     s._.count -= 1
     true
 }
@@ -85,8 +91,7 @@ pub ref fn contains(ref s: BitSet, bit: U62) -> bool {
     if word_idx >= len(ref s._.words) {
         return false
     }
-    let shift: 0..WORD_BITS = bit % WORD_BITS
-    let mask: U32 = macro(bits { integer shift_left 1 {shift} })
+    let mask = bit_mask(bit % WORD_BITS)
     macro(bits { integer and {s._.words[word_idx]} {mask} }) != 0
 }
 
@@ -134,8 +139,7 @@ pub ref fn difference(ref a: BitSet, ref b: BitSet) -> new BitSet {
     let mut words: []U32 = []
     var total: Nat = 0
     per 0..n as i {
-        let wb = word_or_zero(ref b, i)
-        let w: U32 = macro(bits { integer and {a._.words[i]} (xor 0xFFFFFFFF {wb}) })
+        let w = clear_mask(a._.words[i], word_or_zero(ref b, i))
         Array::push(mut words, w)
         total += Bits::count_ones_u32(w)
     }
@@ -185,7 +189,7 @@ pub ref fn to_array(ref s: BitSet) -> new !<[]U62, Collections::Error> {
             let shift = Bits::trailing_zeros_u32(w)
             if shift == WORD_BITS { leave }
             Array::push(mut out, base + shift)
-            w = macro(bits { integer and {w} (xor {Int::U32_MAX} (shift_left 1 {shift})) })
+            w = clear_mask(w, bit_mask(shift))
         }
     }
     Ok(out)

@@ -75,20 +75,20 @@ pub ref fn decode_u64(ref src: []U8, offset: U62 = 0) -> !<(U64, U62), Codec::Er
         if idx >= src_len {
             return Err(Codec::Error::UnexpectedEof)
         }
-        let b = src[idx]
+        let byte = src[idx]
         if i == 9 {
-            if b > 1 {
+            if byte > 1 {
                 return Err(Codec::Error::Overflow)
             }
-            if b == 1 {
+            if byte == 1 {
                 acc = macro(bits { integer or {acc} 0x8000000000000000 })
             }
             return Ok(acc, 10)
         }
-        let low7: 0..=127 = macro(bits { integer and {b} 0x7F })
+        let (continuation, payload) = macro(bits(byte) { byte -> 1 | 7 })
         let shift: 0..=56 = i * 7
-        acc = macro(bits { integer or {acc} (shift_left {low7} {shift}) })
-        if macro(bits { integer and {b} 0x80 }) == 0 {
+        acc = macro(bits { integer or {acc} (shift_left {payload} {shift}) })
+        if continuation == 0 {
             return Ok(acc, i + 1)
         }
     }
@@ -107,22 +107,22 @@ pub ref fn decode_u64_parts(ref src: []U8, offset: U62 = 0) -> !<(U32, U32, U62)
         if idx >= src_len {
             return Err(Codec::Error::UnexpectedEof)
         }
-        let b = src[idx]
+        let byte = src[idx]
         if i == 9 {
-            if b > 1 {
+            if byte > 1 {
                 return Err(Codec::Error::Overflow)
             }
-            if b == 1 {
+            if byte == 1 {
                 acc = macro(bits { integer or {acc} 0x8000000000000000 })
             }
             let lo: U32 = macro(bits { integer and {acc} 0xFFFFFFFF })
             let hi: U32 = macro(bits { integer and (shift_right {acc} 32) 0xFFFFFFFF })
             return Ok(lo, hi, 10)
         }
-        let low7: 0..=127 = macro(bits { integer and {b} 0x7F })
+        let (continuation, payload) = macro(bits(byte) { byte -> 1 | 7 })
         let shift: 0..=56 = i * 7
-        acc = macro(bits { integer or {acc} (shift_left {low7} {shift}) })
-        if macro(bits { integer and {b} 0x80 }) == 0 {
+        acc = macro(bits { integer or {acc} (shift_left {payload} {shift}) })
+        if continuation == 0 {
             let lo: U32 = macro(bits { integer and {acc} 0xFFFFFFFF })
             let hi: U32 = macro(bits { integer and (shift_right {acc} 32) 0xFFFFFFFF })
             return Ok(lo, hi, i + 1)
@@ -186,17 +186,17 @@ pub ref fn decode_u32(ref src: []U8, offset: U62 = 0) -> !<(U32, U62), Codec::Er
             return Err(Codec::Error::UnexpectedEof)
         }
         let idx = offset + i
-        let b = src[idx]
+        let byte = src[idx]
         if i == 4 {
-            if b > 0x0F {
+            if byte > 0x0F {
                 return Err(Codec::Error::Overflow)
             }
-            acc = macro(bits { integer or {acc} (shift_left {b} 28) })
+            acc = macro(bits { integer or {acc} (shift_left {byte} 28) })
             return Ok(acc, 5)
         }
-        let low7: 0..=127 = macro(bits { integer and {b} 0x7F })
-        acc = macro(bits { integer or {acc} (shift_left {low7} {(7 * i)}) })
-        if macro(bits { integer and {b} 0x80 }) == 0 {
+        let (continuation, payload) = macro(bits(byte) { byte -> 1 | 7 })
+        acc = macro(bits { integer or {acc} (shift_left {payload} {(7 * i)}) })
+        if continuation == 0 {
             return Ok(acc, i + 1)
         }
     }
