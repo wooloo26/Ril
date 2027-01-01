@@ -299,3 +299,17 @@ fn main() -> () {
     let source = macro(source_of(quote ###"raw } "## comment"###))
     assert(source == ####"###"raw } "## comment"###"####)
 }
+
+-- @case inline_block_inherits_guarded_range run-pass backend=both
+macro fn checked_read(valid: bool, read: Macro::Block<int>) -> int {
+    macro { if valid { macro[read] } else { 0 } }
+}
+fn select(values: []int, index: int) -> int {
+    macro(checked_read(in(index, 0..len(values))) { values[index] })
+}
+fn main() -> () {
+    assert(select([10, 20], 1) == 20)
+    assert(select([10, 20], -1) == 0)
+    assert(select([], 0) == 0)
+    assert(select([10, 20], 2) == 0)
+}

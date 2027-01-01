@@ -9,7 +9,7 @@ use crate::{
     env::DbmCtx,
     narrowing::relate::RangeBounds,
     proofs::LinExpr,
-    solver::{Atom, Dbm, KeyConst, PathStep, Place},
+    solver::{Atom, Dbm, KeyConst, PathStep, Place, ProofPred},
 };
 
 impl Checker<'_> {
@@ -26,12 +26,15 @@ impl Checker<'_> {
     ) {
         let Some(expr) = value else { return };
         let ast = self.ast(env.ctx.file);
+        let mut boolean = None;
         if !is_var
             && !env.flags.shadow
             && let Pattern::Binding(_, name) = &ast.pattern(pattern).value
             && let Some(id) = self.resolve(name.span)
         {
-            if matches!(
+            if matches!(self.bindings.get(&id).map(Ty::base_ty), Some(Ty::Bool)) {
+                boolean = Some(id);
+            } else if matches!(
                 ast.expr(expr).value,
                 Expr::Array(_) | Expr::Tuple(_) | Expr::Record { .. }
             ) {
@@ -45,6 +48,41 @@ impl Checker<'_> {
             }
         }
         self.seed_pattern_proofs(env, pattern, expr);
+        if let Some(binding) = boolean {
+            self.seed_boolean_snapshot(env, binding, expr);
+        }
+    }
+
+    /// A boolean snapshot describes the values observed by its initializer.
+    /// Store implications over stable atoms, never an expression to re-evaluate.
+    fn seed_boolean_snapshot(&self, env: &mut Env, binding: DefinitionId, expression: ExprId) {
+        let span = self.ast(env.ctx.file).expr(expression).span;
+        if self
+            .hir
+            .references_within(span)
+            .any(|(_, id)| self.locals.live.contains(&id))
+        {
+            return;
+        }
+        let Some(predicate) =
+            self.expr_to_disj_pred(env.dbm_ctx(), &env.flow.refinements.dbm, expression, true)
+        else {
+            return;
+        };
+        if predicate.any_atom(&mut |atom| match atom {
+            Atom::Val(place) | Atom::Len(place) => self.locals.live.contains(&place.root),
+            Atom::Zero | Atom::KeyConst(_) => false,
+            _ => true,
+        }) {
+            return;
+        }
+        let flag = ProofPred::Bool {
+            atom: Atom::Val(Place::local(binding)),
+            negated: false,
+        };
+        let dbm = &mut env.flow.refinements.dbm;
+        dbm.assume(&ProofPred::or(vec![flag.negate(), predicate.clone()]));
+        dbm.assume(&ProofPred::or(vec![flag, predicate.negate()]));
     }
 
     // A variant payload can be destructured without ever naming its

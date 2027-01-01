@@ -911,12 +911,40 @@ impl Checker<'_> {
     pub(super) fn expr_to_disj_pred(
         &self,
         dctx: DbmCtx<'_>,
-        dbm: &mut Dbm,
+        dbm: &Dbm,
         expr: ExprId,
         truth: bool,
     ) -> Option<crate::solver::ProofPred<Atom>> {
         let ast = self.ast(dctx.file);
         match &ast.expr(expr).value {
+            Expr::In {
+                value,
+                target:
+                    lang_syntax::syntax::InTarget::Range {
+                        start,
+                        end,
+                        inclusive,
+                        ..
+                    },
+                ..
+            } => {
+                let subject = self.lower_expr_to_lin(dctx, dbm, *value)?;
+                let mut bounds = Vec::new();
+                if let Some(lower) = start {
+                    let limit = self.lower_expr_to_lin(dctx, dbm, *lower)?;
+                    bounds.push(LinExpr::compare(">=", subject.clone(), limit)?);
+                }
+                if let Some(upper) = end {
+                    let limit = self.lower_expr_to_lin(dctx, dbm, *upper)?;
+                    bounds.push(LinExpr::compare(
+                        if *inclusive { "<=" } else { "<" },
+                        subject,
+                        limit,
+                    )?);
+                }
+                let predicate = crate::solver::ProofPred::and(bounds);
+                Some(if truth { predicate } else { predicate.negate() })
+            }
             Expr::Unary { op, value } if op.value == "!" => {
                 self.expr_to_disj_pred(dctx, dbm, *value, !truth)
             }

@@ -7860,3 +7860,97 @@ fn bad(data: []int) -> int {
         remaining
     }
 }
+
+-- @case boolean_snapshot_preserves_immutable_range_facts run-pass
+fn select(values: []int, index: int) -> int {
+    let valid: bool = in(index, 0..len(values))
+    if valid { values[index] } else { 0 }
+}
+fn negative(values: []int, index: int) -> int {
+    let invalid = index < 0 || index >= len(values)
+    if invalid { return 0 }
+    values[index]
+}
+fn combined(values: []int, index: int) -> int {
+    let valid = 0 <= index && index < len(values)
+    if !valid { return 0 }
+    values[index]
+}
+fn main() -> () {
+    assert(select([3, 7], 1) == 7 && select([], 1) == 0)
+    assert(negative([3, 7], -1) == 0 && negative([3, 7], 0) == 3)
+    assert(combined([3, 7], 1) == 7 && combined([3, 7], 2) == 0)
+}
+
+-- @case boolean_snapshot_does_not_reapply_a_changed_index compile-fail E0362
+fn read(values: []int) -> int {
+    var index = 0
+    let valid = in(index, 0..len(values))
+    index = len(values)
+    if valid {
+        values[index]
+        -- ^ E0362
+    } else { 0 }
+}
+
+-- @case boolean_snapshot_does_not_reapply_a_stale_length compile-fail E0362
+mut fn read(mut values: []int, index: int) -> int {
+    let valid = in(index, 0..len(ref values))
+    Array::clear(mut values)
+    if valid {
+        values[index]
+        -- ^ E0362
+    } else { 0 }
+}
+
+-- @case boolean_snapshot_does_not_survive_rebinding compile-fail E0362
+fn read(values: []int, index: int, force: bool) -> int {
+    var valid = in(index, 0..len(values))
+    if force { valid = true }
+    if valid {
+        values[index]
+        -- ^ E0362
+    } else { 0 }
+}
+
+-- @case boolean_snapshot_requires_all_branches_to_establish_the_fact compile-fail E0362
+fn read(values: []int, index: int, force: bool) -> int {
+    let valid = in(index, 0..len(values)) || force
+    if valid {
+        values[index]
+        -- ^ E0362
+    } else { 0 }
+}
+
+-- @case boolean_snapshot_does_not_reduce_string_equality_to_boolean_equality compile-fail E0362
+fn read(values: []int, index: int, first: str, second: str, third: str) -> int {
+    let distinct = first != second && second != third && first != third
+    if distinct {
+        values[index]
+        -- ^ E0362
+    } else { 0 }
+}
+
+-- @case boolean_snapshot_distinguishes_original_and_cleared_values run-pass
+mut fn saved(mut values: []int, index: int) -> int {
+    let original = clone(ref values)
+    let valid = in(index, 0..len(original))
+    Array::clear(mut values)
+    if valid { original[index] } else { 0 }
+}
+fn main() -> () {
+    let mut values = [7]
+    assert(saved(mut values, 0) == 7)
+    assert(len(ref values) == 0)
+}
+
+-- @case boolean_snapshot_old_length_cannot_guard_new_contents compile-fail E0362
+mut fn read(mut values: []int, index: Nat) -> int {
+    let size = len(ref values)
+    let valid = index < size
+    Array::clear(mut values)
+    if valid {
+        values[index]
+        -- ^ E0362
+    } else { 0 }
+}
