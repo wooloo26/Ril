@@ -74,6 +74,7 @@ pub(super) fn attach(program: &Program, file: &mut File) -> Result<usize, Diagno
         invocation: None,
         probe: false,
         strict: false,
+        inferred: false,
     };
     for (owner, declaration) in copies {
         let source = imports::definition_file(program, owner).ok_or_else(|| {

@@ -23,7 +23,24 @@ impl Checker<'_> {
     pub(crate) fn type_expr(&mut self, env: &mut Env, id: TypeId) -> Ty {
         let node = self.ast(env.ctx.file).ty(id);
         let ty = match &node.value {
-            Type::Named(path) => self.named_type(env, path),
+            Type::Named(path) => {
+                if let Some((context, parameter)) = self
+                    .hir
+                    .file(env.ctx.file)
+                    .inferred_template_parameter(path.span)
+                {
+                    let key = (env.ctx.file, context, parameter);
+                    if let Some(ty) = self.infer.template_parameters.get(&key) {
+                        ty.clone()
+                    } else {
+                        let ty = self.fresh();
+                        self.infer.template_parameters.insert(key, ty.clone());
+                        ty
+                    }
+                } else {
+                    self.named_type(env, path)
+                }
+            }
             Type::Unit => Ty::Unit,
             Type::Tuple(items) => {
                 let prev_domain = std::mem::replace(&mut env.flags.allow_domain, false);

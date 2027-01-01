@@ -200,13 +200,41 @@ fn write_signature_type(
         if token.kind != Kind::Ident(IdentKind::Pascal) {
             continue;
         }
-        let Some(index) = definition
+        let Some((index, parameter)) = definition
             .generics
             .iter()
-            .position(|parameter| parameter.name.value == token.text(file.source()))
+            .enumerate()
+            .find(|(_, parameter)| parameter.name.value == token.text(file.source()))
         else {
             continue;
         };
+        if segment.arguments.is_empty()
+            && parameter.bound.is_empty()
+            && !parameter.is_effect
+            && parameter.default.is_none()
+        {
+            writer.fragment(
+                file,
+                Span::new(span.file, previous, token.span.start),
+                context,
+                invocation,
+            );
+            writer.push(
+                token.kind,
+                token.text(file.source()),
+                token.tight_left,
+                Origin {
+                    authored: file.origin(parameter.name.span).authored,
+                    context,
+                    invocation: Some(invocation),
+                    inferred: true,
+                    strict: false,
+                    probe: false,
+                },
+            );
+            previous = token.span.end;
+            continue;
+        }
         let Some(argument) = segment
             .arguments
             .get(index)
@@ -278,6 +306,7 @@ fn expand_call(
         invocation: Some(invocation),
         probe: false,
         strict: false,
+        inferred: false,
     };
     if position.is_some_and(|position| position != MacroPosition::Statements) {
         return templates::expand(

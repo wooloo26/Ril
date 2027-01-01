@@ -66,7 +66,16 @@ impl Walk<'_> {
 
     pub(super) fn ty(&mut self, id: TypeId) {
         match &self.ast.ty(id).value {
-            Type::Named(path) => self.path(path),
+            Type::Named(path) => {
+                if self
+                    .program
+                    .file(path.span.file)
+                    .inferred_template_parameter(path.span)
+                    .is_none()
+                {
+                    self.path(path);
+                }
+            }
             Type::TypeValue(inner) => {
                 if let Some(inner) = inner {
                     self.ty(*inner);

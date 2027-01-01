@@ -70,6 +70,7 @@ pub(super) fn expand(file: &mut File) -> Result<(), Diagnostic> {
             invocation: Some(invocation),
             probe: false,
             strict: false,
+            inferred: false,
         };
         writer.punctuation(Kind::LBrace, generated);
         writer.push(Kind::Keyword(Kw::Macro), "macro", false, generated);

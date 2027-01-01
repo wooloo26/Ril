@@ -1,0 +1,27 @@
+-- @suite template_inference
+-- @default_stage access
+
+-- @prelude
+use std/test::assert
+
+-- @case implicit_template_parameters_are_per_invocation run-pass backend=both
+macro fn identity<Element>(value: Element) -> Element { macro { value } }
+macro fn pair<Element>(value: Element) -> (Element, Element) { macro { (value, value) } }
+fn main() -> () {
+    let result = (macro(identity(42)), macro(identity("hello")))
+    assert(result == (42, "hello"))
+    assert(macro(pair(result)) == (result, result))
+}
+
+-- @case implicit_template_result_uses_its_context run-pass backend=both
+macro fn empty<Element>() -> ?Element { macro { None } }
+fn empty_number() -> ?int { macro(empty()) }
+fn main() -> () {
+    let other: ?str = macro(empty())
+    assert(empty_number() == None && other == None)
+}
+
+-- @case repeated_template_type_checks_later_input compile-fail E0301
+macro fn first<T>(left: T, right: T) -> T { macro { left } }
+fn invalid() -> int { macro(first(42, false)) }
+--                                    ^ E0301

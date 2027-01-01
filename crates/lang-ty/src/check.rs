@@ -403,6 +403,7 @@ fn check_impl(
 #[derive(Default)]
 pub(super) struct InferState {
     pub(super) next_infer: u32,
+    pub(super) template_parameters: HashMap<(FileId, usize, Span), Ty>,
     pub(super) substitutions: HashMap<u32, Ty>,
     pub(super) effect_infers: Vec<super::EffectRow>,
     pub(super) never_unified: HashSet<u32>,

@@ -15,6 +15,8 @@ pub(crate) struct Origin {
     pub invocation: Option<Span>,
     pub probe: bool,
     pub strict: bool,
+    /// A reference to an omitted type argument in a generated annotation.
+    pub inferred: bool,
 }
 
 impl File {
@@ -25,6 +27,7 @@ impl File {
             invocation: None,
             probe: false,
             strict: false,
+            inferred: false,
         };
         if self.origins.is_empty() {
             return direct;
@@ -53,6 +56,13 @@ impl File {
             if a.file == b.file { a.join(b) } else { a }
         };
         Origin { authored, ..first }
+    }
+
+    /// Share the inference variable across annotations of one invocation.
+    /// The authored parameter identifies its binder across imported files.
+    pub fn inferred_template_parameter(&self, span: Span) -> Option<(usize, Span)> {
+        let origin = self.origin(span);
+        origin.inferred.then_some((origin.context, origin.authored))
     }
 
     /// Map a semantic location to the user's program. A generated location
@@ -357,6 +367,7 @@ impl Writer {
                 invocation: Some(invocation),
                 probe: false,
                 strict: false,
+                inferred: false,
                 authored: file.origin(token.span).authored,
             };
             self.push(

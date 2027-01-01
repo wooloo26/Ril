@@ -114,6 +114,7 @@ pub(super) fn expand(
         invocation: Some(file.authored_span(call)),
         probe: false,
         strict: false,
+        inferred: false,
     };
     let mut pending = Writer::default();
     let closing = match position {
