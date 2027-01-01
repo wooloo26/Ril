@@ -39,9 +39,7 @@ impl Checker<'_> {
             let to = self.normalize(expected);
             if let (Ty::Adt(source), Ty::Adt(target)) = (from.base_ty(), to.base_ty())
                 && source.definition != target.definition
-                && (self.sum_subset(env, from.base_ty(), to.base_ty())
-                    || self.infer_sum_subset(env, from.base_ty(), target))
-                && (!self.is_must_consume_ty(env, &from) || self.is_must_consume_ty(env, &to))
+                && self.can_widen_sum(env, from.base_ty(), to.base_ty())
             {
                 return to.base_ty().clone();
             }

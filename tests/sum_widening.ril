@@ -153,3 +153,17 @@ fn combine() -> !<int, High> {
     let run = \-> high(^low())
     run()
 }
+
+-- @case propagation_cannot_discard_an_explicit_linear_obligation compile-fail E0712
+linear type sum Small { A }
+type sum Large { ..Small; B }
+fn invalid(input: !<int, Small>) -> !<int, Large> { Ok(^input) }
+
+-- @case inferred_propagation_cannot_discard_a_linear_obligation compile-fail E0344
+linear type sum Small { A }
+type sum Large { ..Small; B }
+fn read() -> !<int, Small> { Ok(42) }
+fn wrap(value: int) -> !<int, Large> { Ok(value) }
+fn invalid() -> () {
+    let _ = \-> wrap(^read())
+}

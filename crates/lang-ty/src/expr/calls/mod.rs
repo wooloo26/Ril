@@ -112,7 +112,7 @@ impl Checker<'_> {
                 .as_ref()
                 .and_then(|ty| ty.as_result(self.hir))
                 .is_some_and(|(_, target)| {
-                    self.fits(env, &error, target) || self.sum_subset(env, &error, target)
+                    self.fits(env, &error, target) || self.can_widen_sum(env, &error, target)
                 })
             {
                 self.error(

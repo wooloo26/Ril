@@ -23,9 +23,18 @@ impl<'a> Checker<'a> {
         })
     }
 
+    /// A subset pattern tests membership only. Moving a value into its
+    /// containing sum must also preserve the original consumption obligation,
+    /// including an implicit transfer from a failing propagation.
+    pub(crate) fn can_widen_sum(&mut self, env: &Env, source: &Ty, target: &Ty) -> bool {
+        (self.sum_subset(env, source, target)
+            || matches!(target, Ty::Adt(parent) if self.infer_sum_subset(env,source,parent)))
+            && (!self.is_must_consume_ty(env, source) || self.is_must_consume_ty(env, target))
+    }
+
     /// A payload-free constructor may leave type arguments unknown. Infer
     /// those only if all paths through the target agree on one instantiation.
-    pub(crate) fn infer_sum_subset(&mut self, env: &Env, source: &Ty, target: &Arc<Adt>) -> bool {
+    fn infer_sum_subset(&mut self, env: &Env, source: &Ty, target: &Arc<Adt>) -> bool {
         let Ty::Adt(actual) = source else {
             return false;
         };

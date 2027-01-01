@@ -53,7 +53,7 @@ impl Checker<'_> {
             for candidate in &errors {
                 if errors
                     .iter()
-                    .all(|ty| ty == candidate || self.sum_subset(env, ty, candidate))
+                    .all(|ty| ty == candidate || self.can_widen_sum(env, ty, candidate))
                 {
                     if greatest.is_some_and(|previous| previous != candidate) {
                         greatest = None;
