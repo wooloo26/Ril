@@ -68,6 +68,15 @@ def examples : List (String × Bool) :=
       (conditionalTarget [[2], []]).isNone &&
       (conditionalTarget [[2], [2, 3]]).isNone &&
       (conditionalTarget [[2], [3]]).isNone),
+   ("an early member exit leaves the original linear obligation intact",
+      (finishMembers userLinearState [2] false).any fun interrupted =>
+        !canExitLinearScope (runArmedDefers interrupted)),
+   ("a guarded member stays armed on early exit and transfers once on completion",
+      ((finishMembers armedUserLinear [2] false).any fun interrupted =>
+        interrupted.entries.any runsConditional && canExitLinearScope (runArmedDefers interrupted)) &&
+      ((finishMembers armedUserLinear [2] true).any fun complete =>
+        !(complete.entries.any runsConditional) && canExitLinearScope complete) &&
+      (finishMembers armedUserLinear [2, 2] true).isNone),
    ("transferring an armed entry suppresses the whole cleanup",
       armedUserLinear.entries.any runsConditional &&
       ((consumeLinear armedUserLinear 2 false).any fun next =>

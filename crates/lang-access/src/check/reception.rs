@@ -914,7 +914,7 @@ impl Analyzer<'_> {
                     Datum::immutable_alloc(span, ctx.active_region)
                 };
                 let mut evaluated = Vec::with_capacity(fields.len());
-                let mut pending = None;
+                let mut pending = places::MemberHandoff::new(ctx);
                 let mut promoted_origins: Vec<(usize, Vec<Origin>)> = Vec::new();
                 let mut explicit_names = std::collections::HashSet::new();
                 for (idx, field) in fields.iter().enumerate() {
@@ -954,7 +954,7 @@ impl Analyzer<'_> {
                             promoted_origins.push((idx, new_origins));
                         }
                     }
-                    self.transfer_member(ctx, ledger, &mut value, field_span, &mut pending);
+                    self.reserve_member(ctx, &mut value, field_span, &mut pending);
                     let value = self.receive_record_field(ctx, ledger, value, access, field_span);
                     evaluated.push((coordinate, value, field_span));
                 }
@@ -1011,7 +1011,7 @@ impl Analyzer<'_> {
                     }
                     record.members.insert(coordinate, value);
                 }
-                Self::finish_members(ctx, ledger, pending);
+                pending.finish(ctx, ledger);
                 self.finish_exit_composite(ctx, ledger, span, &mut record);
                 record
             }
@@ -1031,7 +1031,7 @@ impl Analyzer<'_> {
                     }
                 }
                 let mut evaluated = Vec::with_capacity(items.len());
-                let mut pending = None;
+                let mut pending = places::MemberHandoff::new(ctx);
                 let mut promoted_origins: Vec<(usize, Vec<Origin>)> = Vec::new();
                 for (i, &item) in items.iter().enumerate() {
                     let coordinate = Coordinate::Index(i.to_string());
@@ -1059,7 +1059,7 @@ impl Analyzer<'_> {
                             promoted_origins.push((i, new_origins));
                         }
                     }
-                    self.transfer_member(ctx, ledger, &mut value, item_span, &mut pending);
+                    self.reserve_member(ctx, &mut value, item_span, &mut pending);
                     let value = self.receive_member(ctx, ledger, value, access, item_span);
                     evaluated.push((coordinate, value, item_span));
                 }
@@ -1074,7 +1074,7 @@ impl Analyzer<'_> {
                     }
                     sequence.members.insert(coordinate, value);
                 }
-                Self::finish_members(ctx, ledger, pending);
+                pending.finish(ctx, ledger);
                 self.finish_exit_composite(ctx, ledger, span, &mut sequence);
                 sequence
             }
@@ -1086,14 +1086,13 @@ impl Analyzer<'_> {
                     .collect();
                 let keys = keys.or_else(|| (entries.len() == 1).then(|| vec![Coordinate::Dynamic]));
                 let mut ordered_keys = Vec::new();
+                let mut pending = places::MemberHandoff::new(ctx);
                 let mut evaluated = Vec::with_capacity(entries.len());
                 let mut promoted_origins: Vec<(usize, Vec<Origin>)> = Vec::new();
                 for (index, &(key_expr, val_expr)) in entries.iter().enumerate() {
                     let key_span = ast.expr(key_expr).span;
                     let mut key_val = self.expr(ctx, ledger, key_expr);
-                    if self.program.is_must_consume(self.ty(key_span)) {
-                        self.consume_linear(ctx, ledger, &mut key_val);
-                    }
+                    self.reserve_member(ctx, &mut key_val, key_span, &mut pending);
                     if !key_val.roots.is_empty() {
                         if index > 0 {
                             key_val.forget_results();
@@ -1132,9 +1131,7 @@ impl Analyzer<'_> {
                             promoted_origins.push((index, new_origins));
                         }
                     }
-                    if self.program.is_must_consume(self.ty(val_span)) {
-                        self.consume_linear(ctx, ledger, &mut value);
-                    }
+                    self.reserve_member(ctx, &mut value, val_span, &mut pending);
                     if keys.is_none() && index + 1 < entries.len() {
                         value.forget_results();
                     }
@@ -1155,6 +1152,7 @@ impl Analyzer<'_> {
                 if results::carries_result(self.program, self.hir_scope(ctx), self.ty(span)) {
                     map.map_keys = keys.map(|_| ordered_keys);
                 }
+                pending.finish(ctx, ledger);
                 self.finish_exit_composite(ctx, ledger, span, &mut map);
                 map
             }
@@ -1239,6 +1237,7 @@ impl Analyzer<'_> {
                     self.finish_exit_composite(ctx, ledger, span, &mut result);
                     result
                 } else {
+                    let mut pending = places::MemberHandoff::new(ctx);
                     let mut evaluated = Vec::with_capacity(args.len());
                     let mut promoted_origins: Vec<(usize, Vec<Origin>)> = Vec::new();
                     for (index, arg) in args.iter().enumerate() {
@@ -1264,13 +1263,12 @@ impl Analyzer<'_> {
                         }
                         let mut value =
                             self.receive_member(ctx, ledger, value, Access::Immutable, arg_span);
-                        if self.program.is_must_consume(self.ty(arg_span))
-                            && !matches!(arg.mode, Mode::Ref | Mode::Mut | Mode::Shared)
-                        {
-                            self.consume_linear(ctx, ledger, &mut value);
+                        if !matches!(arg.mode, Mode::Ref | Mode::Mut | Mode::Shared) {
+                            self.reserve_member(ctx, &mut value, arg_span, &mut pending);
                         }
                         evaluated.push((Coordinate::Index(index.to_string()), value, arg_span));
                     }
+                    pending.finish(ctx, ledger);
                     self.check_exit_sibling_overlap(ledger, &evaluated, &promoted_origins);
                     let mut result = if is_non_writable_target {
                         Datum::immutable_alloc(span, ctx.active_region)
@@ -1319,6 +1317,7 @@ impl Analyzer<'_> {
                                 .program
                                 .sum_variant_has_live_slot(self.ty(span), &d.name.value)
                     });
+                    let mut pending = places::MemberHandoff::new(ctx);
                     let mut evaluated = Vec::with_capacity(args.len());
                     let mut eval_modes = Vec::with_capacity(args.len());
                     let mut promoted_origins: Vec<(usize, Vec<Origin>)> = Vec::new();
@@ -1406,14 +1405,13 @@ impl Analyzer<'_> {
                                 "a closure retaining a writer needs shared writable storage",
                             );
                         }
-                        if self.program.is_must_consume(self.ty(arg_span))
-                            && !matches!(arg.mode, Mode::Ref | Mode::Mut | Mode::Shared)
-                        {
-                            self.consume_linear(ctx, ledger, &mut value);
+                        if !matches!(arg.mode, Mode::Ref | Mode::Mut | Mode::Shared) {
+                            self.reserve_member(ctx, &mut value, arg_span, &mut pending);
                         }
                         eval_modes.push((effective_mode, arg_span, was_fresh));
                         evaluated.push((Coordinate::Index(index.to_string()), value, arg_span));
                     }
+                    pending.finish(ctx, ledger);
                     self.check_exit_sibling_overlap(ledger, &evaluated, &promoted_origins);
                     let arg_spans: Vec<Span> = eval_modes.iter().map(|&(_, s, _)| s).collect();
                     let arg_refs: Vec<(Mode, &Datum, bool)> = eval_modes

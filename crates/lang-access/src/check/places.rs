@@ -1,5 +1,49 @@
 use super::*;
 
+/// An unfinished aggregate reserves its inputs while their original cleanup
+/// guards and linear obligations stay live. Each nested aggregate owns one
+/// suffix of the reservations, just like an ordinary argument list.
+pub(super) struct MemberHandoff {
+    start: usize,
+    sources: Vec<Origin>,
+}
+
+impl MemberHandoff {
+    pub(super) fn new(ctx: &Context) -> Self {
+        Self {
+            start: ctx.reserved_inputs.len(),
+            sources: Vec::new(),
+        }
+    }
+
+    pub(super) fn finish(self, ctx: &mut Context, ledger: &mut Ledger) {
+        if ctx.reserved_inputs.len() == self.start && self.sources.is_empty() {
+            return;
+        }
+        let reserved = ctx.reserved_inputs.drain(self.start..);
+        if ctx.reachable && !ledger.no_continuation {
+            ledger.linear_consumed.extend(reserved);
+            revoke_sources(ledger, &self.sources);
+        }
+    }
+}
+
+fn revoke_sources(ledger: &mut Ledger, sources: &[Origin]) {
+    for root in sources {
+        for &dependency in &root.dependencies {
+            ledger.revoke(dependency, Some(root));
+        }
+    }
+}
+
+fn detach_consumed(value: &mut Datum) {
+    value.clear_linear();
+    value.transform(&mut |origin| {
+        origin.dependencies.clear();
+        origin.new = true;
+    });
+}
+
 impl<'a> Analyzer<'a> {
     pub(super) fn check_live(
         &mut self,
@@ -17,41 +61,30 @@ impl<'a> Analyzer<'a> {
         }
     }
 
-    /// Until the last initializer succeeds, a one-shot callback already
-    /// owns its captures but no complete container can be handed off.
-    /// An early return must still see this obligation.
-    pub(super) fn transfer_member(
+    pub(super) fn reserve_member(
         &mut self,
-        ctx: &Context,
-        ledger: &mut Ledger,
+        ctx: &mut Context,
         value: &mut Datum,
         span: Span,
-        pending: &mut Option<Datum>,
+        pending: &mut MemberHandoff,
     ) {
-        if !self.program.is_must_consume(self.ty(span)) {
+        if !self.program.is_must_consume(self.ty(span)) || !self.can_consume(ctx, value) {
             return;
         }
-        self.consume_linear(ctx, ledger, value);
-        if ctx.reachable
-            && !ledger.no_continuation
-            && matches!(self.ty(span).base_ty(), Ty::Callable(cb) if cb.is_linear)
-        {
-            ledger.record_linear(pending.get_or_insert_with(Datum::default), span, false);
-        }
+        ctx.reserved_inputs.extend(value.all_linear());
+        pending.sources.extend(
+            value
+                .roots
+                .iter()
+                .filter(|root| !root.dependencies.is_empty())
+                .cloned(),
+        );
+        detach_consumed(value);
     }
 
-    pub(super) fn finish_members(ctx: &Context, ledger: &mut Ledger, pending: Option<Datum>) {
-        if ctx.reachable
-            && !ledger.no_continuation
-            && let Some(pending) = pending
-        {
-            ledger.consume_datum_linear(&pending);
-        }
-    }
-
-    pub(super) fn consume_linear(&mut self, ctx: &Context, ledger: &mut Ledger, value: &mut Datum) {
+    fn can_consume(&mut self, ctx: &Context, value: &Datum) -> bool {
         if !ctx.reachable {
-            return;
+            return false;
         }
         if let Some(root) = value
             .roots
@@ -63,19 +96,18 @@ impl<'a> Analyzer<'a> {
                 root.region.source,
                 "cannot consume a linear value through call-scoped ref or mut access",
             );
+            return false;
+        }
+        true
+    }
+
+    pub(super) fn consume_linear(&mut self, ctx: &Context, ledger: &mut Ledger, value: &mut Datum) {
+        if !self.can_consume(ctx, value) {
             return;
         }
         ledger.consume_datum_linear(value);
-        for root in &value.roots {
-            for &dependency in &root.dependencies {
-                ledger.revoke(dependency, Some(root));
-            }
-        }
-        value.clear_linear();
-        value.transform(&mut |origin| {
-            origin.dependencies.clear();
-            origin.new = true;
-        });
+        revoke_sources(ledger, &value.roots);
+        detach_consumed(value);
     }
 
     pub(super) fn place(

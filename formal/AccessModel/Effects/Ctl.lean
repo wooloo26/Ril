@@ -273,4 +273,46 @@ theorem transfer_disarms_cleanup {st next : LinearState} {targetId : Nat}
       · simp [runsConditional, owner]
       · simp [owner] at he
 
+/-- The current argument or member list owns these reservations. Only
+completion transfers them. An early exit observes the original entries. -/
+def finishMembers (st : LinearState) (reserved : List Nat) (complete : Bool) : Option LinearState :=
+  if complete then
+    reserved.foldlM (fun current id => consumeLinear current id false) st
+  else some st
+
+theorem member_transfer_exact {st next : LinearState} {reserved : List Nat} {complete : Bool}
+    (h : finishMembers st reserved complete = some next) :
+    next.entries = st.entries.map (fun e =>
+      if complete && reserved.contains e.id then { e with consumed := true } else e) := by
+  cases complete with
+  | false =>
+    simp [finishMembers] at h
+    subst next
+    simp
+  | true =>
+    simp only [finishMembers, ↓reduceIte, Bool.true_and] at *
+    induction reserved generalizing st with
+    | nil =>
+      simp at h
+      subst next
+      simp
+    | cons id rest ih =>
+      simp only [List.foldlM_cons] at h
+      cases first : consumeLinear st id false with
+      | none => simp [first] at h
+      | some mid =>
+        simp [first] at h
+        rw [ih h]
+        unfold consumeLinear at first
+        simp only [Bool.false_eq_true, ↓reduceIte] at first
+        split at first
+        · contradiction
+        · split at first
+          · contradiction
+          · cases first
+            rw [List.map_map]
+            apply List.map_congr_left
+            intro e _
+            by_cases owner : e.id = id <;> simp [owner]
+
 end AccessModel.CoreCtl

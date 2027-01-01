@@ -429,6 +429,10 @@ structure CtlGuarantees : Prop where
   transferDisarmsCleanup : ∀ (st next : CoreCtl.LinearState) targetId,
     CoreCtl.consumeLinear st targetId false = some next →
       ∀ e ∈ next.entries, e.id = targetId → CoreCtl.runsConditional e = false
+  memberTransferExact : ∀ (st next : CoreCtl.LinearState) reserved complete,
+    CoreCtl.finishMembers st reserved complete = some next →
+      next.entries = st.entries.map (fun e =>
+        if complete && reserved.contains e.id then { e with consumed := true } else e)
 
 structure JoinGuarantees : Prop where
   allPairs : ∀ (α : Type) (rel : α → α → Prop) (tree : StructuredJoin.Fork α),
@@ -695,7 +699,8 @@ theorem verified : Guarantees where
     fun _ _ _ => CoreCtl.non_consuming_defer_cannot_arm,
     fun _ _ _ _ h => CoreCtl.return_after_defer_consume_rejected h,
     fun _ _ h => CoreCtl.conditional_target_exact h,
-    fun _ _ _ h => CoreCtl.transfer_disarms_cleanup h⟩
+    fun _ _ _ h => CoreCtl.transfer_disarms_cleanup h,
+    fun _ _ _ _ h => CoreCtl.member_transfer_exact h⟩
   joins := ⟨fun _ => StructuredJoin.all_pairs,
     StructuredJoin.effects_exact,
     fun _ _ => StructuredJoin.collect_ordered,

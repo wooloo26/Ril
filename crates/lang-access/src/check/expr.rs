@@ -1460,7 +1460,7 @@ impl Analyzer<'_> {
             Datum::immutable_alloc(span, ctx.active_region)
         };
         let mut explicit_names = std::collections::HashSet::new();
-        let mut pending = None;
+        let mut pending = places::MemberHandoff::new(ctx);
         for field in fields {
             explicit_names.insert(field.name.value.as_str());
             let coordinate = Coordinate::Field(field.name.value.clone());
@@ -1474,7 +1474,7 @@ impl Analyzer<'_> {
                 self.record_via_callable_coercion(ctx, field.name.span, &val);
                 val
             };
-            self.transfer_member(ctx, ledger, &mut value, field_span, &mut pending);
+            self.reserve_member(ctx, &mut value, field_span, &mut pending);
             let access = self.member_schema(span, &coordinate).0;
             let mut value = self.receive_record_field(ctx, ledger, value, access, field_span);
             if !writable
@@ -1527,7 +1527,7 @@ impl Analyzer<'_> {
                 }
             }
         }
-        Self::finish_members(ctx, ledger, pending);
+        pending.finish(ctx, ledger);
         record
     }
 
@@ -1554,12 +1554,12 @@ impl Analyzer<'_> {
                 sequence.array_len = Some(items.len());
             }
         }
-        let mut pending = None;
+        let mut pending = places::MemberHandoff::new(ctx);
         for (i, &item) in items.iter().enumerate() {
             let coordinate = Coordinate::Index(i.to_string());
             let item_span = ast.expr(item).span;
             let mut value = self.expr(ctx, ledger, item);
-            self.transfer_member(ctx, ledger, &mut value, item_span, &mut pending);
+            self.reserve_member(ctx, &mut value, item_span, &mut pending);
             let access = self.member_schema(span, &coordinate).0;
             let mut value = self.receive_member(ctx, ledger, value, access, item_span);
             if !writable
@@ -1571,7 +1571,7 @@ impl Analyzer<'_> {
             }
             sequence.members.insert(coordinate, value);
         }
-        Self::finish_members(ctx, ledger, pending);
+        pending.finish(ctx, ledger);
         sequence
     }
 
@@ -1591,11 +1591,10 @@ impl Analyzer<'_> {
             .collect();
         let keys = keys.or_else(|| (entries.len() == 1).then(|| vec![Coordinate::Dynamic]));
         let mut ordered_keys = Vec::new();
+        let mut pending = places::MemberHandoff::new(ctx);
         for (index, &(key, value)) in entries.iter().enumerate() {
             let mut key_value = self.expr(ctx, ledger, key);
-            if self.program.is_must_consume(self.ty(ast.expr(key).span)) {
-                self.consume_linear(ctx, ledger, &mut key_value);
-            }
+            self.reserve_member(ctx, &mut key_value, ast.expr(key).span, &mut pending);
             if !key_value.roots.is_empty() {
                 // A later duplicate replaces the value while retaining the first key.
                 if index > 0 {
@@ -1618,9 +1617,7 @@ impl Analyzer<'_> {
                 .unwrap_or(Coordinate::Dynamic);
             let access = self.member_schema(span, &coordinate).0;
             let mut datum = self.expr(ctx, ledger, value);
-            if self.program.is_must_consume(self.ty(ast.expr(value).span)) {
-                self.consume_linear(ctx, ledger, &mut datum);
-            }
+            self.reserve_member(ctx, &mut datum, ast.expr(value).span, &mut pending);
             if keys.is_none() && index + 1 < entries.len() {
                 // An unknown later key may replace this occurrence.
                 datum.forget_results();
@@ -1638,6 +1635,7 @@ impl Analyzer<'_> {
         if results::carries_result(self.program, self.hir_scope(ctx), self.ty(span)) {
             map.map_keys = keys.map(|_| ordered_keys);
         }
+        pending.finish(ctx, ledger);
         map
     }
 

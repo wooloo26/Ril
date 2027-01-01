@@ -1,0 +1,149 @@
+-- @suite aggregate_handoff
+-- @default_stage access
+
+-- @prelude
+use std/test::assert
+linear type nom Ticket(int)
+fn finish(ticket: Ticket) -> int { let Ticket::(id) = ticket; id }
+
+-- @case later_tuple_propagation_cannot_abandon_a_live_binding compile-fail E0625
+fn bad(ticket: Ticket, maybe: ?int) -> ?int {
+    let (first, second) = (ticket, ^maybe)
+    Some(finish(first) + second)
+}
+
+-- @case later_tuple_return_cannot_abandon_a_temporary compile-fail E0625
+fn bad(stop: bool) -> ?(Ticket, int) {
+    Some((Ticket::(1), if stop { return None } else { 2 }))
+}
+
+-- @case later_record_propagation_cannot_abandon_a_shorthand_field compile-fail E0625
+fn bad(ticket: Ticket, maybe: ?int) -> ?int {
+    let .{ ticket: first, second } = .{ ticket, second: ^maybe }
+    Some(finish(first) + second)
+}
+
+-- @case spread_evaluates_after_explicit_fields compile-fail E0625
+type Rest = .{ number: int }
+fn bad(ticket: Ticket, maybe: ?Rest) -> ?int {
+    let .{ first, number } = .{ first: ticket, ..^maybe }
+    Some(finish(first) + number)
+}
+
+-- @case array_elements_are_reserved_until_success compile-fail E0625
+fn bad(ticket: Ticket, maybe: ?int) -> new ?[]Ticket {
+    Some([ticket, Ticket::(^maybe)])
+}
+
+-- @case map_entries_are_reserved_until_success compile-fail E0625
+fn bad(ticket: Ticket, maybe: ?int) -> new ?[int: Ticket] {
+    Some([1: ticket, 2: Ticket::(^maybe)])
+}
+
+-- @case nominal_payload_waits_for_all_fields compile-fail E0625
+type nom Pair(Ticket, int)
+fn bad(ticket: Ticket, maybe: ?int) -> ?Pair {
+    Some(Pair::(ticket, ^maybe))
+}
+
+-- @case later_argument_in_returned_variant_cannot_abandon_input compile-fail E0625
+type sum Outcome { Ready(Ticket, int); Stopped }
+fn bad(ticket: Ticket, stop: bool) -> Outcome {
+    Outcome::Ready(ticket, if stop { return Outcome::Stopped } else { 2 })
+}
+
+-- @case nested_aggregate_preserves_outer_reservation compile-fail E0625
+fn bad(ticket: Ticket, maybe: ?int) -> ?(Ticket, (int, int), int) {
+    Some((ticket, (1, 2), ^maybe))
+}
+
+-- @case later_member_may_not_reuse_reserved_ticket compile-fail E0549
+fn bad(ticket: Ticket) -> (Ticket, int) { (ticket, finish(ticket)) }
+
+-- @case successful_tuple_does_not_prolong_the_guard run-pass backend=both
+mut fn run(maybe: ?int, mut trace: []int) -> ?int {
+    let ticket = Ticket::(40)
+    defer? ticket { Array::push(mut trace, finish(ticket)) }
+    let (first, second) = (ticket, ^maybe)
+    Some(finish(first) + second)
+}
+fn main() -> () {
+    let mut trace: []int = []
+    assert(run(None, mut trace) == None)
+    assert(run(Some(2), mut trace) == Some(42))
+    assert(trace == [40])
+}
+
+-- @case returned_record_keeps_lifo_cleanup_until_last_field run-pass backend=both
+type Pair = .{ first: Ticket, second: Ticket, number: int }
+mut fn build(stop: bool, mut trace: []int) -> ?Pair {
+    let first = Ticket::(10)
+    let second = Ticket::(30)
+    defer? first { Array::push(mut trace, finish(first)) }
+    defer? second { Array::push(mut trace, finish(second)) }
+    Some(.{ first, second, number: if stop { return None } else { 2 } })
+}
+fn main() -> () {
+    let mut trace: []int = []
+    let None = build(true, mut trace) else { panic("unexpected success") }
+    let Some(.{ first, second, number }) = build(false, mut trace) else { panic("missing pair") }
+    assert(finish(first) + finish(second) + number == 42)
+    assert(trace == [30, 10])
+}
+
+-- @case generic_tuple_propagation_forbids_linear_instantiation compile-fail E0625
+fn attempt<T>(item: T, maybe: ?int) -> ?(T, int) { Some((item, ^maybe)) }
+fn bad(maybe: ?int) -> ?(Ticket, int) { attempt(Ticket::(1), maybe) }
+
+-- @case generic_shorthand_record_holds_input_across_an_explicit_return compile-fail E0625
+type Pair<T> = .{ item: T, number: int }
+fn attempt<T>(item: T, stop: bool) -> ?Pair<T> {
+    Some(.{ item, number: if stop { return None } else { 2 } })
+}
+fn bad(stop: bool) -> ?Pair<Ticket> { attempt(Ticket::(1), stop) }
+
+-- @case generic_array_holds_previous_elements compile-fail E0625
+fn attempt<T>(item: T, next: ?T) -> new ?[]T { Some([item, ^next]) }
+fn bad(next: ?Ticket) -> new ?[]Ticket { attempt(Ticket::(1), next) }
+
+-- @case generic_known_success_and_unrestricted_inputs run-pass backend=both
+fn pack<T>(item: T) -> ?(T, int) { Some((item, ^(Some(2) as ?int))) }
+fn attempt<T>(item: T, maybe: ?int) -> ?(T, int) { Some((item, ^maybe)) }
+fn main() -> () {
+    let Some((ticket, number)) = pack(Ticket::(40)) else { panic("missing pair") }
+    assert(finish(ticket) + number == 42)
+    assert(attempt(1, None) == None)
+}
+
+-- @case generic_spread_respects_evaluation_order compile-fail E0625
+type Numbers = .{ number: int }
+type Pair<T> = .{ item: T, number: int }
+fn attempt<T>(item: T, rest: ?Numbers) -> ?Pair<T> { Some(.{ item, ..^rest }) }
+fn bad(rest: ?Numbers) -> ?Pair<Ticket> { attempt(Ticket::(1), rest) }
+
+-- @case generic_map_preserves_its_earlier_entries compile-fail E0625
+fn attempt<T>(item: T, next: ?T) -> new ?[int: T] { Some([0: item, 1: ^next]) }
+fn bad(next: ?Ticket) -> new ?[int: Ticket] { attempt(Ticket::(1), next) }
+
+-- @case generic_leave_discards_only_an_inner_aggregate compile-fail E0625
+fn collect<T>(make: fn() -> T, consume: fn(T) -> int, stop: bool) -> int {
+    var count = 0
+    per 0..2 {
+        let (item, number) = (make(), if stop { leave } else { 2 })
+        count += consume(item) + number
+    }
+    count
+}
+fn bad(stop: bool) -> int { collect<Ticket>(\-> Ticket::(1), finish, stop) }
+
+-- @case inner_loop_exit_preserves_the_enclosing_aggregate run-pass backend=both
+fn pair<T>(item: T, stop: bool) -> (T, int) {
+    (item, {
+        per 0..2 { if stop { leave } }
+        2
+    })
+}
+fn main() -> () {
+    let (ticket, number) = pair(Ticket::(40), true)
+    assert(finish(ticket) + number == 42)
+}

@@ -1,4 +1,5 @@
 use super::*;
+use crate::check::places;
 use crate::flow::HoldKind;
 
 type AliasMap<'a> = BTreeMap<Span, (DefinitionId, &'a Function)>;
@@ -583,6 +584,7 @@ impl<'p> Analyzer<'p> {
                 } else {
                     Datum::source(span, Access::Mut, true)
                 };
+                let mut pending = places::MemberHandoff::new(ctx);
                 for (index, arg) in many.iter().enumerate() {
                     let node = ast.expr(arg.value);
                     let mut value = if matches!(node.value, Expr::Closure { .. }) {
@@ -590,15 +592,14 @@ impl<'p> Analyzer<'p> {
                     } else {
                         self.expr(ctx, ledger, arg.value)
                     };
-                    if self.program.is_must_consume(self.ty(node.span)) {
-                        self.consume_linear(ctx, ledger, &mut value);
-                    }
+                    self.reserve_member(ctx, &mut value, node.span, &mut pending);
                     let value =
                         self.receive_member(ctx, ledger, value, Access::Immutable, node.span);
                     tuple
                         .members
                         .insert(Coordinate::Index(index.to_string()), value);
                 }
+                pending.finish(ctx, ledger);
                 tuple
             }
         }
@@ -1166,7 +1167,6 @@ impl<'p> Analyzer<'p> {
             }
         ];
         let mut values: Vec<CallArgument> = Vec::new();
-        let mut waiting = None;
         let reserved = ctx.reserved_inputs.len();
         let mut handoffs = Vec::new();
         let mut inspections = Vec::new();
@@ -1328,10 +1328,7 @@ impl<'p> Analyzer<'p> {
                 && !matches!(mode, Mode::Ref | Mode::Mut | Mode::Shared)
                 && !(meta.primitive && matches!(meta.name, "len" | "repr"))
             {
-                if position + 1 < args.len() && self.program.effects.joins.contains_key(&call_span)
-                {
-                    self.transfer_member(ctx, ledger, &mut value, node.span, &mut waiting);
-                } else if position + 1 < args.len() {
+                if position + 1 < args.len() {
                     // An early exit from a later input still owns this value.
                     // Keep its original occurrence (and any defer? guard)
                     // live, but forbid using it again in a later argument.
@@ -1392,7 +1389,6 @@ impl<'p> Analyzer<'p> {
                 self.consume_linear(ctx, ledger, value);
             }
         }
-        Self::finish_members(ctx, ledger, waiting);
         EvaluatedCallArgs {
             values,
             value_spans,

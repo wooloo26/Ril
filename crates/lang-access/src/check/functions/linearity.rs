@@ -91,11 +91,11 @@ struct GenericLinearityWalker<'a> {
     forbids_dup: BTreeSet<usize>,
     tracked: BTreeMap<DefinitionId, BTreeSet<usize>>,
     guarded_counts: BTreeMap<DefinitionId, usize>,
-    // Generic parameters contained by evaluated arguments that have not
-    // reached the call yet. Each nested call owns only its own suffix.
+    // Evaluated inputs remain live until every argument or aggregate
+    // initializer succeeds. Nested lists own disjoint suffixes.
     pending_inputs: Vec<usize>,
     loop_outer_stack: Vec<BTreeSet<DefinitionId>>,
-    loop_local_stack: Vec<Vec<DefinitionId>>,
+    loop_local_stack: Vec<(Vec<DefinitionId>, usize)>,
     loop_break_lives: Vec<Vec<BTreeSet<DefinitionId>>>,
 }
 
@@ -153,6 +153,15 @@ impl GenericLinearityWalker<'_> {
         }
     }
 
+    fn mark_interrupted_loop_inputs(&mut self) {
+        // Transfers only abandon initializers started inside this loop.
+        // An enclosing aggregate can finish after the loop exits.
+        if let Some((_, start)) = self.loop_local_stack.last() {
+            self.forbids_drop
+                .extend(self.pending_inputs.iter().skip(*start).copied());
+        }
+    }
+
     fn known_success(&self, mut input: ExprId) -> bool {
         // A constructor may itself evaluate fallible expressions. Walk it
         // first, then omit only the outer, unreachable error branch.
@@ -184,6 +193,27 @@ impl GenericLinearityWalker<'_> {
         }
         let indices = self.collect_generic_indices(self.analyzer.ty(node.span));
         self.pending_inputs.extend(indices);
+    }
+
+    fn walk_members(
+        &mut self,
+        items: impl Iterator<Item = ExprId>,
+        live: &mut BTreeSet<DefinitionId>,
+    ) -> bool {
+        let prior = self.pending_inputs.len();
+        let mut items = items.peekable();
+        let mut diverged = false;
+        while let Some(item) = items.next() {
+            if self.walk_expr(item, live) {
+                diverged = true;
+                break;
+            }
+            if items.peek().is_some() {
+                self.reserve_input(item);
+            }
+        }
+        self.pending_inputs.truncate(prior);
+        diverged
     }
 
     fn walk_call_inputs(
@@ -787,7 +817,8 @@ impl GenericLinearityWalker<'_> {
                 }
                 self.walk_pattern(*pattern, false, &mut body_live, &mut loop_local);
                 self.loop_outer_stack.push(before_body.clone());
-                self.loop_local_stack.push(loop_local.clone());
+                self.loop_local_stack
+                    .push((loop_local.clone(), self.pending_inputs.len()));
                 self.loop_break_lives.push(Vec::new());
                 let body_div = self.walk_expr(*body, &mut body_live);
                 let break_lives = self.loop_break_lives.pop().unwrap_or_default();
@@ -834,7 +865,8 @@ impl GenericLinearityWalker<'_> {
                     self.walk_pattern(init.pattern, true, &mut body_live, &mut loop_local);
                 }
                 self.loop_outer_stack.push(before_body.clone());
-                self.loop_local_stack.push(loop_local.clone());
+                self.loop_local_stack
+                    .push((loop_local.clone(), self.pending_inputs.len()));
                 self.loop_break_lives.push(Vec::new());
                 let body_div = self.walk_expr(*body, &mut body_live);
                 let break_lives = self.loop_break_lives.pop().unwrap_or_default();
@@ -987,6 +1019,7 @@ impl GenericLinearityWalker<'_> {
                         return true;
                     }
                 }
+                self.mark_interrupted_loop_inputs();
                 if let Some(outer) = self.loop_outer_stack.last().cloned() {
                     for &d in live.iter() {
                         if !outer.contains(&d) && !self.is_guarded(d) {
@@ -1162,49 +1195,48 @@ impl GenericLinearityWalker<'_> {
                 self.walk_expr(*index, live)
             }
             Expr::Tuple(items) | Expr::Array(items) => {
-                for &item in items {
-                    if self.walk_expr(item, live) {
-                        return true;
-                    }
-                }
-                false
+                self.walk_members(items.iter().copied(), live)
             }
             Expr::Record { fields, spread, .. } => {
-                if let Some(spread_id) = spread {
-                    if let Ty::Record(rfields, _) =
+                if let Some(spread_id) = spread
+                    && let Ty::Record(rfields, _) =
                         self.analyzer.ty(self.ast.expr(*spread_id).span).base_ty()
-                    {
-                        for f in fields {
-                            if let Some(rf) = rfields.get(&f.name.value) {
-                                self.mark_drop(&rf.ty);
-                            }
+                {
+                    for f in fields {
+                        if let Some(rf) = rfields.get(&f.name.value) {
+                            self.mark_drop(&rf.ty);
                         }
                     }
-                    if self.walk_expr(*spread_id, live) {
-                        return true;
-                    }
                 }
-                for f in fields {
-                    if let Some(expr) = f.explicit_value() {
+
+                // Shorthand fields read a binding without an ExprId. As in
+                // lowering, evaluate the spread after all explicit fields.
+                let prior = self.pending_inputs.len();
+                let diverged = fields.iter().enumerate().any(|(index, field)| {
+                    let reserve = index + 1 < fields.len() || spread.is_some();
+                    if let Some(expr) = field.explicit_value() {
                         if self.walk_expr(expr, live) {
                             return true;
                         }
-                    } else if let Some(def_id) = self.analyzer.definition(f.name.span) {
-                        self.consume_def(def_id, live);
+                        if reserve {
+                            self.reserve_input(expr);
+                        }
+                    } else if let Some(id) = self.analyzer.definition(field.name.span) {
+                        self.consume_def(id, live);
+                        if reserve
+                            && !self.is_guarded(id)
+                            && let Some(indices) = self.tracked.get(&id)
+                        {
+                            self.pending_inputs.extend(indices);
+                        }
                     }
-                }
-                false
+                    false
+                }) || spread.is_some_and(|expr| self.walk_expr(expr, live));
+                self.pending_inputs.truncate(prior);
+                diverged
             }
             Expr::Map(entries) => {
-                for &(k, v) in entries {
-                    if self.walk_expr(k, live) {
-                        return true;
-                    }
-                    if self.walk_expr(v, live) {
-                        return true;
-                    }
-                }
-                false
+                self.walk_members(entries.iter().flat_map(|&(key, value)| [key, value]), live)
             }
             Expr::Call { callee, args } => {
                 if let Some(callee_def) = self.analyzer.definition(self.ast.expr(*callee).span)
@@ -1223,19 +1255,7 @@ impl GenericLinearityWalker<'_> {
                 }
                 self.walk_call_inputs(args, live)
             }
-            Expr::Wrap { args, .. } => {
-                for arg in args {
-                    let arg_div = if matches!(arg.mode, Mode::Ref | Mode::Mut | Mode::Shared) {
-                        self.walk_borrowed_place(arg.value, live)
-                    } else {
-                        self.walk_expr(arg.value, live)
-                    };
-                    if arg_div {
-                        return true;
-                    }
-                }
-                false
-            }
+            Expr::Wrap { args, .. } => self.walk_call_inputs(args, live),
             Expr::Pipeline {
                 value,
                 mode,
@@ -1277,7 +1297,8 @@ impl GenericLinearityWalker<'_> {
                         self.mark_unguarded_live_drops(live);
                     }
                     lang_syntax::syntax::Transfer::Leave => {
-                        if let Some(locals) = self.loop_local_stack.last().cloned() {
+                        self.mark_interrupted_loop_inputs();
+                        if let Some((locals, _)) = self.loop_local_stack.last().cloned() {
                             for d in locals {
                                 if live.remove(&d) && !self.is_guarded(d) {
                                     self.mark_drop_def(d);
@@ -1289,7 +1310,8 @@ impl GenericLinearityWalker<'_> {
                         }
                     }
                     lang_syntax::syntax::Transfer::Onward => {
-                        if let Some(locals) = self.loop_local_stack.last().cloned() {
+                        self.mark_interrupted_loop_inputs();
+                        if let Some((locals, _)) = self.loop_local_stack.last().cloned() {
                             for d in locals {
                                 if live.remove(&d) && !self.is_guarded(d) {
                                     self.mark_drop_def(d);
