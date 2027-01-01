@@ -2,6 +2,7 @@
 //! coordinates. Runtime inputs are references to the strict slots established
 //! by the caller. They cannot participate in static decisions.
 mod bit_operations;
+mod data;
 mod deferred;
 mod evaluate;
 mod fragments;
@@ -33,7 +34,7 @@ type Result<T> = std::result::Result<T, Diagnostic>;
 #[derive(Clone)]
 enum Value {
     String(Rc<str>),
-    Record(Rc<BTreeMap<&'static str, Value>>),
+    Record(Rc<BTreeMap<String, Value>>),
     Observed(ExprId),
     Body(Rc<TokenGroup>),
     Captured {
@@ -47,7 +48,7 @@ enum Value {
         expression: ExprId,
         ty: TypeId,
     },
-    Integer(i128),
+    Integer(num_bigint::BigInt),
     Boolean(bool),
     Sequence(Rc<[Value]>),
     DeferredSequence(usize),

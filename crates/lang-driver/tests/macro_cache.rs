@@ -350,7 +350,9 @@ pub macro fn message() -> str {
             .values()
             .all(|source| !source.contains("assets/"))
     );
-    Ok(())
+    let mut client = consumer(r#"macro(Lib::message()) == "visible""#);
+    install(&mut client, &published)?;
+    success(&client)
 }
 
 #[test]
@@ -398,5 +400,37 @@ fn match_patterns_do_not_publish_resources_but_their_output_templates_do() -> Re
         published.blobs.values().next().map(Vec::as_slice),
         Some(b"public".as_slice())
     );
+    Ok(())
+}
+
+#[test]
+fn macro_helpers_bind_at_the_declaring_module_in_source_and_interface() -> Result<(), String> {
+    let source = r"
+meta fn transform(input: int) -> int { input * 2 }
+pub macro fn number(meta input: int) -> int {
+    let answer = transform(input)
+    macro { answer }
+}
+";
+    let published = publish(&library(source))?;
+    for interface in [false, true] {
+        let mut client = consumer("macro(Lib::number(21)) == 42");
+        client.insert(
+            client.entry.clone(),
+            br"
+use dep/lib
+meta fn transform(input: int) -> int { input + 1 }
+meta(Meta::assert(macro(Lib::number(21)) == 42))
+fn main() -> () {}
+"
+            .to_vec(),
+        );
+        if interface {
+            install(&mut client, &published)?;
+        } else {
+            client.insert("dep/lib.ril".into(), source.as_bytes().to_vec());
+        }
+        success(&client)?;
+    }
     Ok(())
 }

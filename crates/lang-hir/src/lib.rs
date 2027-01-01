@@ -11,6 +11,8 @@ mod imports;
 mod names;
 mod prelude;
 pub mod resources;
+mod template_data;
+pub use template_data::TemplateData;
 mod walk;
 
 pub use builtins::{
@@ -619,6 +621,7 @@ pub struct File {
     expansion_budget: u64,
     pub(crate) template_constraints:
         Arc<BTreeMap<Span, lang_syntax::macro_syntax::TemplateConstraint>>,
+    static_evaluator: Option<template_data::StaticEvaluator>,
     domain_planner: Option<domain::Planner>,
     layout_planners: Arc<BTreeMap<String, domain::LayoutPlanner>>,
     input_widths: Arc<domain::InputWidths>,
@@ -640,6 +643,7 @@ impl File {
             original: None,
             expansion_budget: lang_source::DEFAULT_STATIC_BUDGET,
             template_constraints: Arc::default(),
+            static_evaluator: None,
             domain_planner: None,
             layout_planners: Arc::default(),
             input_widths: Arc::default(),

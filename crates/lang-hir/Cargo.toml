@@ -12,3 +12,4 @@ lang-abi.workspace = true
 lang-source.workspace = true
 lang-std-embed.workspace = true
 lang-syntax.workspace = true
+num-bigint.workspace = true

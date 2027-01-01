@@ -13,6 +13,11 @@ use crate::{
     check::{Checker, Env, Phase},
 };
 
+enum StaticCaller<'a> {
+    External,
+    Template { remaining: &'a mut u64 },
+}
+
 impl TypedProgram {
     /// Evaluate the actual predicates on macro generics, using only ordinary
     /// static data. No callable or executable template crosses this boundary.
@@ -135,6 +140,40 @@ impl TypedProgram {
         function: DefinitionId,
         arguments: Vec<Value>,
     ) -> Result<Value, Vec<Diagnostic>> {
+        self.evaluate_data_function(caller, function, arguments, StaticCaller::External)
+    }
+
+    /// Only a path that resolves in the template's own lexical scope can
+    /// select a private helper. A data argument cannot choose the callee.
+    pub fn evaluate_template_helper(
+        &self,
+        caller: Span,
+        path: &lang_syntax::syntax::Path,
+        arguments: Vec<Value>,
+        remaining: &mut u64,
+    ) -> Result<Value, Vec<Diagnostic>> {
+        let Some(function) = self.hir.template_function(caller, path) else {
+            return Err(vec![Diagnostic::error(
+                Code::E0204,
+                caller,
+                "unresolved static helper",
+            )]);
+        };
+        self.evaluate_data_function(
+            caller,
+            function,
+            arguments,
+            StaticCaller::Template { remaining },
+        )
+    }
+
+    fn evaluate_data_function(
+        &self,
+        caller: Span,
+        function: DefinitionId,
+        arguments: Vec<Value>,
+        origin: StaticCaller<'_>,
+    ) -> Result<Value, Vec<Diagnostic>> {
         let reject = |code, message: &str| vec![Diagnostic::error(code, caller, message)];
         if !self.hir.files().any(|file| {
             file.id == caller.file && file.source_text().get(caller.start..caller.end).is_some()
@@ -149,8 +188,9 @@ impl TypedProgram {
         let owner = definition.name.span.file;
         let caller_scope = self.hir.module_scope(caller.file);
         if definition.kind != DefinitionKind::Function
-            || definition.visibility != Visibility::Public
-            || definition.scope != self.hir.module_scope(owner)
+            || (matches!(origin, StaticCaller::External)
+                && (definition.visibility != Visibility::Public
+                    || definition.scope != self.hir.module_scope(owner)))
             || !self.hir.is_module_level_fn(function)
         {
             return Err(reject(
@@ -158,7 +198,8 @@ impl TypedProgram {
                 "expected a public module-level function",
             ));
         }
-        if caller_scope != definition.scope
+        if matches!(origin, StaticCaller::External)
+            && caller_scope != definition.scope
             && self.hir.resolve(caller).and_then(|item| item.definition()) != Some(function)
             && !self
                 .hir
@@ -215,7 +256,10 @@ impl TypedProgram {
             return Err(checker.diagnostics);
         }
 
-        let mut budget = Budget::new(checker.budget);
+        let mut budget = Budget::new(match &origin {
+            StaticCaller::External => checker.budget,
+            StaticCaller::Template { remaining } => (**remaining).min(checker.budget),
+        });
         for (argument, parameter) in arguments.iter().zip(&signature.parameters) {
             if let Err(signal) =
                 checker.check_static_data(self, argument, &parameter.ty, caller, &mut budget)
@@ -245,6 +289,9 @@ impl TypedProgram {
             checker.check_static_data(self, &value, &signature.result, caller, &mut budget)
         {
             checker.finish_eval_unrecorded(caller, Err(signal), true);
+        }
+        if let StaticCaller::Template { remaining } = origin {
+            *remaining = budget.remaining;
         }
         if checker.diagnostics.is_empty() {
             Ok(value)

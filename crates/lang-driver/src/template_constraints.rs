@@ -2,14 +2,19 @@
 //! This pass enters ordinary HIR and static type checking directly. It never
 //! re-enters the driver or publishes diagnostics from a provisional program.
 
-use lang_hir::File;
+use lang_hir::{File, TemplateData};
 use lang_session::VirtualPackage;
 use lang_source::span::FileId;
+use lang_source::{
+    diag::{Code, Diagnostic},
+    span::Span,
+};
 use lang_syntax::{
     macro_syntax::TEMPLATE_SHAPES,
     syntax::{Expr, StmtKind},
 };
 use lang_ty::Value;
+use std::sync::Arc;
 
 use super::{build_imported_tables, build_resource_context, domain_inputs::Context};
 
@@ -46,7 +51,14 @@ pub(super) fn prepare(
     files: &mut [File],
     context: &Context<'_>,
 ) {
-    if !files.iter().any(has_constraints)
+    let helpers = files.iter().any(|file| {
+        !file.path.starts_with("std")
+            && file
+                .ast
+                .statements()
+                .any(|item| matches!(&item.value.kind, StmtKind::Macro(_)))
+    });
+    if (!helpers && !files.iter().any(has_constraints))
         || !files.iter().any(|file| {
             file.ast
                 .expressions()
@@ -77,7 +89,7 @@ pub(super) fn prepare(
     let (typed, _) = lang_ty::check_partial_with_imports(program, package.budget, imports);
     // The descriptor has a nominal kind. Structural equality of variant
     // spellings alone must not allow a record from another module to bind.
-    let Some(descriptor) = typed.hir.module_scopes().find_map(|(path, scope)| {
+    let descriptor = typed.hir.module_scopes().find_map(|(path, scope)| {
         if path != std::path::Path::new("std/macro") {
             return None;
         }
@@ -90,19 +102,80 @@ pub(super) fn prepare(
                 (name == "Shape" && typed.hir.definition(definition).scope == scope)
                     .then_some(definition)
             })
-    }) else {
-        return;
-    };
-    let constraints = typed.template_constraints(descriptor, &descriptors());
+    });
+    let constraints = descriptor
+        .map(|descriptor| typed.template_constraints(descriptor, &descriptors()))
+        .unwrap_or_default();
+    let program = Arc::new(typed);
     for file in files {
         if file
             .ast
             .expressions()
             .any(|node| matches!(node.value, Expr::Macro(_)))
         {
+            if helpers {
+                let program = Arc::clone(&program);
+                file.bind_static_evaluator(move |site, path, arguments, remaining| {
+                    let arguments = arguments.into_iter().map(to_static).collect();
+                    let result = program
+                        .evaluate_template_helper(site, path, arguments, remaining)
+                        .map_err(|issues| {
+                            issues.into_iter().next().unwrap_or_else(|| {
+                                Diagnostic::error(
+                                    Code::E0814,
+                                    site,
+                                    "static helper evaluation failed",
+                                )
+                            })
+                        })?;
+                    from_static(site, result)
+                });
+            }
             for &(guard, accepted) in &constraints {
                 file.set_template_constraint(guard, accepted);
             }
         }
     }
+}
+
+fn to_static(value: TemplateData) -> Value {
+    match value {
+        TemplateData::Integer(value) => Value::Int(value),
+        TemplateData::String(value) => Value::Str(value),
+        TemplateData::Boolean(value) => Value::Bool(value),
+        TemplateData::Sequence(items) => Value::Array(items.into_iter().map(to_static).collect()),
+        TemplateData::Record(fields) => Value::Record(
+            fields
+                .into_iter()
+                .map(|(name, value)| (name, to_static(value)))
+                .collect(),
+        ),
+    }
+}
+
+fn from_static(site: Span, value: Value) -> Result<TemplateData, Diagnostic> {
+    Ok(match value {
+        Value::Int(value) => TemplateData::Integer(value),
+        Value::Str(value) => TemplateData::String(value),
+        Value::Bool(value) => TemplateData::Boolean(value),
+        Value::Array(items) => TemplateData::Sequence(
+            items
+                .into_iter()
+                .map(|item| from_static(site, item))
+                .collect::<Result<_, _>>()?,
+        ),
+        Value::Record(fields) => TemplateData::Record(
+            fields
+                .into_iter()
+                .map(|(key, value)| from_static(site, value).map(|value| (key, value)))
+                .collect::<Result<_, _>>()?,
+        ),
+        _ => {
+            return Err(Diagnostic::error(
+                Code::E0816,
+                site,
+                "expected ordinary template data",
+            ));
+        }
+    })
 }

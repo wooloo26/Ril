@@ -12,7 +12,12 @@ use std::rc::Rc;
 
 impl Value {
     fn record<const N: usize>(entries: [(&'static str, Value); N]) -> Self {
-        Self::Record(Rc::new(entries.into()))
+        Self::Record(Rc::new(
+            entries
+                .into_iter()
+                .map(|(key, value)| (key.to_owned(), value))
+                .collect(),
+        ))
     }
 
     fn text(value: &str) -> Self {
@@ -43,10 +48,10 @@ impl Evaluator<'_> {
             return Err(error(span, "the position of this input is unavailable"));
         };
         Ok(Value::record([
-            ("start", Value::Integer(original.start as i128)),
-            ("end", Value::Integer(original.end as i128)),
-            ("line", Value::Integer(location.line as i128)),
-            ("column", Value::Integer(location.column as i128)),
+            ("start", Value::Integer(original.start.into())),
+            ("end", Value::Integer(original.end.into())),
+            ("line", Value::Integer(location.line.into())),
+            ("column", Value::Integer(location.column.into())),
         ]))
     }
 

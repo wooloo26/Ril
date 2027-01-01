@@ -120,6 +120,11 @@ fn lower_impl(
             .and_then(|()| super::expansion::expand(&mut expanded, &program))
         {
             Ok(()) => {
+                // The provisional checker belongs only to expansion.
+                expanded.static_evaluator = None;
+                if let Some(original) = expanded.original.as_mut() {
+                    std::sync::Arc::make_mut(original).static_evaluator = None;
+                }
                 program.files.insert(id, expanded);
             }
             Err(mut diagnostic) => {

@@ -21,7 +21,7 @@ impl Value {
                 .cloned()
                 .ok_or_else(|| error(span, "unknown field in a static view")),
             (Self::Variant { tag, .. }, "tag") => Ok(Self::String(tag.clone())),
-            (Self::Variant { arity, .. }, "arity") => Ok(Self::Integer(*arity as i128)),
+            (Self::Variant { arity, .. }, "arity") => Ok(Self::Integer((*arity).into())),
             _ => Err(error(span, "unknown static field")),
         }
     }
@@ -149,12 +149,19 @@ impl<'a> Evaluator<'a> {
             Expr::Literal(literal) => match literal.kind {
                 LiteralKind::String => Ok(Value::String(decode(&literal.text, span)?.into())),
                 LiteralKind::Bool => Ok(Value::Boolean(literal.text == "true")),
-                LiteralKind::Int => literal
-                    .text
-                    .replace('_', "")
-                    .parse()
-                    .map(Value::Integer)
-                    .map_err(|_| error(span, "expected a decimal integer in template computation")),
+                LiteralKind::Int => {
+                    self.spend(span, literal.text.len())?;
+                    let clean = literal.text.replace('_', "");
+                    let (digits, radix) = [("0x", 16), ("0o", 8), ("0b", 2)]
+                        .into_iter()
+                        .find_map(|(prefix, radix)| {
+                            clean.strip_prefix(prefix).map(|digits| (digits, radix))
+                        })
+                        .unwrap_or((&clean, 10));
+                    num_bigint::BigInt::parse_bytes(digits.as_bytes(), radix)
+                        .map(Value::Integer)
+                        .ok_or_else(|| error(span, "invalid integer in template computation"))
+                }
                 LiteralKind::RawString => {
                     let (fence, text) = literal.text.split_once('"').ok_or_else(unsupported)?;
                     let body = text
@@ -242,8 +249,24 @@ impl<'a> Evaluator<'a> {
                 Value::Body(body) => self.body_member(&body, &name.value, span),
                 value => value.member(&name.value, span),
             },
+            Expr::Unary { op, value } => {
+                match (
+                    op.value.as_str(),
+                    self.evaluate(tree, *value, environment, context)?,
+                ) {
+                    ("-", Value::Integer(number)) => Ok(Value::Integer(-number)),
+                    ("!", Value::Boolean(value)) => Ok(Value::Boolean(!value)),
+                    _ => Err(unsupported()),
+                }
+            }
             Expr::Binary { left, op, right } => {
                 let left = self.evaluate(tree, *left, environment, context)?;
+                if matches!(
+                    (&left, op.value.as_str()),
+                    (Value::Boolean(false), "&&") | (Value::Boolean(true), "||")
+                ) {
+                    return Ok(left);
+                }
                 let right = self.evaluate(tree, *right, environment, context)?;
                 let ordering = match (left, right) {
                     (Value::Deferred(_), _) | (_, Value::Deferred(_)) => {
@@ -251,7 +274,33 @@ impl<'a> Evaluator<'a> {
                             .defer_expression(span, environment, context)
                             .map(Value::Deferred);
                     }
-                    (Value::Integer(a), Value::Integer(b)) => a.cmp(&b),
+                    (Value::Integer(left), Value::Integer(right)) => {
+                        self.spend(span, (left.bits() + right.bits()).div_ceil(64) as usize)?;
+                        match op.value.as_str() {
+                            "+" => return Ok(Value::Integer(left + right)),
+                            "-" => return Ok(Value::Integer(left - right)),
+                            "*" => return Ok(Value::Integer(left * right)),
+                            "/" | "%" if right == num_bigint::BigInt::ZERO => {
+                                return Err(Diagnostic::error(
+                                    Code::E0361,
+                                    span,
+                                    "expected a nonzero divisor",
+                                ));
+                            }
+                            "/" => return Ok(Value::Integer(left / right)),
+                            "%" => return Ok(Value::Integer(left % right)),
+                            _ => left.cmp(&right),
+                        }
+                    }
+                    (Value::Boolean(_), Value::Boolean(value))
+                        if matches!(op.value.as_str(), "&&" | "||") =>
+                    {
+                        return Ok(Value::Boolean(value));
+                    }
+                    (Value::String(left), Value::String(right)) if op.value == "+" => {
+                        self.spend(span, left.len() + right.len())?;
+                        return Ok(Value::String(format!("{left}{right}").into()));
+                    }
                     (Value::String(a), Value::String(b)) => a.cmp(&b),
                     (Value::Boolean(a), Value::Boolean(b)) => a.cmp(&b),
                     _ => {
@@ -455,7 +504,7 @@ impl<'a> Evaluator<'a> {
             && name.name.value == "len"
             && let [Value::Sequence(items)] = values.as_slice()
         {
-            return Ok(Value::Integer(items.len() as i128));
+            return Ok(Value::Integer(items.len().into()));
         }
         if let Some(Value::Generator(callback)) = binding {
             if callback.parameters.len() != values.len() {
@@ -582,7 +631,15 @@ impl<'a> Evaluator<'a> {
                 _ => {}
             }
         }
-        let definition = self.resolve(path)?;
+        let definition = match self.resolve(path) {
+            Ok(definition) => definition,
+            Err(diagnostic)
+                if self.file.static_evaluator.is_some() && diagnostic.code != Some(Code::E0201) =>
+            {
+                return self.static_call(path, &values);
+            }
+            Err(diagnostic) => return Err(diagnostic),
+        };
         if definition.parameters.len() != values.len() {
             return Err(arity_error());
         }
