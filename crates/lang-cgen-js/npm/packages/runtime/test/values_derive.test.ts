@@ -11,6 +11,8 @@ import {
   $eq,
   $intDiv,
   $intRem,
+  $intShl,
+  $intShr,
   $mkArr,
   $mkBytes,
   $mkMap,
@@ -53,6 +55,18 @@ describe("@ril/runtime values, equality, cloning & CoW derive drafts", () => {
     assert.deepEqual(($draftRead(rt, draft) as RilArray).e, [88n, 2n]);
     $draftAbort(rt, draft);
     assert.deepEqual(arr.e, [1n, 2n]);
+  });
+
+  it("preserves significant bits and sign extension for large right shifts", () => {
+    const runtime = createRuntime();
+    let value = 2n;
+    for (let step = 0; step < 16; step++) value = $intShl(runtime, value, 65536n);
+    const count = 16n * 65536n;
+    assert.equal($intShr(runtime, value, count), 2n);
+    assert.equal($intShr(runtime, -value - 1n, count), -3n);
+    assert.equal($intShr(runtime, value, count + 1n), 1n);
+    assert.equal($intShr(runtime, value, count + 2n), 0n);
+    assert.equal($intShr(runtime, -value, 1n << 100n), -1n);
   });
 
   it("validates truncating int div/rem, NaN ordering, structural equality & cyclic clone", () => {

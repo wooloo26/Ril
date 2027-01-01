@@ -945,9 +945,6 @@ export function $intShr(rt: RilRuntimeBase, a: bigint, b: bigint): bigint {
     rt.raise("negative shift count");
     return 0n;
   }
-  if (b > 1000000n) {
-    return a < 0n ? -1n : 0n;
-  }
   return a >> b;
 }
 

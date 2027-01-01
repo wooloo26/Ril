@@ -627,6 +627,28 @@ export function web_fallback() {
 }
 
 #[test]
+fn js_large_integer_right_shift_preserves_significant_bits() {
+    let source = r#"
+use std/io
+
+fn round_trip(value: int) -> int {
+    let shifted = per 0..16, value as previous { previous << 65536 }
+    shifted >> 1048576
+}
+
+fn main() @io -> () {
+    with Io::output_host()
+    Io::println("{round_trip(2)}:{round_trip(-2)}")
+}
+"#;
+    let output = compile_ril_to_js(source, CompileTarget::JsNode, Unit::Bin, "large_shift.ril")
+        .unwrap_or_else(|diagnostics| panic!("large shift compile failed: {diagnostics:#?}"));
+    let (code, stdout, stderr) = run_js_in_node(&output.js, &[]);
+    assert_eq!(code, 0, "stderr:\n{stderr}\nstdout:\n{stdout}");
+    assert_eq!(stdout.trim(), "2:-2");
+}
+
+#[test]
 fn js_target_u64_i64_bitops_and_endian_parity() {
     let source = r#"
 use std/io

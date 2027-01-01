@@ -836,9 +836,6 @@ export function $intShr(rt, a, b) {
         rt.raise("negative shift count");
         return 0n;
     }
-    if (b > 1000000n) {
-        return a < 0n ? -1n : 0n;
-    }
     return a >> b;
 }
 export function $intDiv(rt, a, b) {
