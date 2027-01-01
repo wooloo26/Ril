@@ -100,3 +100,13 @@ type sum Choice {{ macro(variants([{items}])) }}"#
         "{error:?}"
     );
 }
+
+#[test]
+fn a_bad_quotation_does_not_diagnose_its_generated_arithmetic() {
+    one_error(
+        r#"quote fn wrap(input: quote<int>) -> int { quote[input] + 1 }
+fn use_it() -> int { macro(wrap(quote("bad"))) }"#,
+        Code::E0301,
+        r#""bad""#,
+    );
+}
