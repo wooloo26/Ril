@@ -2369,8 +2369,15 @@ impl Checker<'_> {
         if let Some(stmt) = def.stmt
             && let StmtKind::Function(fun) = &self.ast(def.name.span.file).stmt(stmt).value.kind
         {
-            if args.len() > fun.generics.len() {
-                self.error(Code::E0340, span, "too many generic arguments");
+            if let Some(extra) = args.get(fun.generics.len()) {
+                let ast = self.ast(env.ctx.file);
+                let position = match extra {
+                    GenericArg::Type(ty) => ast.ty(*ty).span,
+                    GenericArg::Value(value) => ast.expr(*value).span,
+                    GenericArg::Effect(_, span) => *span,
+                    GenericArg::Mode(storage) => storage.keyword_span.unwrap_or(span),
+                };
+                self.error(Code::E0340, position, "too many generic arguments");
             }
             for (index, param) in fun.generics.iter().enumerate() {
                 if let Some(id) = self.resolve(param.name.span) {

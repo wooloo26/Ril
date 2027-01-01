@@ -138,10 +138,15 @@ pub(super) fn prepare(
     // The probe has no knowledge of generated declarations or of the caller's
     // path conditions. Report only intrinsic declaration errors from its body.
     diagnostics.retain(|issue| {
-        if issue.code == Some(Code::E0361) {
-            return issue
-                .primary
-                .is_some_and(|point| operands.keys().any(|&site| contains(site, point)));
+        // The provisional function checks quoted runtime code. Its static
+        // operands can call meta functions and index arrays whose lengths
+        // become known only when invoked. The static evaluator enforces both
+        // obligations on the actual inputs. Retain all other operand errors.
+        if issue
+            .primary
+            .is_some_and(|point| operands.keys().any(|&site| contains(site, point)))
+        {
+            return !matches!(issue.code, Some(Code::E0810 | Code::E0362));
         }
         matches!(
             issue.code,
@@ -151,6 +156,7 @@ pub(super) fn prepare(
                     | Code::E0314
                     | Code::E0306
                     | Code::E0327
+                    | Code::E0340
                     | Code::E0352
                     | Code::E0303
                     | Code::E0364

@@ -149,3 +149,17 @@ fn read() -> int { macro(compute()) }"#,
         r#""invalid""#,
     );
 }
+
+#[test]
+fn a_static_helper_cannot_infer_away_excess_type_arguments() {
+    one_error(
+        r#"meta fn identity<Element>(value: Element) -> Element { value }
+meta fn answer() -> quote<int> {
+    let number = identity<int, str>(42)
+    quote(number)
+}
+fn invalid() -> int { macro(answer()) }"#,
+        Code::E0340,
+        "str",
+    );
+}
