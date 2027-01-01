@@ -18,7 +18,7 @@ meta let DECIMAL_WIDTH = len(Int::format(U64_MAX))
 meta let HEX_WIDTH = len(Int::format(U64_MAX, 16))
 meta let U62_DIV10: int = U62_MAX / 10
 meta let U64_DIV10: int = U64_MAX / 10
-meta let U64_HEX_LIMIT: int = U64_MAX >> 4
+meta let U64_HEX_LIMIT: int = macro(bits { integer shift_right {U64_MAX} 4 })
 
 fn decimal_digits(value: U64) -> 1..=DECIMAL_WIDTH {
     var remaining: U64 = value
@@ -31,7 +31,7 @@ fn decimal_digits(value: U64) -> 1..=DECIMAL_WIDTH {
 
 fn hex_digits(value: U64) -> 1..=HEX_WIDTH {
     per 1..HEX_WIDTH as digits {
-        if (value >> (digits * 4)) == 0 { return digits }
+        if macro(bits { integer shift_right {value} {(digits * 4)} }) == 0 { return digits }
     }
     HEX_WIDTH
 }
@@ -90,7 +90,8 @@ pub mut fn write_hex_u64(mut dst: [n]U8, x: U64) -> !<U62 |> WithinLen<dst>, Byt
     let digits = hex_digits(x)
     if digits > len(ref dst) { return Err(Bytes::WriteError::BufferTooSmall) }
     per 0..digits as i {
-        dst[digits - 1 - i] = Bytes::hex_digit((x >> (i * 4)) & 0xF)
+        dst[digits - 1 - i] =
+            Bytes::hex_digit(macro(bits { integer and (shift_right {x} {(i * 4)}) 0xF }))
     }
     Ok(digits)
 }
@@ -273,7 +274,7 @@ pub ref fn parse_hex_u64(
     per offset..offset + count as i {
         let digit = parse_hex_digit(buf[i])
         if digit < 0 || value > U64_HEX_LIMIT { return Err(ParseError::InvalidNumber) }
-        value = (value << 4) | digit
+        value = macro(bits { integer or (shift_left {value} 4) {digit} })
     }
     Ok(value)
 }

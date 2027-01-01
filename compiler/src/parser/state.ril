@@ -885,7 +885,7 @@ fn mode_bit(m: Mode) @no(gc) -> 0..=16 {
 
 fn mode_allowed(m: Mode, mask: 0..=31) @no(gc) -> bool {
     let bit = mode_bit(m)
-    bit != 0 && (mask & bit) != 0
+    bit != 0 && macro(bits { integer and {mask} {bit} }) != 0
 }
 
 pub fn parse_mode_spanned(allowed: 0..=31) @Parser -> (Mode, ?Span) {

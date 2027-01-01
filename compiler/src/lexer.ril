@@ -141,17 +141,17 @@ fn decode_utf8_scalar(data: bytes, pos: int) @no(gc) -> DecodedScalar {
         return DecodedScalar.{ cp: b0, width: 1 }
     }
     if b0 < 0xE0 && pos <= n - 2 {
-        let cp = ((b0 & 0x1F) << 6) | (data[pos + 1] & 0x3F)
+        let cp = macro(bits { {b0}[0..5] | {data[pos + 1]}[0..6] })
         return DecodedScalar.{ cp, width: 2 }
     }
     if b0 < 0xF0 && pos <= n - 3 {
-        let cp = ((b0 & 0x0F) << 12) | ((data[pos + 1] & 0x3F) << 6) | (data[pos + 2] & 0x3F)
+        let cp = macro(bits { {b0}[0..4] | {data[pos + 1]}[0..6] | {data[pos + 2]}[0..6] })
         return DecodedScalar.{ cp, width: 3 }
     }
     if pos <= n - 4 {
-        let raw_cp = ((b0 & 0x07) << 18) | ((data[pos + 1] & 0x3F) << 12) |
-            ((data[pos + 2] & 0x3F) << 6) |
-            (data[pos + 3] & 0x3F)
+        let raw_cp = macro(bits {
+            {b0}[0..3] | {data[pos + 1]}[0..6] | {data[pos + 2]}[0..6] | {data[pos + 3]}[0..6]
+        })
         let cp = if raw_cp <= 0x10FFFF { raw_cp } else { b0 }
         return DecodedScalar.{ cp, width: 4 }
     }

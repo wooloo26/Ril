@@ -530,8 +530,8 @@ type Bad<T: @> = T
 fn test(xs: []int) -> ?int {
     let v = ^xs?[0]
     let b = !^ready()
-    let x = v ^ ^read()
-    let y = v ^ -x
+    let x = macro(bits { integer xor {v} {^read()} })
+    let y = macro(bits { integer xor {v} {-x} })
     let w = ^read().field
     let z = (^read()).field
     let label = (raw |> ^parse<User>).name
@@ -588,7 +588,7 @@ fn bad() -> () { defer ? close(h) }
 type Store<n: Nat, cap: Nat = { n + 1 }> = [cap]int
 type Filter = Box<int |> NonZero>
 type Touch = Example<^mut, @io, @>
-type Mixed = Example<Len<Pre<xs>>, { Len<xs> - 1 }, { 16 >> 1 }>
+type Mixed = Example<Len<Pre<xs>>, { Len<xs> - 1 }, { macro(bits { integer shift_right 16 1 }) }>
 type Index = Example<{ data[0] }, { table.key + 1 }, { helper(x) }, { ["id"] }>
 type Flag = Example<{ x > 0 }, { <(x > 0)> }, { <42> }>
 type Buffer = Example<[n+1]int, 0..10, <T>, -1>
@@ -632,7 +632,7 @@ let t = outer(f<T, @E>(x))
 let named = outer(f<T, U>(x: v))
 let call = outer((a<b, c>)(d))
 let comparisons = outer((a < b), c > (d))
-let a_shift = a < (b >> 1)
+let a_shift = a < macro(bits { integer shift_right {b} 1 })
 let b_shift = (a<b>) > 1
 let tight = a<b && c> -d
 let loose = a < b && c > -d

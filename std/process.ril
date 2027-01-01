@@ -238,7 +238,7 @@ pub sub Child {
                 command._.cwd,
                 command._.env,
                 command._.clear_env,
-                f_in | f_out | f_err,
+                macro(bits { integer or {f_in} {f_out} {f_err} }),
             ),
             Super::decode_error,
         )
