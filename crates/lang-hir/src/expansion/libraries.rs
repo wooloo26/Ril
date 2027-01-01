@@ -136,3 +136,27 @@ pub(super) fn resolve<'a>(
         })
         .ok_or_else(|| Diagnostic::error(Code::E0204, path.span, "macro definition is unavailable"))
 }
+
+/// Select the innermost authored scope. A dependency's spelling must never
+/// select a same-named declaration from the caller's file.
+pub(super) fn lexical_items(file: &File, site: Span) -> Option<&[StmtId]> {
+    if file.id != site.file {
+        return None;
+    }
+    let ast = &file.original().ast;
+    let mut items = ast.items.as_slice();
+    while let Some(children) = items.iter().find_map(|&id| {
+        let stmt = ast.stmt(id);
+        if let StmtKind::Sub { items, .. } = &stmt.value.kind
+            && stmt.span.start <= site.start
+            && site.end <= stmt.span.end
+        {
+            Some(items.as_slice())
+        } else {
+            None
+        }
+    }) {
+        items = children;
+    }
+    Some(items)
+}

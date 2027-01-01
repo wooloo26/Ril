@@ -663,9 +663,31 @@ impl<'a> Evaluator<'a> {
             .source_text()
             .get(span.start..span.end)
             .ok_or_else(|| error(span, "expected a sum type"))?;
+        let site = self.file.origin(span).authored;
+        let Some(items) = super::super::libraries::lexical_items(self.file, site) else {
+            return Ok(self.reflected_sequence(span, tags_only, context));
+        };
+        let source = &self.file.original().ast;
+        // A generic owner can bind a type whose spelling also names a sum
+        // in this scope. Preserve it until the owner is specialized.
+        if source.statements().any(|node| {
+            if node.span.start > site.start || node.span.end < site.end {
+                return false;
+            }
+            let generics = match &node.value.kind {
+                StmtKind::Function(function) => function.generics.as_slice(),
+                StmtKind::Type(declaration) => declaration.type_params(),
+                _ => return false,
+            };
+            generics
+                .iter()
+                .any(|parameter| parameter.name.value == name)
+        }) {
+            return Ok(self.reflected_sequence(span, tags_only, context));
+        }
         let mut entries = BTreeMap::new();
-        for &id in &self.file.ast.items {
-            let StmtKind::Type(declaration) = &self.file.ast.stmt(id).value.kind else {
+        for &id in items {
+            let StmtKind::Type(declaration) = &source.stmt(id).value.kind else {
                 continue;
             };
             if declaration.name.value != name {
@@ -683,7 +705,7 @@ impl<'a> Evaluator<'a> {
             };
             if !declaration.generics.is_empty()
                 || declaration.body_span.is_some_and(|body| {
-                    self.file.ast.macro_insertions().iter().any(|insertion| {
+                    source.macro_insertions().iter().any(|insertion| {
                         insertion.opening.start >= body.start && insertion.opening.end <= body.end
                     })
                 })

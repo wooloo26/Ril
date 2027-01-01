@@ -76,20 +76,9 @@ fn shadows_default(file: &File, name: Span) -> bool {
         return shadowed;
     }
     let ast = &file.original().ast;
-    let mut items = ast.items.as_slice();
-    while let Some(children) = items.iter().find_map(|&id| {
-        let stmt = ast.stmt(id);
-        if let StmtKind::Sub { items, .. } = &stmt.value.kind
-            && stmt.span.start <= site.start
-            && site.end <= stmt.span.end
-        {
-            Some(items.as_slice())
-        } else {
-            None
-        }
-    }) {
-        items = children;
-    }
+    let Some(items) = super::libraries::lexical_items(file, site) else {
+        return false;
+    };
     items.iter().any(|&id| matches!(&ast.stmt(id).value.kind, StmtKind::Macro(definition) if definition.name.value == "bits"))
 }
 
