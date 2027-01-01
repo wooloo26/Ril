@@ -27,6 +27,154 @@ impl Checker<'_> {
         let ast = self.ast(env.ctx.file);
         let node = ast.expr(expr);
         let span = node.span;
+        // Keep the recursive dispatch for calls, branches and operators
+        // separate from large local states such as quotation and loop frames.
+        // The evaluator charges fuel and applies narrowing once, in evaluate.
+        match &node.value {
+            Expr::Path(path) => self.eval_path(env, slots, path, fuel),
+            Expr::Unary { op, value } => {
+                let value = self.evaluate(env, slots, *value, fuel)?;
+                match (op.value.as_str(), value) {
+                    ("-", Value::Int(v)) => Ok(Value::Int(-v)),
+                    ("-", Value::F32(v)) => Ok(Value::F32((-f32::from_bits(v)).to_bits())),
+                    ("-", Value::F64(v)) => Ok(Value::F64((-f64::from_bits(v)).to_bits())),
+                    ("!", Value::Bool(v)) => Ok(Value::Bool(!v)),
+                    ("~", Value::Int(v)) => Ok(Value::Int(!v)),
+                    ("ref" | "new" | "^mut", v) => Ok(v),
+                    ("^", Value::Tag(tag, mut values)) if matches!(tag.as_str(), "Some" | "Ok") => {
+                        Ok(values.pop().unwrap_or(Value::Unit))
+                    }
+                    ("^", Value::Tag(tag, values)) if matches!(tag.as_str(), "Err" | "None") => {
+                        Err(Signal::Return(Value::Tag(tag, values)))
+                    }
+                    _ => Err(defect(span, "invalid static unary operand")),
+                }
+            }
+            Expr::Binary { op, left, right } => {
+                let op = op.value.as_str();
+                if matches!(
+                    op,
+                    "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | ">>=" | "<<="
+                ) {
+                    let place = self.eval_place(env, slots, *left, fuel)?;
+                    let current = if op == "=" {
+                        None
+                    } else {
+                        Some(place.slot(slots, false)?.clone())
+                    };
+                    let mut value = self.evaluate(env, slots, *right, fuel)?;
+                    if let Some(current) = current {
+                        let operator = op.strip_suffix('=').unwrap_or_default();
+                        value = arithmetic(operator, current, value)
+                            .map_err(|message| defect(span, message))?;
+                    }
+                    *place.slot(slots, op == "=")? = value;
+                    return Ok(Value::Unit);
+                }
+                let a = self.evaluate(env, slots, *left, fuel)?;
+                match (op, a) {
+                    ("&&", Value::Bool(false)) => Ok(Value::Bool(false)),
+                    ("||", Value::Bool(true)) => Ok(Value::Bool(true)),
+                    ("??", Value::Tag(tag, mut values)) if tag == "Some" => {
+                        Ok(values.pop().unwrap_or(Value::Unit))
+                    }
+                    ("??", Value::Tag(tag, _)) if tag == "None" => {
+                        self.evaluate(env, slots, *right, fuel)
+                    }
+                    (operator, a) => {
+                        let b = self.evaluate(env, slots, *right, fuel)?;
+                        arithmetic(operator, a, b).map_err(|message| defect(span, message))
+                    }
+                }
+            }
+            Expr::Block { statements, .. } => {
+                let mut result = Value::Unit;
+                for &stmt in statements {
+                    let node = ast.stmt(stmt);
+                    result = match &node.value.kind {
+                        StmtKind::Binding(binding) if let Some(value) = binding.value => {
+                            let subject = self.pattern_subject(env, slots, value, fuel)?;
+                            if !self.bind_pattern_value(
+                                env,
+                                slots,
+                                binding.pattern,
+                                &subject,
+                                binding.storage.mode,
+                            )? {
+                                if let Some(fallback) = binding.fallback {
+                                    self.evaluate(env, slots, fallback, fuel)?;
+                                } else {
+                                    return Err(defect(
+                                        node.span,
+                                        "static binding pattern did not match",
+                                    ));
+                                }
+                            }
+                            Value::Unit
+                        }
+                        StmtKind::Expr(expr) => self.evaluate(env, slots, *expr, fuel)?,
+                        StmtKind::Type(_) | StmtKind::Import(_) | StmtKind::Function(_) => {
+                            Value::Unit
+                        }
+                        _ => return Err(nonstatic(node.span)),
+                    };
+                }
+                Ok(result)
+            }
+            Expr::If {
+                condition, yes, no, ..
+            } => {
+                let mut local = env.clone();
+                if self.eval_condition(&mut local, slots, condition, fuel)? {
+                    self.evaluate(&mut local, slots, *yes, fuel)
+                } else if let Some(no) = no {
+                    self.evaluate(env, slots, *no, fuel)
+                } else {
+                    Ok(Value::Unit)
+                }
+            }
+            Expr::Match {
+                value, arms, mode, ..
+            } => {
+                let mut subject = self.pattern_subject(env, slots, *value, fuel)?;
+                if let Some(found) =
+                    self.eval_match_arms(env, slots, arms, &mut subject, *mode, fuel)?
+                {
+                    return Ok(found);
+                }
+                Err(defect(span, "non-exhaustive static match"))
+            }
+            Expr::GuardMatch { arms, .. } => {
+                for arm in arms {
+                    match arm {
+                        lang_syntax::syntax::GuardArm::Wildcard(body) => {
+                            return self.evaluate(env, slots, *body, fuel);
+                        }
+                        lang_syntax::syntax::GuardArm::Cond { condition, body } => {
+                            let mut local = env.clone();
+                            if self.eval_condition(&mut local, slots, condition, fuel)? {
+                                return self.evaluate(&mut local, slots, *body, fuel);
+                            }
+                        }
+                    }
+                }
+                Err(defect(span, "non-exhaustive static guard match"))
+            }
+            Expr::Call { callee, args } => self.eval_call(env, slots, *callee, args, span, fuel),
+            _ => self.eval_complex_expr(env, slots, expr, fuel),
+        }
+    }
+
+    fn eval_complex_expr(
+        &mut self,
+        env: &mut Env,
+        slots: &mut Frame,
+        expr: ExprId,
+        fuel: &mut Budget,
+    ) -> Eval {
+        let ast = self.ast(env.ctx.file);
+        let node = ast.expr(expr);
+        let span = node.span;
         if let Some((base, steps)) = ast.navigation_chain(expr) {
             let mut value = self.evaluate(env, slots, base, fuel)?;
             for step in steps {
@@ -95,7 +243,6 @@ impl Checker<'_> {
                 .map_err(|_| defect(span, "invalid static literal"))
             }
             Expr::Unit => Ok(Value::Unit),
-            Expr::Path(path) => self.eval_path(env, slots, path, fuel),
             Expr::Raw { base, .. } => self.evaluate(env, slots, *base, fuel),
             Expr::Meta(inner) => self.evaluate(env, slots, *inner, fuel),
             Expr::Quote(target) => {
@@ -406,107 +553,6 @@ impl Checker<'_> {
                             }
                         }
                     }
-                }
-            }
-            Expr::Unary { op, value } => {
-                let value = self.evaluate(env, slots, *value, fuel)?;
-                match (op.value.as_str(), value) {
-                    ("-", Value::Int(v)) => Ok(Value::Int(-v)),
-                    ("-", Value::F32(v)) => Ok(Value::F32((-f32::from_bits(v)).to_bits())),
-                    ("-", Value::F64(v)) => Ok(Value::F64((-f64::from_bits(v)).to_bits())),
-                    ("!", Value::Bool(v)) => Ok(Value::Bool(!v)),
-                    ("~", Value::Int(v)) => Ok(Value::Int(!v)),
-                    ("ref" | "new" | "^mut", v) => Ok(v),
-                    ("^", Value::Tag(tag, mut values)) if matches!(tag.as_str(), "Some" | "Ok") => {
-                        Ok(values.pop().unwrap_or(Value::Unit))
-                    }
-                    ("^", Value::Tag(tag, values)) if matches!(tag.as_str(), "Err" | "None") => {
-                        Err(Signal::Return(Value::Tag(tag, values)))
-                    }
-                    _ => Err(defect(span, "invalid static unary operand")),
-                }
-            }
-            Expr::Binary { op, left, right } => {
-                let op = op.value.as_str();
-                if matches!(
-                    op,
-                    "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | ">>=" | "<<="
-                ) {
-                    let place = self.eval_place(env, slots, *left, fuel)?;
-                    let current = if op == "=" {
-                        None
-                    } else {
-                        Some(place.slot(slots, false)?.clone())
-                    };
-                    let mut value = self.evaluate(env, slots, *right, fuel)?;
-                    if let Some(current) = current {
-                        let operator = op.strip_suffix('=').unwrap_or_default();
-                        value = arithmetic(operator, current, value)
-                            .map_err(|message| defect(span, message))?;
-                    }
-                    *place.slot(slots, op == "=")? = value;
-                    return Ok(Value::Unit);
-                }
-                let a = self.evaluate(env, slots, *left, fuel)?;
-                match (op, a) {
-                    ("&&", Value::Bool(false)) => Ok(Value::Bool(false)),
-                    ("||", Value::Bool(true)) => Ok(Value::Bool(true)),
-                    ("??", Value::Tag(tag, mut values)) if tag == "Some" => {
-                        Ok(values.pop().unwrap_or(Value::Unit))
-                    }
-                    ("??", Value::Tag(tag, _)) if tag == "None" => {
-                        self.evaluate(env, slots, *right, fuel)
-                    }
-                    (operator, a) => {
-                        let b = self.evaluate(env, slots, *right, fuel)?;
-                        arithmetic(operator, a, b).map_err(|message| defect(span, message))
-                    }
-                }
-            }
-            Expr::Block { statements, .. } => {
-                let mut result = Value::Unit;
-                for &stmt in statements {
-                    let node = ast.stmt(stmt);
-                    result = match &node.value.kind {
-                        StmtKind::Binding(binding) if let Some(value) = binding.value => {
-                            let subject = self.pattern_subject(env, slots, value, fuel)?;
-                            if !self.bind_pattern_value(
-                                env,
-                                slots,
-                                binding.pattern,
-                                &subject,
-                                binding.storage.mode,
-                            )? {
-                                if let Some(fallback) = binding.fallback {
-                                    self.evaluate(env, slots, fallback, fuel)?;
-                                } else {
-                                    return Err(defect(
-                                        node.span,
-                                        "static binding pattern did not match",
-                                    ));
-                                }
-                            }
-                            Value::Unit
-                        }
-                        StmtKind::Expr(expr) => self.evaluate(env, slots, *expr, fuel)?,
-                        StmtKind::Type(_) | StmtKind::Import(_) | StmtKind::Function(_) => {
-                            Value::Unit
-                        }
-                        _ => return Err(nonstatic(node.span)),
-                    };
-                }
-                Ok(result)
-            }
-            Expr::If {
-                condition, yes, no, ..
-            } => {
-                let mut local = env.clone();
-                if self.eval_condition(&mut local, slots, condition, fuel)? {
-                    self.evaluate(&mut local, slots, *yes, fuel)
-                } else if let Some(no) = no {
-                    self.evaluate(env, slots, *no, fuel)
-                } else {
-                    Ok(Value::Unit)
                 }
             }
             Expr::Per {
@@ -834,34 +880,6 @@ impl Checker<'_> {
                 }
                 Err(Signal::Recur(next))
             }
-            Expr::Match {
-                value, arms, mode, ..
-            } => {
-                let mut subject = self.pattern_subject(env, slots, *value, fuel)?;
-                if let Some(found) =
-                    self.eval_match_arms(env, slots, arms, &mut subject, *mode, fuel)?
-                {
-                    return Ok(found);
-                }
-                Err(defect(span, "non-exhaustive static match"))
-            }
-            Expr::GuardMatch { arms, .. } => {
-                for arm in arms {
-                    match arm {
-                        lang_syntax::syntax::GuardArm::Wildcard(body) => {
-                            return self.evaluate(env, slots, *body, fuel);
-                        }
-                        lang_syntax::syntax::GuardArm::Cond { condition, body } => {
-                            let mut local = env.clone();
-                            if self.eval_condition(&mut local, slots, condition, fuel)? {
-                                return self.evaluate(&mut local, slots, *body, fuel);
-                            }
-                        }
-                    }
-                }
-                Err(defect(span, "non-exhaustive static guard match"))
-            }
-            Expr::Call { callee, args } => self.eval_call(env, slots, *callee, args, span, fuel),
             Expr::Wrap { path, args } => self.eval_wrap(env, slots, path, args, span, fuel),
             Expr::DynamicMember { path, member, args } => self.eval_dynamic_member(
                 env,
@@ -1194,6 +1212,14 @@ impl Checker<'_> {
                 base, draft, body, ..
             } => self.eval_derive_expr(env, slots, (*base, draft, *body), span, fuel),
             Expr::Macro(_) | Expr::Hole => Err(nonstatic(span)),
+            Expr::Path(_)
+            | Expr::Unary { .. }
+            | Expr::Binary { .. }
+            | Expr::Block { .. }
+            | Expr::If { .. }
+            | Expr::Match { .. }
+            | Expr::GuardMatch { .. }
+            | Expr::Call { .. } => lang_source::ice!("static expression dispatched twice"),
         }
     }
 
