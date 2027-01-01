@@ -2488,7 +2488,15 @@ fn parse_embedded(path_str: &str, text: &str) -> File {
             render_diagnostic(&source, &error)
         )
     });
-    File::new(source, FileKind::Module, ast, tokens)
+    let mut file = File::new(source, FileKind::Module, ast, tokens);
+    if let Err(mut error) = crate::expansion::domain::expand_embedded(&mut file) {
+        file.project_diagnostic(&mut error);
+        lang_source::ice!(
+            "invalid embedded layout {path_str}:\n{}",
+            render_diagnostic(file.original().source(), &error)
+        );
+    }
+    file
 }
 
 pub(super) fn stdlib_modules() -> &'static [StdModule] {
@@ -2721,6 +2729,42 @@ mod tests {
     use std::collections::BTreeSet;
 
     use super::*;
+
+    #[test]
+    fn embedded_integer_layouts_expand_without_a_type_checker_or_driver() {
+        use lang_syntax::syntax::Expr;
+
+        let source = "pub fn read(word: int) -> int {
+    macro(bits { integer xor (shift_right {word} 1) 0xff })
+}";
+        let file = parse_embedded("std/probe.ril", source);
+        assert_eq!(file.original().source_text(), source);
+        assert!(
+            !file
+                .ast
+                .expressions()
+                .any(|node| matches!(node.value, Expr::Macro(_)))
+        );
+        let operators = file
+            .ast
+            .expressions()
+            .filter_map(|node| match &node.value {
+                Expr::Binary { op, .. } => Some(op.value.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(operators, [">>", "^"]);
+        assert!(
+            file.ast
+                .expressions()
+                .any(|node| matches!(&node.value, Expr::Literal(value) if value.text == "0xff"))
+        );
+
+        let mut limited = file.original().clone();
+        limited.set_expansion_budget(Some(1));
+        let rejected = crate::expansion::domain::expand_embedded(&mut limited);
+        assert!(matches!(rejected, Err(error) if error.code == Some(Code::E0811)));
+    }
 
     #[test]
     fn primitive_manifest_is_unique_and_consistent_with_runtime_op_nogc() {

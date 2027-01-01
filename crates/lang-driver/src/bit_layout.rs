@@ -2,9 +2,8 @@
 //! The Ril module owns the fixed-width grammar, width checks, and layout optimization.
 //! This module never evaluates host expressions or marks an operation as proved.
 
-mod integer;
-
-pub use integer::integer_plan;
+pub use lang_hir::domain::Argument as Input;
+use lang_hir::domain::strict_input;
 
 use std::{
     collections::HashSet,
@@ -19,21 +18,12 @@ use lang_source::{
 };
 use lang_syntax::{
     lexer::{self, Kind},
-    macro_syntax::{TokenGroup, TokenTree},
+    macro_syntax::TokenTree,
     parser::{self, FileKind},
     syntax::{Literal, LiteralKind, Visibility},
 };
 use lang_ty::{TypedProgram, Value, tir::TirBinaryOp};
 use num_bigint::{BigInt, Sign};
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Input {
-    pub name: Option<String>,
-    /// Stable width of the declared unsigned domain, independent of branch narrowing.
-    pub width: Option<usize>,
-    /// Smallest proven unsigned width at this use. None for an unproved domain.
-    pub required_width: Option<usize>,
-}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Token {
@@ -60,9 +50,8 @@ pub struct Plan {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Expression {
     Constant(BigInt),
-    /// Index and required unsigned width. Zero requests an unbounded integer.
+    /// Index and required unsigned width of the strict input.
     Input(usize, usize),
-    BitNot(Box<Expression>),
     Binary(TirBinaryOp, Box<Expression>, Box<Expression>),
 }
 
@@ -155,39 +144,6 @@ fn number(source: &SourceFile, token: lexer::Token) -> Result<BigInt, Diagnostic
             "expected an unsigned integer literal",
         )),
     }
-}
-
-fn strict_input<'a>(
-    source: &SourceFile,
-    group: &TokenGroup,
-    inputs: &'a [Input],
-    next: &mut usize,
-) -> Result<(usize, &'a Input), Diagnostic> {
-    let mut contents = group
-        .content
-        .iter()
-        .filter(|item| !matches!(item, TokenTree::Token(token) if token.kind == Kind::Newline));
-    let first = contents.next().ok_or_else(|| {
-        Diagnostic::error(Code::E0120, group.span(), "expected a strict bit input")
-    })?;
-    if matches!(first, TokenTree::Token(token) if token.text(source) == "quote")
-        && contents.next().is_some_and(|node| match node {
-            TokenTree::Token(token) => !token.tight_left,
-            TokenTree::Group(group) => !group.open.tight_left,
-        })
-    {
-        return Err(Diagnostic::error(
-            Code::E0120,
-            group.span(),
-            "bit layouts require strict inputs",
-        ));
-    }
-    let index = *next;
-    let input = inputs.get(index).ok_or_else(|| {
-        Diagnostic::error(Code::E0314, group.span(), "missing strict input binding")
-    })?;
-    *next += 1;
-    Ok((index, input))
 }
 
 fn convert_tokens(

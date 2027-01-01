@@ -1,5 +1,9 @@
 //! Binding information for a domain invocation. Probes own no runtime effects
 //! and their inferred widths are not proof certificates.
+mod integer;
+
+pub use integer::{integer_plan, strict_input};
+
 use crate::File;
 use lang_source::{diag::Diagnostic, span::Span};
 use std::collections::BTreeMap;
@@ -43,14 +47,16 @@ pub fn probe(file: &File) -> Result<Option<(File, Vec<ProbeInput>)>, Diagnostic>
 
 /// A compiler client can supply a planner without making name resolution
 /// depend on the type checker. Plans have no unchecked operations.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Argument {
     pub name: Option<String>,
+    /// Stable declared unsigned width, independent of branch narrowing.
     pub width: Option<usize>,
+    /// Minimum proven unsigned width at this use.
     pub required_width: Option<usize>,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub enum Operator {
     And,
     Or,
@@ -59,9 +65,12 @@ pub enum Operator {
     ShiftRight,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Eq, PartialEq)]
 pub enum Expression {
+    /// A generated decimal constant from a checked layout plan.
     Integer(String),
+    /// Preserve an authored integer token, including radix and diagnostic location.
+    IntegerLiteral(Span),
     Input(usize),
     Complement(Box<Self>),
     Binary(Operator, Box<Self>, Box<Self>),

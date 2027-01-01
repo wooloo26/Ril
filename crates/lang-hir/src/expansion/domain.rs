@@ -321,7 +321,7 @@ impl Site<'_> {
 // original places. Inline only if each leaf occurs once in source order.
 fn ordered(expression: &Expression, next: &mut usize) -> bool {
     match expression {
-        Expression::Integer(_) => true,
+        Expression::Integer(_) | Expression::IntegerLiteral(_) => true,
         Expression::Input(index) => {
             if *index != *next {
                 return false;
@@ -336,13 +336,31 @@ fn ordered(expression: &Expression, next: &mut usize) -> bool {
 
 fn integer(
     writer: &mut Writer,
+    file: &File,
     value: &Expression,
     slots: &[Input],
     origin: Origin,
-    inline: Option<&File>,
+    inline: bool,
 ) -> Result<(), Diagnostic> {
     match value {
         Expression::Integer(literal) => number(writer, literal, origin)?,
+        Expression::IntegerLiteral(span) => {
+            let [token] = file.tokens_in(*span) else {
+                return Err(Diagnostic::error(
+                    Code::E0816,
+                    origin.authored,
+                    "expected one integer token",
+                ));
+            };
+            if token.span != *span || token.kind != Kind::Int {
+                return Err(Diagnostic::error(
+                    Code::E0816,
+                    origin.authored,
+                    "expected an integer token",
+                ));
+            }
+            writer.copy(file, *token);
+        }
         Expression::Input(index) => {
             if *index >= slots.len() {
                 return Err(Diagnostic::error(
@@ -351,9 +369,7 @@ fn integer(
                     "invalid macro input index",
                 ));
             }
-            if let Some(file) = inline
-                && let Some(slot) = slots.get(*index)
-            {
+            if inline && let Some(slot) = slots.get(*index) {
                 writer.punctuation(Kind::LParen, origin);
                 for &token in file.tokens_in(slot.span) {
                     writer.copy(file, token);
@@ -366,12 +382,12 @@ fn integer(
         Expression::Complement(argument) => {
             writer.punctuation(Kind::LParen, origin);
             writer.push(Kind::Tilde, "~", false, origin);
-            integer(writer, argument, slots, origin, inline)?;
+            integer(writer, file, argument, slots, origin, inline)?;
             writer.punctuation(Kind::RParen, origin);
         }
         Expression::Binary(operator, left, right) => {
             writer.punctuation(Kind::LParen, origin);
-            integer(writer, left, slots, origin, inline)?;
+            integer(writer, file, left, slots, origin, inline)?;
             let (kind, spelling) = match operator {
                 Operator::And => (Kind::Amp, "&"),
                 Operator::Or => (Kind::Pipe, "|"),
@@ -383,7 +399,7 @@ fn integer(
             if matches!(operator, Operator::ShiftLeft | Operator::ShiftRight) {
                 writer.push(kind, spelling, true, origin);
             }
-            integer(writer, right, slots, origin, inline)?;
+            integer(writer, file, right, slots, origin, inline)?;
             writer.punctuation(Kind::RParen, origin);
         }
     }
@@ -413,7 +429,7 @@ fn emit(
         if site.prefix.is_some() {
             writer.punctuation(Kind::LBrace, generated);
         }
-        integer(writer, root, &site.inputs, generated, Some(file))?;
+        integer(writer, file, root, &site.inputs, generated, true)?;
         if site.prefix.is_some() {
             writer.punctuation(Kind::RBrace, generated);
         }
@@ -439,7 +455,7 @@ fn emit(
         writer.punctuation(Kind::Colon, generated);
         integer_type(writer, limit.as_deref(), generated)?;
         writer.punctuation(Kind::Eq, generated);
-        integer(writer, value, &site.inputs, generated, None)?;
+        integer(writer, file, value, &site.inputs, generated, false)?;
         writer.punctuation(Kind::Semi, generated);
     }
     writer.punctuation(Kind::LParen, generated);
@@ -455,16 +471,26 @@ fn emit(
 }
 
 pub(crate) fn expand(file: &mut File, target: CompileTarget) -> Result<(), Diagnostic> {
-    let Some(planner) = file.domain_planner else {
-        return Ok(());
-    };
+    expand_with(file, file.domain_planner.map(|planner| (planner, target)))
+}
+
+/// The embedded graph must load before its own static functions can be called.
+/// Integer mode only needs lexical slots, so it has no dependency on that graph.
+pub(crate) fn expand_embedded(file: &mut File) -> Result<(), Diagnostic> {
+    expand_with(file, None)
+}
+
+fn expand_with(
+    file: &mut File,
+    fixed: Option<(crate::domain::Planner, CompileTarget)>,
+) -> Result<(), Diagnostic> {
     loop {
         let sites = sites(file)?;
         if sites.is_empty() {
             return Ok(());
         }
         let result = replace(file, &sites, |writer, site, generated| {
-            let inputs = site
+            let inputs: Vec<_> = site
                 .inputs
                 .iter()
                 .enumerate()
@@ -478,14 +504,41 @@ pub(crate) fn expand(file: &mut File, target: CompileTarget) -> Result<(), Diagn
                     }
                 })
                 .collect();
-            let plan = planner(
-                file.source(),
-                site.invocation,
-                target,
-                file.expansion_budget,
-                inputs,
-                &site.body.content,
-            )?;
+            let plan = if site.integer_mode(file) {
+                if file.tokens_in(site.body.span()).len() as u64 > file.expansion_budget {
+                    return Err(Diagnostic::error(
+                        Code::E0811,
+                        site.invocation,
+                        "integer layout exceeds its expansion budget",
+                    ));
+                }
+                let expression = crate::domain::integer_plan(
+                    file.source(),
+                    site.invocation,
+                    &inputs,
+                    &site.body.content,
+                )?;
+                Plan {
+                    inputs: vec![None; inputs.len()],
+                    results: vec![(expression, None)],
+                }
+            } else {
+                let Some((planner, target)) = fixed else {
+                    return Err(Diagnostic::error(
+                        Code::E0810,
+                        site.invocation,
+                        "fixed-width bit layouts need a static planner",
+                    ));
+                };
+                planner(
+                    file.source(),
+                    site.invocation,
+                    target,
+                    file.expansion_budget,
+                    inputs,
+                    &site.body.content,
+                )?
+            };
             emit(writer, file, site, generated, plan)
         })?;
         *file = result;

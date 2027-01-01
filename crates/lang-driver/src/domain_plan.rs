@@ -1,6 +1,6 @@
 //! Translate the static layout into a restricted builder. In particular, a
 //! planner cannot manufacture an arbitrary Ril token, statement, or proof.
-use crate::bit_layout::{self, Input};
+use crate::bit_layout;
 use lang_hir::domain::{Argument, Expression, Operator, Plan};
 use lang_source::{
     diag::{Code, Diagnostic},
@@ -15,9 +15,6 @@ fn translate(value: bit_layout::Expression, span: Span) -> Result<Expression, Di
     Ok(match value {
         bit_layout::Expression::Constant(number) => Expression::Integer(number.to_string()),
         bit_layout::Expression::Input(index, _) => Expression::Input(index),
-        bit_layout::Expression::BitNot(input) => {
-            Expression::Complement(Box::new(translate(*input, span)?))
-        }
         bit_layout::Expression::Binary(operator, left, right) => {
             let checked = match operator {
                 TirBinaryOp::BitAnd => Operator::And,
@@ -47,25 +44,9 @@ pub(super) fn build(
     span: Span,
     target: CompileTarget,
     budget: u64,
-    arguments: Vec<Argument>,
+    inputs: Vec<Argument>,
     nodes: &[TokenTree],
 ) -> Result<Plan, Diagnostic> {
-    let inputs: Vec<_> = arguments
-        .into_iter()
-        .map(|argument| Input {
-            name: argument.name,
-            width: argument.width,
-            required_width: argument.required_width,
-        })
-        .collect();
-    let first = nodes.iter().find(|item| !matches!(item,TokenTree::Token(token) if token.kind==lang_syntax::lexer::Kind::Newline));
-    if matches!(first,Some(TokenTree::Token(token)) if token.text(source)=="integer") {
-        let value = bit_layout::integer_plan(source, span, &inputs, nodes)?;
-        return Ok(Plan {
-            inputs: vec![None; inputs.len()],
-            results: vec![(translate(value, span)?, None)],
-        });
-    }
     // These widths are merely inferred. Re-establish every range in the
     // caller, even when an optimization discarded all uses of the input.
     let constraints = inputs

@@ -7,17 +7,53 @@ use lang_source::{
     diag::{Code, Diagnostic},
     span::{SourceFile, Span},
 };
-use lang_syntax::{lexer::Kind, macro_syntax::TokenTree};
-use lang_ty::tir::TirBinaryOp;
+use lang_syntax::{
+    lexer::Kind,
+    macro_syntax::{TokenGroup, TokenTree},
+};
 
-use super::{Expression, Input, number, strict_input};
+use super::{Argument, Expression, Operator};
+
+/// Bind a strict brace group without interpreting the host expression inside.
+pub fn strict_input<'a>(
+    source: &SourceFile,
+    group: &TokenGroup,
+    inputs: &'a [Argument],
+    next: &mut usize,
+) -> Result<(usize, &'a Argument), Diagnostic> {
+    let mut contents = group
+        .content
+        .iter()
+        .filter(|item| !matches!(item, TokenTree::Token(token) if token.kind == Kind::Newline));
+    let first = contents.next().ok_or_else(|| {
+        Diagnostic::error(Code::E0120, group.span(), "expected a strict bit input")
+    })?;
+    if matches!(first, TokenTree::Token(token) if token.text(source) == "quote")
+        && contents.next().is_some_and(|node| match node {
+            TokenTree::Token(token) => !token.tight_left,
+            TokenTree::Group(group) => !group.open.tight_left,
+        })
+    {
+        return Err(Diagnostic::error(
+            Code::E0120,
+            group.span(),
+            "bit layouts require strict inputs",
+        ));
+    }
+    let index = *next;
+    let input = inputs.get(index).ok_or_else(|| {
+        Diagnostic::error(Code::E0314, group.span(), "missing strict input binding")
+    })?;
+    *next += 1;
+    Ok((index, input))
+}
 
 /// Parse the explicit `integer` prefix and its expression. Slot widths do not
-/// affect this mode. Width zero marks an input requiring an ordinary Ril int.
+/// affect this mode. The host rechecks each input as an ordinary integer.
 pub fn integer_plan(
     source: &SourceFile,
     span: Span,
-    inputs: &[Input],
+    inputs: &[Argument],
     nodes: &[TokenTree],
 ) -> Result<Expression, Diagnostic> {
     let mut names = HashMap::new();
@@ -83,7 +119,7 @@ fn skip_lines(mut nodes: &[TokenTree]) -> &[TokenTree] {
 
 struct Parser<'a> {
     source: &'a SourceFile,
-    inputs: &'a [Input],
+    inputs: &'a [Argument],
     names: HashMap<&'a str, usize>,
     next: usize,
 }
@@ -110,12 +146,12 @@ impl Parser<'_> {
             _ => "",
         };
         match (head, rest) {
-            ("not", [value]) => Ok(Expression::BitNot(Box::new(self.operand(value)?))),
+            ("not", [value]) => Ok(Expression::Complement(Box::new(self.operand(value)?))),
             ("shift_left" | "shift_right", [value, count]) => {
                 let operator = if head == "shift_left" {
-                    TirBinaryOp::Shl
+                    Operator::ShiftLeft
                 } else {
-                    TirBinaryOp::Shr
+                    Operator::ShiftRight
                 };
                 Ok(Expression::Binary(
                     operator,
@@ -125,9 +161,9 @@ impl Parser<'_> {
             }
             ("and" | "or" | "xor", [_, _, ..]) => {
                 let operator = match head {
-                    "and" => TirBinaryOp::BitAnd,
-                    "or" => TirBinaryOp::BitOr,
-                    _ => TirBinaryOp::BitXor,
+                    "and" => Operator::And,
+                    "or" => Operator::Or,
+                    _ => Operator::Xor,
                 };
                 self.combine(operator, rest, first.span())
             }
@@ -151,7 +187,7 @@ impl Parser<'_> {
     // bounding the depth of subsequent recursive lowering passes.
     fn combine(
         &mut self,
-        operator: TirBinaryOp,
+        operator: Operator,
         terms: &[&TokenTree],
         origin: Span,
     ) -> Result<Expression, Diagnostic> {
@@ -189,13 +225,13 @@ impl Parser<'_> {
         }
         match node {
             TokenTree::Token(token) => match token.kind {
-                Kind::Int => Ok(Expression::Constant(number(self.source, *token)?)),
+                Kind::Int => Ok(Expression::IntegerLiteral(token.span)),
                 Kind::Ident(_) => {
                     let name = token.text(self.source);
                     let index = self.names.get(name).ok_or_else(|| {
                         Diagnostic::error(Code::E0832, span, format!("unknown bit input {name}"))
                     })?;
-                    Ok(Expression::Input(*index, 0))
+                    Ok(Expression::Input(*index))
                 }
                 _ => Err(invalid()),
             },
@@ -203,7 +239,7 @@ impl Parser<'_> {
                 Kind::LParen => self.expression(&group.content, span),
                 Kind::LBrace => {
                     let (index, _) = strict_input(self.source, group, self.inputs, &mut self.next)?;
-                    Ok(Expression::Input(index, 0))
+                    Ok(Expression::Input(index))
                 }
                 _ => Err(invalid()),
             },
