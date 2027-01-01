@@ -155,10 +155,29 @@ pub(super) fn prepare(
                 let program = Arc::clone(&program);
                 file.bind_static_evaluator(
                     Signatures(Arc::clone(&program)),
-                    move |site, path, arguments, remaining| {
+                    move |call, arguments, remaining| {
+                        let site = call.site;
+                        let signatures = Signatures(Arc::clone(&program));
+                        let types = call
+                            .types
+                            .iter()
+                            .map(|&ty| {
+                                signatures
+                                    .type_in(call.file, call.tree, ty, &call.bindings)
+                                    .ok_or_else(|| {
+                                        Diagnostic::error(
+                                            Code::E0306,
+                                            call.file.token_source(call.tree.ty(ty).span),
+                                            "cannot resolve this static helper type argument",
+                                        )
+                                    })
+                            })
+                            .collect::<Result<Vec<_>, _>>()?;
                         let arguments = arguments.into_iter().map(to_static).collect();
                         let result = program
-                            .evaluate_template_helper(site, path, arguments, remaining)
+                            .evaluate_template_helper_with_types(
+                                site, call.path, &types, arguments, remaining,
+                            )
                             .map_err(|issues| {
                                 issues.into_iter().next().unwrap_or_else(|| {
                                     Diagnostic::error(
@@ -233,10 +252,23 @@ struct Signatures(Arc<lang_ty::TypedProgram>);
 
 impl Signatures {
     fn signature_type(&self, file: &File, ty: lang_syntax::syntax::TypeId) -> Option<lang_ty::Ty> {
+        self.type_in(file, &file.ast, ty, &[])
+    }
+
+    fn type_in(
+        &self,
+        file: &File,
+        tree: &lang_syntax::syntax::Ast,
+        ty: lang_syntax::syntax::TypeId,
+        bindings: &[lang_hir::TemplateTypeBindings<'_>],
+    ) -> Option<lang_ty::Ty> {
         use lang_syntax::syntax::Type;
         use lang_ty::Ty;
-        let node = file.ast.ty(ty);
-        let member = |ty| self.signature_type(file, ty).map(lang_ty::Member::plain);
+        let node = tree.ty(ty);
+        let member = |ty| {
+            self.type_in(file, tree, ty, bindings)
+                .map(lang_ty::Member::plain)
+        };
         let path = match &node.value {
             Type::Unit => return Some(Ty::Unit),
             Type::Array(storage, element) if storage.is_plain() => {
@@ -267,6 +299,12 @@ impl Signatures {
         let [name] = path.segments.as_slice() else {
             return self.named_type(file, path);
         };
+        if name.arguments.is_empty()
+            && let Some((frame, outer)) = bindings.split_last()
+            && let Some(&(owner, argument)) = frame.get(name.name.value.as_str())
+        {
+            return self.type_in(file, owner, argument, outer);
+        }
         match name.name.value.as_str() {
             "int" => Some(Ty::Int),
             "str" => Some(Ty::Str),

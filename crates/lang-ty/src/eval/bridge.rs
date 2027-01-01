@@ -18,9 +18,9 @@ use crate::{
     check::{Checker, Env, Phase},
 };
 
-enum StaticCaller {
+enum StaticCaller<'a> {
     External,
-    Template,
+    Template(&'a [Ty]),
 }
 
 impl TypedProgram {
@@ -181,6 +181,19 @@ impl TypedProgram {
         arguments: Vec<Value>,
         remaining: &mut u64,
     ) -> Result<Value, Vec<Diagnostic>> {
+        self.evaluate_template_helper_with_types(caller, path, &[], arguments, remaining)
+    }
+
+    /// The expander resolves explicit types in its own lexical environment.
+    /// Remaining type parameters use inference from the checked data arguments.
+    pub fn evaluate_template_helper_with_types(
+        &self,
+        caller: Span,
+        path: &lang_syntax::syntax::Path,
+        types: &[Ty],
+        arguments: Vec<Value>,
+        remaining: &mut u64,
+    ) -> Result<Value, Vec<Diagnostic>> {
         let Some(function) = self.hir.template_function(caller, path) else {
             return Err(vec![Diagnostic::error(
                 Code::E0204,
@@ -192,7 +205,7 @@ impl TypedProgram {
             caller,
             function,
             arguments,
-            StaticCaller::Template,
+            StaticCaller::Template(types),
             remaining,
         )
     }
@@ -202,7 +215,7 @@ impl TypedProgram {
         caller: Span,
         function: DefinitionId,
         arguments: Vec<Value>,
-        origin: StaticCaller,
+        origin: StaticCaller<'_>,
         remaining: &mut u64,
     ) -> Result<Value, Vec<Diagnostic>> {
         let reject = |code, message: &str| vec![Diagnostic::error(code, caller, message)];
@@ -292,6 +305,32 @@ impl TypedProgram {
         let mut budget = Budget::new(limit);
         let evaluate = || -> Eval<Option<Value>> {
             let mut generics = checker.call_argument_types(&mut environment, function, &[], caller);
+            if let StaticCaller::Template(types) = origin {
+                if types.len() > declaration.generics.len() {
+                    return Err(Signal::Error(
+                        Code::E0340,
+                        caller,
+                        "too many generic arguments",
+                    ));
+                }
+                for (parameter, ty) in declaration.generics.iter().zip(types) {
+                    let Some(id) = checker.resolve(parameter.name.span) else {
+                        return Err(Signal::Error(
+                            Code::E0204,
+                            caller,
+                            "unresolved type parameter",
+                        ));
+                    };
+                    if !matches!(generics.get(&id), Some(GenericValue::Type(_))) {
+                        return Err(Signal::Error(
+                            Code::E0306,
+                            caller,
+                            "expected a type parameter",
+                        ));
+                    }
+                    generics.insert(id, GenericValue::Type(ty.clone()));
+                }
+            }
             if !generics.is_empty() {
                 for (argument, formal) in arguments.iter().zip(&signature.parameters) {
                     let expected = checker.substitute_ty(&formal.ty, &generics);

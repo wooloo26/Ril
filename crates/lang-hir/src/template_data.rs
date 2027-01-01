@@ -3,7 +3,7 @@
 //! closures, compiler identities or access permissions.
 use crate::{DefinitionId, File, Program};
 use lang_source::{diag::Diagnostic, span::Span};
-use lang_syntax::syntax::{Path, TypeId};
+use lang_syntax::syntax::{Ast, Path, TypeId};
 use num_bigint::BigInt;
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -17,7 +17,21 @@ pub enum TemplateData {
     Record(BTreeMap<String, Self>),
 }
 
-type Handler = dyn Fn(Span, &Path, Vec<TemplateData>, &mut u64) -> Result<TemplateData, Diagnostic>
+pub type TemplateTypeBindings<'a> = BTreeMap<&'a str, (&'a Ast, TypeId)>;
+
+/// An explicit helper type belongs to the arena in which it was written.
+/// A reference to an enclosing template parameter resolves in its caller's
+/// arena instead. Neither arena is the checker's provisional program.
+pub struct TemplateCall<'a> {
+    pub site: Span,
+    pub file: &'a File,
+    pub path: &'a Path,
+    pub tree: &'a Ast,
+    pub types: Vec<TypeId>,
+    pub bindings: Vec<TemplateTypeBindings<'a>>,
+}
+
+type Handler = dyn Fn(TemplateCall<'_>, Vec<TemplateData>, &mut u64) -> Result<TemplateData, Diagnostic>
     + Send
     + Sync;
 
@@ -57,7 +71,11 @@ impl File {
     pub fn bind_static_evaluator(
         &mut self,
         types: impl TemplateTypes + 'static,
-        evaluate: impl Fn(Span, &Path, Vec<TemplateData>, &mut u64) -> Result<TemplateData, Diagnostic>
+        evaluate: impl Fn(
+            TemplateCall<'_>,
+            Vec<TemplateData>,
+            &mut u64,
+        ) -> Result<TemplateData, Diagnostic>
         + Send
         + Sync
         + 'static,

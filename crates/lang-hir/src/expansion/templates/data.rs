@@ -1,7 +1,10 @@
 use super::{Evaluator, Result, Value, error};
-use crate::TemplateData;
-use lang_source::span::Span;
-use lang_syntax::syntax::Path;
+use crate::{TemplateCall, TemplateData};
+use lang_source::{
+    diag::{Code, Diagnostic},
+    span::Span,
+};
+use lang_syntax::syntax::{Ast, Path};
 use std::rc::Rc;
 
 impl Value {
@@ -91,7 +94,12 @@ impl Evaluator<'_> {
         })
     }
 
-    pub(super) fn static_call(&mut self, path: &Path, values: &[Value]) -> Result<Value> {
+    pub(super) fn static_call(
+        &mut self,
+        tree: &Ast,
+        path: &Path,
+        values: &[Value],
+    ) -> Result<Value> {
         let Some(evaluate) = &self.file.static_evaluator else {
             return Err(error(
                 path.span,
@@ -103,12 +111,41 @@ impl Evaluator<'_> {
             .map(|input| input.data(path.span))
             .collect::<Result<_>>()?;
         let site = self.file.origin(path.span).authored;
-        let result = (evaluate.0)(site, path, inputs, self.remaining)?;
+        let mut target = path.clone();
+        let mut types = Vec::new();
+        if let Some(name) = target.segments.last_mut() {
+            for argument in name.arguments.drain(..) {
+                let ty = argument.as_type_id().ok_or_else(|| {
+                    Diagnostic::error(Code::E0306, site, "expected a static helper type argument")
+                })?;
+                types.push(ty);
+            }
+        }
+        let bindings = if types.is_empty() {
+            Vec::new()
+        } else {
+            self.active
+                .iter()
+                .map(|call| {
+                    call.types
+                        .iter()
+                        .map(|(name, binding)| (name.as_str(), (binding.tree.as_ref(), binding.ty)))
+                        .collect()
+                })
+                .collect()
+        };
+        let call = TemplateCall {
+            site,
+            file: self.file,
+            path: &target,
+            tree,
+            types,
+            bindings,
+        };
+        let result = (evaluate.0)(call, inputs, self.remaining)?;
         // A static call leaves no reference in the generated syntax. Keep
         // only successful calls, once per authored site even inside a fold.
-        self.static_helpers
-            .entry(site)
-            .or_insert_with(|| path.clone());
+        self.static_helpers.entry(site).or_insert(target);
         Ok(Value::from_data(result))
     }
 }

@@ -94,3 +94,43 @@ meta fn answer() -> quote<int> {
     quote(value)
 }
 fn invalid() -> int { macro(answer()) }
+
+-- @case explicit_helper_types_use_the_template_and_caller_scopes run-pass backend=both
+type Count = int
+meta fn identity<Element>(value: Element) -> Element { value }
+meta fn increment_by<Element>(value: int) -> quote<int> {
+    let start = identity<Count>(value)
+    let offset = identity<Element>(1)
+    let values = identity<[]Element>([offset, 2])
+    let result = start + values[0]
+    quote(result)
+}
+fn main() -> () { assert(macro(increment_by<int>(41)) == 42) }
+
+-- @case an_explicit_helper_type_cannot_be_replaced_by_inference compile-fail E0301
+meta fn identity<Element>(value: Element) -> Element { value }
+meta fn answer() -> quote<int> {
+    let number = identity<str>(42)
+    quote(number)
+}
+fn invalid() -> int { macro(answer()) }
+
+-- @case an_explicit_helper_type_checks_arity compile-fail E0340
+meta fn identity<Element>(value: Element) -> Element { value }
+meta fn answer() -> quote<int> {
+    let number = identity<int, str>(42)
+    quote(number)
+}
+fn invalid() -> int { macro(answer()) }
+
+-- @case nested_helpers_forward_explicit_type_arguments_without_capturing_the_caller run-pass backend=both
+type Count = int
+meta fn identity<Element>(value: Element) -> Element { value }
+meta fn build<Element>() -> quote<int> {
+    let first = identity<Element>(1)
+    let second = identity<Count>(41)
+    let sum = first + second
+    quote(sum)
+}
+meta fn outer<Count>() -> quote<int> { build<int>() }
+fn main() -> () { assert(macro(outer<str>()) == 42) }

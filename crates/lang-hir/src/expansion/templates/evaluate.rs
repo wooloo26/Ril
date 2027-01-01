@@ -721,7 +721,7 @@ impl<'a> Evaluator<'a> {
             Err(diagnostic)
                 if self.file.static_evaluator.is_some() && diagnostic.code != Some(Code::E0201) =>
             {
-                return self.static_call(path, &values);
+                return self.static_call(tree, path, &values);
             }
             Err(diagnostic) => return Err(diagnostic),
         };
