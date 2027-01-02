@@ -327,9 +327,9 @@ _cargo-test *args:
         exec cargo test "$@"
     fi
 
-# Run core compiler test suites
+# Run core compiler test suites (single-process libtest-mimic shares Compiler cache & stdlib OnceLock)
 test-suites:
-    just _cargo-test -p lang-test --test suites --locked
+    cd stage0 && cargo test -p lang-test --test suites --locked -- -q
 
 # Run differential Rust lang-syntax <-> self-hosted compiler/ frontend parity check
 parity-check:
@@ -341,11 +341,12 @@ test-unit:
 
 # Run full workspace Rust test suite under RIL_GC_STRESS=1
 test-workspace:
-    RIL_GC_STRESS=1 just _cargo-test --workspace --locked
+    RIL_GC_STRESS=1 just _cargo-test --workspace --exclude lang-test --locked
+    cd stage0 && RIL_GC_STRESS=1 cargo test -p lang-test --locked -- -q
 
 # Run compiler test suites at OptLevel::Speed with stack promotion enabled
 test-opt-speed:
-    RIL_GC_STRESS=1 OPT_LEVEL=speed OPT_STACK_PROMOTE=1 just _cargo-test -p lang-test --test suites --locked
+    cd stage0 && RIL_GC_STRESS=1 OPT_LEVEL=speed OPT_STACK_PROMOTE=1 cargo test -p lang-test --test suites --locked -- -q
 
 # Run deterministic concurrency stress test (10x)
 test-concurrency:

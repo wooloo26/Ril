@@ -220,7 +220,10 @@ fn value(input: U8) -> int {
 
 #[test]
 fn cold_targets_share_only_completed_bodies_and_keep_caller_fuel_separate() -> Result<(), String> {
-    let file = source("pkg/library_client.ril", "fn plain() -> int { 7 }")?;
+    let file = source(
+        "pkg/library_client.ril",
+        "use std/bits\nfn plain() -> U32 { Bits::reverse_bits_u32(7) }\n",
+    )?;
     let targets = [
         CompileTarget::JsBrowser,
         CompileTarget::C,
@@ -254,24 +257,41 @@ fn cold_targets_share_only_completed_bodies_and_keep_caller_fuel_separate() -> R
     assert!(Arc::ptr_eq(&c.file(owner).ast, &again_c.file(owner).ast));
     assert!(!Arc::ptr_eq(&js.file(owner).ast, &c.file(owner).ast));
     for program in &programs {
-        for file in program
-            .files()
-            .filter(|file| program.is_embedded_stdlib_file(file.id))
-        {
-            assert!(
-                !file.original().source_text().contains("Macro::binary"),
-                "{:?}",
-                file.path
-            );
-            assert!(
-                !file
-                    .ast
-                    .expressions()
-                    .any(|node| matches!(node.value, Expr::Macro(_))),
-                "{:?}",
-                file.path
-            );
-        }
+        let bits = program.file(owner);
+        assert!(
+            !bits.original().source_text().contains("Macro::binary"),
+            "{:?}",
+            bits.path
+        );
+        assert!(
+            !bits
+                .ast
+                .expressions()
+                .any(|node| matches!(node.value, Expr::Macro(_))),
+            "{:?}",
+            bits.path
+        );
+    }
+    prepare_full_stdlib(CompileTarget::JsBrowser).map_err(|e| format!("{e:?}"))?;
+    let full = lower_for_target(vec![file.clone()], file.id, CompileTarget::JsBrowser)
+        .map_err(|e| format!("{e:?}"))?;
+    for file in full
+        .files()
+        .filter(|file| full.is_embedded_stdlib_file(file.id))
+    {
+        assert!(
+            !file.original().source_text().contains("Macro::binary"),
+            "{:?}",
+            file.path
+        );
+        assert!(
+            !file
+                .ast
+                .expressions()
+                .any(|node| matches!(node.value, Expr::Macro(_))),
+            "{:?}",
+            file.path
+        );
     }
     Ok(())
 }

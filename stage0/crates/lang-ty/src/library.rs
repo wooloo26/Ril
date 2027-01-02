@@ -1,6 +1,10 @@
 //! Compilation of the embedded library has two inputs: the immutable
 //! declaration catalog and the static computations needed by its consumers.
 //! No compilation here enters the package driver or reads user sources.
+//!
+//! Embedded stdlib files with body-only macro invocations are expanded lazily
+//! per file and cached per target so cold commands pay only for the stdlib
+//! modules they actually use.
 use lang_hir::{File, Library, Program};
 mod dependency;
 pub(crate) use dependency::StaticEntry;
@@ -15,28 +19,134 @@ use std::{
 };
 
 type Prepared = Result<Library, Vec<Diagnostic>>;
+type ExpandedFile = Result<File, Vec<Diagnostic>>;
 
-/// Each target owns its expansion results. The library uses its own
-/// default fuel. A caller's budget applies only to its own expansions.
-fn prepared(target: CompileTarget, files: &[File]) -> Prepared {
-    static LIBRARIES: Mutex<BTreeMap<CompileTarget, Arc<OnceLock<Prepared>>>> =
-        Mutex::new(BTreeMap::new());
-    let cell = LIBRARIES
+struct TargetCache {
+    base: OnceLock<Prepared>,
+    library: Mutex<Option<Library>>,
+    files: Mutex<BTreeMap<FileId, Arc<OnceLock<ExpandedFile>>>>,
+}
+
+impl TargetCache {
+    fn new() -> Self {
+        Self {
+            base: OnceLock::new(),
+            library: Mutex::new(None),
+            files: Mutex::new(BTreeMap::new()),
+        }
+    }
+
+    fn base_library(&self, target: CompileTarget) -> Prepared {
+        self.base
+            .get_or_init(|| {
+                let library = Library::declarations(target);
+                let decls = library.pending_declaration_sources();
+                if decls.is_empty() {
+                    Ok(library)
+                } else {
+                    dependency::prepare_library(|| expand(library, decls))
+                }
+            })
+            .clone()
+    }
+
+    fn current_library(&self, target: CompileTarget) -> Prepared {
+        let guard = self
+            .library
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(lib) = guard.as_ref() {
+            return Ok(lib.clone());
+        }
+        drop(guard);
+        let base = self.base_library(target)?;
+        let mut guard = self
+            .library
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Ok(guard.get_or_insert_with(|| base).clone())
+    }
+
+    fn expand_files(&self, target: CompileTarget, needed: Vec<File>) -> Prepared {
+        let mut expanded_results = Vec::with_capacity(needed.len());
+        for file in needed {
+            let file_id = file.id;
+            let cell = self
+                .files
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .entry(file_id)
+                .or_default()
+                .clone();
+            let expanded = cell
+                .get_or_init(|| {
+                    let snapshot = self.base_library(target)?;
+                    let updated = dependency::prepare_library(|| expand(snapshot, vec![file]))?;
+                    updated.prepared_file(file_id).cloned().ok_or_else(|| {
+                        vec![Diagnostic::unsupported(format!(
+                            "missing expanded embedded stdlib file {file_id:?}"
+                        ))]
+                    })
+                })
+                .clone()?;
+            expanded_results.push(expanded);
+        }
+        let mut guard = self
+            .library
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let lib = match guard.as_mut() {
+            Some(lib) => lib,
+            None => {
+                drop(guard);
+                let base = self.base_library(target)?;
+                guard = self
+                    .library
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                guard.get_or_insert_with(|| base)
+            }
+        };
+        for file in expanded_results {
+            lib.insert_expanded(file);
+        }
+        Ok(lib.clone())
+    }
+}
+
+fn target_cache(target: CompileTarget) -> Arc<TargetCache> {
+    static CACHES: Mutex<BTreeMap<CompileTarget, Arc<TargetCache>>> = Mutex::new(BTreeMap::new());
+    CACHES
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .entry(target)
-        .or_default()
-        .clone();
-    cell.get_or_init(|| {
-        let library = Library::declarations(target);
-        let files = library.pending_sources();
-        dependency::prepare_library(|| expand(library, files))
-    })
-    .clone()
-    .map_err(|mut errors| {
-        isolate_library_diagnostics(&mut errors, files);
-        errors
-    })
+        .or_insert_with(|| Arc::new(TargetCache::new()))
+        .clone()
+}
+
+/// Eagerly expand and cache all remaining embedded stdlib files for `target`.
+/// Used before full-stdlib verification and `inspect_stdlib(None)`.
+pub fn prepare_full_stdlib(target: CompileTarget) -> Result<(), Vec<Diagnostic>> {
+    let cache = target_cache(target);
+    let current = cache.current_library(target)?;
+    let pending = current.pending_sources();
+    if !pending.is_empty() {
+        cache.expand_files(target, pending)?;
+    }
+    Ok(())
+}
+
+/// Expand and cache a specific subset of embedded stdlib files for `target`.
+pub fn prepare_stdlib_files(
+    target: CompileTarget,
+    files: Vec<File>,
+) -> Result<(), Vec<Diagnostic>> {
+    if files.is_empty() {
+        return Ok(());
+    }
+    let cache = target_cache(target);
+    cache.expand_files(target, files)?;
+    Ok(())
 }
 
 /// A working copy can share an embedded file's ID across several fix
@@ -101,17 +211,31 @@ pub fn lower_with_packages(
     package_names: BTreeMap<String, String>,
     dep_mounts: BTreeMap<(String, String), String>,
 ) -> Result<Program, Vec<Diagnostic>> {
-    let (program, errors) = prepared(target, &files)?.lower_with_packages(
-        files,
-        entry,
-        package_names,
-        dep_mounts,
-        false,
-    );
-    if errors.is_empty() {
-        Ok(program)
-    } else {
-        Err(errors)
+    let cache = target_cache(target);
+    let mut library = cache.current_library(target).map_err(|mut errors| {
+        isolate_library_diagnostics(&mut errors, &files);
+        errors
+    })?;
+    loop {
+        let (program, errors) = library.lower_with_packages(
+            files.clone(),
+            entry,
+            package_names.clone(),
+            dep_mounts.clone(),
+            false,
+        );
+        if !errors.is_empty() {
+            return Err(errors);
+        }
+        let needed = program.reachable_expansion_dependencies();
+        if needed.is_empty() {
+            return Ok(program);
+        }
+        drop(program);
+        library = cache.expand_files(target, needed).map_err(|mut errors| {
+            isolate_library_diagnostics(&mut errors, &files);
+            errors
+        })?;
     }
 }
 
@@ -136,9 +260,11 @@ pub fn lower_partial_with_packages(
     package_names: BTreeMap<String, String>,
     dep_mounts: BTreeMap<(String, String), String>,
 ) -> (Program, Vec<Diagnostic>) {
-    match prepared(target, &files) {
-        Ok(library) => library.lower_with_packages(files, entry, package_names, dep_mounts, true),
+    let cache = target_cache(target);
+    let mut library = match cache.current_library(target) {
+        Ok(lib) => lib,
         Err(mut errors) => {
+            isolate_library_diagnostics(&mut errors, &files);
             let (program, current) = Library::declarations(target).lower_with_packages(
                 files,
                 entry,
@@ -147,7 +273,31 @@ pub fn lower_partial_with_packages(
                 true,
             );
             errors.extend(current);
-            (program, errors)
+            return (program, errors);
+        }
+    };
+    loop {
+        let (program, mut errors) = library.lower_with_packages(
+            files.clone(),
+            entry,
+            package_names.clone(),
+            dep_mounts.clone(),
+            true,
+        );
+        let needed = program.reachable_expansion_dependencies();
+        if needed.is_empty() {
+            return (program, errors);
+        }
+        match cache.expand_files(target, needed) {
+            Ok(next) => {
+                drop(program);
+                library = next;
+            }
+            Err(mut lib_errors) => {
+                isolate_library_diagnostics(&mut lib_errors, &files);
+                errors.extend(lib_errors);
+                return (program, errors);
+            }
         }
     }
 }

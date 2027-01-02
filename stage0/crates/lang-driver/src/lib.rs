@@ -358,46 +358,67 @@ impl Compiler {
         }
         let mut pkg = VirtualPackage::new(Unit::Lib);
         pkg.insert(pkg.entry.clone(), src.into_bytes());
-        let prepared = prepare_inputs(&pkg, self.cache());
-        let (_, program, _, _, _, _, _) =
-            run_frontend_full(&pkg, Stage::Hir, prepared, self.cache())
-                .map_err(|diags| format!("stdlib frontend error: {diags:?}"))?;
-        let program = program.ok_or_else(|| "missing stdlib frontend program".to_owned())?;
+        if module.is_none() {
+            ty::prepare_full_stdlib(pkg.target)
+                .map_err(|diags| format!("stdlib expansion error: {diags:?}"))?;
+        }
         let (typed, analysis) = if module.is_some() {
             let selected_keys: std::collections::HashSet<String> = selected
                 .iter()
                 .map(|&(stem, _)| format!("std/{stem}"))
                 .collect();
-            let mut selected_files = std::collections::HashSet::new();
-            for file in program.files() {
-                if program.is_embedded_stdlib_file(file.id) {
-                    let mod_key = lang_hir::module_key(&file.path)
-                        .to_string_lossy()
-                        .replace('\\', "/");
-                    if selected_keys.contains(&mod_key) {
-                        selected_files.insert(file.id);
+            let (program, reachable) = loop {
+                let prepared = prepare_inputs(&pkg, self.cache());
+                let (_, program, _, _, _, _, _) =
+                    run_frontend_full(&pkg, Stage::Hir, prepared, self.cache())
+                        .map_err(|diags| format!("stdlib frontend error: {diags:?}"))?;
+                let program =
+                    program.ok_or_else(|| "missing stdlib frontend program".to_owned())?;
+                let mut selected_files = std::collections::HashSet::new();
+                for file in program.files() {
+                    if program.is_embedded_stdlib_file(file.id) {
+                        let mod_key = lang_hir::module_key(&file.path)
+                            .to_string_lossy()
+                            .replace('\\', "/");
+                        if selected_keys.contains(&mod_key) {
+                            selected_files.insert(file.id);
+                        }
                     }
                 }
-            }
-            let mut roots = Vec::new();
-            for (def_id, def) in program.definitions() {
-                if selected_files.contains(&def.name.span.file) {
-                    roots.push(def_id);
-                }
-            }
-            for &file_id in &selected_files {
-                for &(_, def_id) in program.file_resolutions(file_id) {
-                    if program.is_embedded_stdlib_file(program.definition(def_id).name.span.file) {
+                let mut roots = Vec::new();
+                for (def_id, def) in program.definitions() {
+                    if selected_files.contains(&def.name.span.file) {
                         roots.push(def_id);
                     }
                 }
-            }
-            let reachable = program.reachable_stdlib_from(roots);
+                for &file_id in &selected_files {
+                    for &(_, def_id) in program.file_resolutions(file_id) {
+                        if program
+                            .is_embedded_stdlib_file(program.definition(def_id).name.span.file)
+                        {
+                            roots.push(def_id);
+                        }
+                    }
+                }
+                let reachable = program.reachable_stdlib_from(roots);
+                let pending = program.expansion_dependencies_for(&reachable);
+                if pending.is_empty() {
+                    break (program, reachable);
+                }
+                drop(program);
+                ty::prepare_stdlib_files(pkg.target, pending)
+                    .map_err(|diags| format!("stdlib expansion error: {diags:?}"))?;
+            };
             let typed = ty::check_stdlib_subset(program, reachable.clone(), pkg.budget)
                 .map_err(|diags| format!("stdlib type error: {diags:?}"))?;
             let (analysis, _) = access::check_stdlib_subset(&typed, &reachable);
             (typed, analysis)
         } else {
+            let prepared = prepare_inputs(&pkg, self.cache());
+            let (_, program, _, _, _, _, _) =
+                run_frontend_full(&pkg, Stage::Hir, prepared, self.cache())
+                    .map_err(|diags| format!("stdlib frontend error: {diags:?}"))?;
+            let program = program.ok_or_else(|| "missing stdlib frontend program".to_owned())?;
             let typed = ty::check_full_stdlib(program, pkg.budget)
                 .map_err(|diags| format!("stdlib type error: {diags:?}"))?;
             let (analysis, _) = access::check_stdlib_full(&typed);

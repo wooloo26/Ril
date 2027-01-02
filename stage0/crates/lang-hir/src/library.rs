@@ -59,6 +59,30 @@ impl Library {
             .collect()
     }
 
+    /// Pending embedded stdlib files that contain macro invocations outside
+    /// function bodies (e.g. declaration or type-variant generators).
+    pub fn pending_declaration_sources(&self) -> Vec<File> {
+        builtins::stdlib_modules()
+            .iter()
+            .map(|item| &item.file)
+            .filter(|file| {
+                self.pending
+                    .get(&file.id)
+                    .is_some_and(|spans| has_declaration_invocation(file, spans))
+            })
+            .cloned()
+            .collect()
+    }
+
+    pub fn prepared_file(&self, id: FileId) -> Option<&File> {
+        self.prepared.get(&id)
+    }
+
+    pub fn insert_expanded(&mut self, file: File) {
+        self.pending.remove(&file.id);
+        Arc::make_mut(&mut self.prepared).insert(file.id, file);
+    }
+
     /// The overlay is complete before any consuming definition IDs are
     /// assigned. No type or proof information from a probe is published.
     pub fn expand(mut self, files: Vec<File>) -> Result<Self, Vec<Diagnostic>> {
@@ -150,6 +174,38 @@ impl Program {
         Ok(())
     }
 
+    /// Verify that every embedded stdlib definition in `defs` has no pending
+    /// macro invocations left unexpanded.
+    pub fn require_expanded_library_for(
+        &self,
+        defs: &std::collections::HashSet<DefinitionId>,
+    ) -> Result<(), Diagnostic> {
+        for &id in defs {
+            let def = self.definition(id);
+            let owner = def.name.span.file;
+            if !self.is_embedded_stdlib_file(owner) {
+                continue;
+            }
+            if let Some(spans) = self.library.pending.get(&owner)
+                && let Some(stmt) = def.stmt
+            {
+                let node = self.file(owner).ast.stmt(stmt);
+                if !matches!(node.value.kind, StmtKind::Sub { .. })
+                    && let Some(&span) = spans
+                        .iter()
+                        .find(|span| node.span.start <= span.start && span.end <= node.span.end)
+                {
+                    return Err(Diagnostic::error(
+                        lang_source::diag::Code::E0811,
+                        span,
+                        "an embedded invocation still requires compile-time expansion",
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// A provisional static check may share a module with a pending
     /// initializer. Nested modules are visited declaration by declaration.
     pub fn pending_library_item(&self, id: FileId, item: lang_syntax::syntax::StmtId) -> bool {
@@ -198,8 +254,21 @@ impl Program {
     /// pending invocation in a reachable declaration adds an expansion
     /// dependency. Merely sharing a module with one is not sufficient.
     pub fn expansion_dependencies(&self, root: DefinitionId) -> Vec<File> {
+        let reachable = self.reachable_stdlib_from([root]);
+        self.expansion_dependencies_for(&reachable)
+    }
+
+    pub fn reachable_expansion_dependencies(&self) -> Vec<File> {
+        let reachable = self.reachable_stdlib_defs();
+        self.expansion_dependencies_for(&reachable)
+    }
+
+    pub fn expansion_dependencies_for(
+        &self,
+        defs: &std::collections::HashSet<DefinitionId>,
+    ) -> Vec<File> {
         let mut needed = BTreeSet::new();
-        for id in self.reachable_stdlib_from([root]) {
+        for &id in defs {
             let def = self.definition(id);
             let owner = def.name.span.file;
             if !needed.contains(&owner)
@@ -211,6 +280,30 @@ impl Program {
         }
         needed.into_iter().map(|id| self.file(id).clone()).collect()
     }
+}
+
+fn collect_fn_body_spans(file: &File, items: &[lang_syntax::syntax::StmtId], out: &mut Vec<Span>) {
+    for &stmt_id in items {
+        match &file.ast.stmt(stmt_id).value.kind {
+            StmtKind::Function(fun) => {
+                if let Some(body) = fun.body {
+                    out.push(file.ast.expr(body).span);
+                }
+            }
+            StmtKind::Sub { items, .. } => collect_fn_body_spans(file, items, out),
+            _ => {}
+        }
+    }
+}
+
+fn has_declaration_invocation(file: &File, spans: &[Span]) -> bool {
+    let mut body_spans = Vec::new();
+    collect_fn_body_spans(file, &file.ast.items, &mut body_spans);
+    spans.iter().any(|span| {
+        !body_spans
+            .iter()
+            .any(|body| body.start <= span.start && span.end <= body.end)
+    })
 }
 
 #[cfg(test)]

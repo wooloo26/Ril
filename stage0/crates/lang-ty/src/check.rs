@@ -87,7 +87,8 @@ pub(super) fn check_with_imports(
     budget: Option<u64>,
     imported: ImportedTables,
 ) -> Result<TypedProgram, Vec<Diagnostic>> {
-    hir.require_expanded_library()
+    let reachable = hir.reachable_stdlib_defs();
+    hir.require_expanded_library_for(&reachable)
         .map_err(|error| vec![error])?;
     let (program, diagnostics) = check_impl(hir, budget, imported, false, LibraryCheck::Reachable);
     if diagnostics.is_empty() {
@@ -122,7 +123,7 @@ pub(crate) fn check_stdlib_subset(
     reachable: HashSet<DefinitionId>,
     budget: Option<u64>,
 ) -> Result<TypedProgram, Vec<Diagnostic>> {
-    hir.require_expanded_library()
+    hir.require_expanded_library_for(&reachable)
         .map_err(|error| vec![error])?;
     let (program, diagnostics) = check_impl(
         hir,

@@ -1840,6 +1840,8 @@ mod stdlib_verification_tests {
             lang_syntax::parser::parse(&source, &tokens, lang_syntax::parser::FileKind::Module)
                 .unwrap_or_else(|e| panic!("parse failed: {e}"));
         let file = lang_hir::File::new(source, lang_syntax::parser::FileKind::Module, ast, tokens);
+        lang_ty::prepare_full_stdlib(lang_source::target::CompileTarget::Native)
+            .unwrap_or_else(|e| panic!("stdlib expansion failed: {e:?}"));
         let hir =
             lang_ty::lower(vec![file], id).unwrap_or_else(|e| panic!("hir lower failed: {e:?}"));
         let typed = lang_ty::check_full_stdlib(hir, None)
