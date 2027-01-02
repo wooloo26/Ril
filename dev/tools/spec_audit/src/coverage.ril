@@ -47,7 +47,7 @@ pkg fn analyze_traceability(
             |> Array::filter(\sc -> !in(sc, rust_set))
             |> Array::map(
                 \sc ->
-                    "doc/SPEC.md documents {sc} which is missing from crates/lang-source/src/codes.rs"
+                    "doc/SPEC.md documents {sc} which is missing from stage0/crates/lang-source/src/codes.rs"
             )
         Array::extend(mut state.errors, missing_in_rust)
 

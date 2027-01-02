@@ -42,7 +42,7 @@ fn run_audit(
     check_std_docs: bool,
 ) @Fs::Read @Io::Output -> !<bool, str> {
     let spec_path = Path::join(root, "doc/SPEC.md")
-    let codes_path = Path::join(root, "crates/lang-source/src/codes.rs")
+    let codes_path = Path::join(root, "stage0/crates/lang-source/src/codes.rs")
     let spec_text = match Fs::read_text(spec_path) {
         Ok(t) -> t
         Err(e) -> return Err("could not read {spec_path}: {Fs::message(e)}")
@@ -55,7 +55,7 @@ fn run_audit(
     let spec_report = Spec::audit_spec(spec_text)
     let rust_codes = Spec::extract_rust_codes(codes_text)
     let suite_paths = collect_ext(Path::join(root, "tests"), "ril")
-    let rust_test_paths = collect_crate_rust_tests(Path::join(root, "crates"))
+    let rust_test_paths = collect_crate_rust_tests(Path::join(root, "stage0/crates"))
 
     let trace = Coverage::analyze_traceability(
         spec_report._.codes,

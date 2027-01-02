@@ -1,0 +1,7 @@
+[build]
+# Keep compiled artifacts in the repository root `target/` alongside `target/tools/` and `target/ril-cache/`.
+target-dir = "../target"
+
+[env]
+# Match standard 8 MiB OS thread stacks during unoptimized debug `cargo test` runs.
+RUST_MIN_STACK = "8388608"

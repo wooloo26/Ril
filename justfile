@@ -18,16 +18,20 @@ setup:
 
 # --- Compiler & cached pure-Ril tools ---
 
+# Run any Cargo command inside the `stage0/` Rust workspace
+cargo *args:
+    cd stage0 && cargo "$@"
+
 # Build the compiler CLI binary (Cargo incremental no-op when clean)
 build-compiler:
-    cargo build --locked -p lang-cli --bin ril
+    cd stage0 && cargo build --locked -p lang-cli --bin ril
 
 # Build release `ril` and pre-bundle sibling `ril_fmt` next to it (zero cold AOT on first fmt)
 build-release:
-    cargo build --release --locked -p lang-cli --bin ril
+    cd stage0 && cargo build --release --locked -p lang-cli --bin ril
     ./target/release/ril build compiler -O 2 --opt-stack-promote -o ./target/release/ril_fmt
 
-# Ensure compiler exists and is fresh when crates/ or embedded std/*.ril changes.
+# Ensure compiler exists and is fresh when stage0/crates/ or embedded std/*.ril changes.
 # Prefers `./target/release/ril` when it is already present and up to date with Rust crates
 # (relinking only `lang-hir` if an embedded `std/*.ril` changed) so self-hosted `ril_fmt`
 # stays fast without triggering an unexpected cold `--release` build in CI.
@@ -36,24 +40,24 @@ _ensure-compiler:
     set -euo pipefail
     bin="{{compiler}}"
     if [ "$bin" = "./target/debug/ril" ] && [ -x "./target/release/ril" ]; then
-        if [ -z "$(find crates \( -path crates/lang-lsp/editors -o -path crates/lang-cgen-js/npm -o -path crates/lang-cgen-py/runtime/.venv -o -path crates/lang-cgen-py/runtime/.mypy_cache -o -path crates/lang-cgen-py/runtime/.ruff_cache -o -path crates/lang-cgen-py/runtime/.pytest_cache -o -path crates/lang-cgen-c/runtime/tests/build -o -path crates/lang-cgen-c/runtime/.cache -o -path crates/lang-cgen-c/runtime/compile_commands.json -o -path crates/lang-rt/staticlib/target -o -path crates/lang-rt-core/staticlib/target -o -name __pycache__ \) -prune -o -type f -newer ./target/release/ril -print -quit)" ] \
-            && [ ! Cargo.toml -nt ./target/release/ril ] \
-            && [ ! Cargo.lock -nt ./target/release/ril ]; then
-            if [ -n "$(find std -maxdepth 1 -name '*.ril' -newer ./target/release/ril -print -quit)" ]; then
-                cargo build --release --locked -p lang-cli --bin ril
+        if [ -z "$(find stage0/crates \( -path stage0/crates/lang-lsp/editors -o -path stage0/crates/lang-cgen-js/npm -o -path stage0/crates/lang-cgen-py/runtime/.venv -o -path stage0/crates/lang-cgen-py/runtime/.mypy_cache -o -path stage0/crates/lang-cgen-py/runtime/.ruff_cache -o -path stage0/crates/lang-cgen-py/runtime/.pytest_cache -o -path stage0/crates/lang-cgen-c/runtime/tests/build -o -path stage0/crates/lang-cgen-c/runtime/.cache -o -path stage0/crates/lang-cgen-c/runtime/compile_commands.json -o -path stage0/crates/lang-rt/staticlib/target -o -path stage0/crates/lang-rt-core/staticlib/target -o -name __pycache__ \) -prune -o -type f -newer ./target/release/ril -print -quit)" ] \
+            && [ ! stage0/Cargo.toml -nt ./target/release/ril ] \
+            && [ ! stage0/Cargo.lock -nt ./target/release/ril ]; then
+            if [ -n "$(find std -path std/tests -prune -o -name '*.ril' -newer ./target/release/ril -print -quit)" ]; then
+                (cd stage0 && cargo build --release --locked -p lang-cli --bin ril)
             fi
             exit 0
         fi
     fi
     if [ ! -x "$bin" ] \
-        || [ -n "$(find crates \( -path crates/lang-lsp/editors -o -path crates/lang-cgen-js/npm -o -path crates/lang-cgen-py/runtime/.venv -o -path crates/lang-cgen-py/runtime/.mypy_cache -o -path crates/lang-cgen-py/runtime/.ruff_cache -o -path crates/lang-cgen-py/runtime/.pytest_cache -o -path crates/lang-cgen-c/runtime/tests/build -o -path crates/lang-cgen-c/runtime/.cache -o -path crates/lang-cgen-c/runtime/compile_commands.json -o -path crates/lang-rt/staticlib/target -o -path crates/lang-rt-core/staticlib/target -o -name __pycache__ \) -prune -o -type f -newer "$bin" -print -quit)" ] \
-        || [ -n "$(find std -maxdepth 1 -name '*.ril' -newer "$bin" -print -quit)" ] \
-        || [ Cargo.toml -nt "$bin" ] \
-        || [ Cargo.lock -nt "$bin" ]; then
+        || [ -n "$(find stage0/crates \( -path stage0/crates/lang-lsp/editors -o -path stage0/crates/lang-cgen-js/npm -o -path stage0/crates/lang-cgen-py/runtime/.venv -o -path stage0/crates/lang-cgen-py/runtime/.mypy_cache -o -path stage0/crates/lang-cgen-py/runtime/.ruff_cache -o -path stage0/crates/lang-cgen-py/runtime/.pytest_cache -o -path stage0/crates/lang-cgen-c/runtime/tests/build -o -path stage0/crates/lang-cgen-c/runtime/.cache -o -path stage0/crates/lang-cgen-c/runtime/compile_commands.json -o -path stage0/crates/lang-rt/staticlib/target -o -path stage0/crates/lang-rt-core/staticlib/target -o -name __pycache__ \) -prune -o -type f -newer "$bin" -print -quit)" ] \
+        || [ -n "$(find std -path std/tests -prune -o -name '*.ril' -newer "$bin" -print -quit)" ] \
+        || [ stage0/Cargo.toml -nt "$bin" ] \
+        || [ stage0/Cargo.lock -nt "$bin" ]; then
         if [ "$bin" = "./target/release/ril" ]; then
-            cargo build --release --locked -p lang-cli --bin ril
+            (cd stage0 && cargo build --release --locked -p lang-cli --bin ril)
         else
-            cargo build --locked -p lang-cli --bin ril
+            (cd stage0 && cargo build --locked -p lang-cli --bin ril)
         fi
     fi
 
@@ -63,10 +67,10 @@ _run-ril *args: _ensure-compiler
     set -euo pipefail
     bin="{{compiler}}"
     if [ "$bin" = "./target/debug/ril" ] && [ -x "./target/release/ril" ]; then
-        if [ -z "$(find crates \( -path crates/lang-lsp/editors -o -path crates/lang-cgen-js/npm -o -path crates/lang-cgen-py/runtime/.venv -o -path crates/lang-cgen-py/runtime/.mypy_cache -o -path crates/lang-cgen-py/runtime/.ruff_cache -o -path crates/lang-cgen-py/runtime/.pytest_cache -o -path crates/lang-cgen-c/runtime/tests/build -o -path crates/lang-cgen-c/runtime/.cache -o -path crates/lang-cgen-c/runtime/compile_commands.json -o -path crates/lang-rt/staticlib/target -o -path crates/lang-rt-core/staticlib/target -o -name __pycache__ \) -prune -o -type f -newer ./target/release/ril -print -quit)" ] \
-            && [ -z "$(find std -maxdepth 1 -name '*.ril' -newer ./target/release/ril -print -quit)" ] \
-            && [ ! Cargo.toml -nt ./target/release/ril ] \
-            && [ ! Cargo.lock -nt ./target/release/ril ]; then
+        if [ -z "$(find stage0/crates \( -path stage0/crates/lang-lsp/editors -o -path stage0/crates/lang-cgen-js/npm -o -path stage0/crates/lang-cgen-py/runtime/.venv -o -path stage0/crates/lang-cgen-py/runtime/.mypy_cache -o -path stage0/crates/lang-cgen-py/runtime/.ruff_cache -o -path stage0/crates/lang-cgen-py/runtime/.pytest_cache -o -path stage0/crates/lang-cgen-c/runtime/tests/build -o -path stage0/crates/lang-cgen-c/runtime/.cache -o -path stage0/crates/lang-cgen-c/runtime/compile_commands.json -o -path stage0/crates/lang-rt/staticlib/target -o -path stage0/crates/lang-rt-core/staticlib/target -o -name __pycache__ \) -prune -o -type f -newer ./target/release/ril -print -quit)" ] \
+            && [ -z "$(find std -path std/tests -prune -o -name '*.ril' -newer ./target/release/ril -print -quit)" ] \
+            && [ ! stage0/Cargo.toml -nt ./target/release/ril ] \
+            && [ ! stage0/Cargo.lock -nt ./target/release/ril ]; then
             bin="./target/release/ril"
         fi
     fi
@@ -79,10 +83,10 @@ _build-tool name: _ensure-compiler
     mkdir -p "{{tools_dir}}"
     ril_bin="{{compiler}}"
     if [ "$ril_bin" = "./target/debug/ril" ] && [ -x "./target/release/ril" ]; then
-        if [ -z "$(find crates \( -path crates/lang-lsp/editors -o -path crates/lang-cgen-js/npm -o -path crates/lang-cgen-py/runtime/.venv -o -path crates/lang-cgen-py/runtime/.mypy_cache -o -path crates/lang-cgen-py/runtime/.ruff_cache -o -path crates/lang-cgen-py/runtime/.pytest_cache -o -path crates/lang-cgen-c/runtime/tests/build -o -path crates/lang-cgen-c/runtime/.cache -o -path crates/lang-cgen-c/runtime/compile_commands.json -o -path crates/lang-rt/staticlib/target -o -path crates/lang-rt-core/staticlib/target -o -name __pycache__ \) -prune -o -type f -newer ./target/release/ril -print -quit)" ] \
-            && [ -z "$(find std -maxdepth 1 -name '*.ril' -newer ./target/release/ril -print -quit)" ] \
-            && [ ! Cargo.toml -nt ./target/release/ril ] \
-            && [ ! Cargo.lock -nt ./target/release/ril ]; then
+        if [ -z "$(find stage0/crates \( -path stage0/crates/lang-lsp/editors -o -path stage0/crates/lang-cgen-js/npm -o -path stage0/crates/lang-cgen-py/runtime/.venv -o -path stage0/crates/lang-cgen-py/runtime/.mypy_cache -o -path stage0/crates/lang-cgen-py/runtime/.ruff_cache -o -path stage0/crates/lang-cgen-py/runtime/.pytest_cache -o -path stage0/crates/lang-cgen-c/runtime/tests/build -o -path stage0/crates/lang-cgen-c/runtime/.cache -o -path stage0/crates/lang-cgen-c/runtime/compile_commands.json -o -path stage0/crates/lang-rt/staticlib/target -o -path stage0/crates/lang-rt-core/staticlib/target -o -name __pycache__ \) -prune -o -type f -newer ./target/release/ril -print -quit)" ] \
+            && [ -z "$(find std -path std/tests -prune -o -name '*.ril' -newer ./target/release/ril -print -quit)" ] \
+            && [ ! stage0/Cargo.toml -nt ./target/release/ril ] \
+            && [ ! stage0/Cargo.lock -nt ./target/release/ril ]; then
             ril_bin="./target/release/ril"
         fi
     fi
@@ -144,19 +148,23 @@ bench-nogc *args: (_build-tool "bench")
 
 # Format specific Rust files (used by prek)
 fmt-rust *files:
-    rustfmt --edition 2024 "$@"
+    #!/usr/bin/env bash
+    set -euo pipefail
+    args=()
+    for f in "$@"; do args+=("${f#stage0/}"); done
+    cd stage0 && exec rustfmt --edition 2024 "${args[@]}"
 
 # Check workspace Rust formatting
 fmt-rust-check:
-    cargo fmt --all --check
+    cd stage0 && cargo fmt --all --check
 
 # Run workspace Clippy with -D warnings
 clippy:
-    cargo clippy --workspace --all-targets --locked -- -D warnings
+    cd stage0 && cargo clippy --workspace --all-targets --locked -- -D warnings
 
 # Verify fuzz targets compile cleanly
 fuzz-check:
-    cargo check --manifest-path fuzz/Cargo.toml --locked
+    cd stage0 && cargo check --manifest-path fuzz/Cargo.toml --locked
 
 # Run deterministic regression-seed and PRNG smoke fuzzing across solver, typed_diff, fix, rt_graph, and fmt
 fuzz-smoke:
@@ -242,6 +250,7 @@ verify-lang: doc-test spec-sync
 _cargo-test *args:
     #!/usr/bin/env bash
     set -euo pipefail
+    cd stage0
     if command -v cargo-nextest >/dev/null 2>&1; then
         exec cargo nextest run "$@"
     else
@@ -270,12 +279,13 @@ test-opt-speed:
 
 # Run deterministic concurrency stress test (10x)
 test-concurrency:
-    RIL_GC_STRESS=1 cargo nextest run -p lang-test --locked --stress-count 10 -E 'test(/^concurrency_deterministic::/)'
+    cd stage0 && RIL_GC_STRESS=1 cargo nextest run -p lang-test --locked --stress-count 10 -E 'test(/^concurrency_deterministic::/)'
 
 # Run lang-rt and lang-rt-core Miri and AddressSanitizer suites (requires nightly toolchain)
 test-runtime:
     #!/usr/bin/env bash
     set -euo pipefail
+    cd stage0
     export RUSTUP_TOOLCHAIN=nightly RIL_GC_STRESS=1
     host="$(rustc -vV | awk '/^host:/ {print $2}')"
     cargo miri test -p lang-rt -p lang-rt-core --locked
@@ -285,6 +295,7 @@ test-runtime:
 test-tsan:
     #!/usr/bin/env bash
     set -euo pipefail
+    cd stage0
     export RUSTUP_TOOLCHAIN=nightly
     host="$(rustc -vV | awk '/^host:/ {print $2}')"
     RUSTFLAGS=-Zsanitizer=thread cargo test -Zbuild-std -p lang-rt-core --lib --target "$host" --locked
@@ -307,6 +318,7 @@ formal-verify: formal-check
     set -euo pipefail
     (cd dev/formal && lake build horn-oracle)
     export HORN_ORACLE="$PWD/dev/formal/.lake/build/bin/horn-oracle"
+    cd stage0
     if command -v cargo-nextest >/dev/null 2>&1; then
         exec cargo nextest run -p lang-test --test interfaces --locked --run-ignored all
     else
@@ -315,13 +327,13 @@ formal-verify: formal-check
 
 # Verify modular C11 runtime (compile_commands.json, standalone hosted/freestanding headers, clangd LSP, ASan/UBSan + freestanding unit tests)
 c-check:
-    python3 crates/lang-cgen-c/runtime/scripts/check.py
+    python3 stage0/crates/lang-cgen-c/runtime/scripts/check.py
 
 # Lint, format-check, strict-typecheck (mypy), and unit-test (pytest) the modular Python 3.12+ runtime
 py-check:
     #!/usr/bin/env bash
     set -euo pipefail
-    cd crates/lang-cgen-py/runtime
+    cd stage0/crates/lang-cgen-py/runtime
     if [ -x .venv/bin/ruff ] && [ -x .venv/bin/mypy ] && [ -x .venv/bin/pytest ]; then
         RUFF=.venv/bin/ruff
         MYPY=.venv/bin/mypy
@@ -331,7 +343,7 @@ py-check:
         MYPY=mypy
         PYTEST=pytest
     else
-        echo "[FAIL] py-check requires ruff, mypy, and pytest (install into crates/lang-cgen-py/runtime/.venv or PATH)" >&2
+        echo "[FAIL] py-check requires ruff, mypy, and pytest (install into stage0/crates/lang-cgen-py/runtime/.venv or PATH)" >&2
         exit 1
     fi
     "$RUFF" check ril_rt tests
@@ -343,14 +355,14 @@ py-check:
 js-check:
     #!/usr/bin/env bash
     set -euo pipefail
-    if [ ! -d crates/lang-cgen-js/npm/node_modules ]; then
-        echo "[skip] js-check (crates/lang-cgen-js/npm/node_modules not found)"
+    if [ ! -d stage0/crates/lang-cgen-js/npm/node_modules ]; then
+        echo "[skip] js-check (stage0/crates/lang-cgen-js/npm/node_modules not found)"
         exit 0
     fi
     if pnpm --version >/dev/null 2>&1; then
-        cd crates/lang-cgen-js/npm && pnpm run check
+        cd stage0/crates/lang-cgen-js/npm && pnpm run check
     elif command -v cmd.exe >/dev/null 2>&1 && command -v wslpath >/dev/null 2>&1; then
-        win_dir="$(wslpath -w "$PWD/crates/lang-cgen-js/npm")"
+        win_dir="$(wslpath -w "$PWD/stage0/crates/lang-cgen-js/npm")"
         cmd.exe /c "pushd ${win_dir} && node node_modules/@biomejs/biome/bin/biome check packages && cd packages\runtime && node ../../node_modules/typescript/bin/tsc -p tsconfig.core.json --noEmit && node ../../node_modules/typescript/bin/tsc -p tsconfig.node.json --noEmit && node ../../node_modules/typescript/bin/tsc -p tsconfig.json --noEmit && node ../../node_modules/typescript/bin/tsc -p tsconfig.core.json && node ../../node_modules/typescript/bin/tsc -p tsconfig.node.json && node scripts/sync_runtime.mjs --check && node --test test/*.test.ts && cd ..\compiler && node ../../node_modules/typescript/bin/tsc -p tsconfig.json --noEmit && node --test test/rilc.test.ts && popd"
     else
         echo "[skip] js-check (pnpm not available)"
@@ -363,7 +375,7 @@ runtime-checks: c-check py-check js-check
 vscode-typecheck:
     #!/usr/bin/env bash
     set -euo pipefail
-    dir="crates/lang-lsp/editors/vscode"
+    dir="stage0/crates/lang-lsp/editors/vscode"
     if [ ! -d "$dir/node_modules" ]; then
         echo "[skip] vscode typecheck (node_modules not found)"
         exit 0

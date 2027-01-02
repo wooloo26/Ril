@@ -18,7 +18,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: rustup show
+        working-directory: stage0
       - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: stage0 -> target
       - uses: taiki-e/install-action@v2
         with:
           tool: just
@@ -34,7 +37,10 @@ jobs:
       - uses: actions/checkout@v4
       - run: sudo apt-get update && sudo apt-get install -y lld
       - run: rustup show
+        working-directory: stage0
       - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: stage0 -> target
       - uses: taiki-e/install-action@v2
         with:
           tool: just,nextest
@@ -57,7 +63,10 @@ jobs:
       - uses: actions/checkout@v4
       - run: sudo apt-get update && sudo apt-get install -y lld
       - run: rustup show
+        working-directory: stage0
       - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: stage0 -> target
       - uses: taiki-e/install-action@v2
         with:
           tool: just,nextest
@@ -99,9 +108,9 @@ jobs:
         with:
           node-version: 22
           cache: pnpm
-          cache-dependency-path: crates/lang-cgen-js/npm/pnpm-lock.yaml
+          cache-dependency-path: stage0/crates/lang-cgen-js/npm/pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile && pnpm run check
-        working-directory: crates/lang-cgen-js/npm
+        working-directory: stage0/crates/lang-cgen-js/npm
 
   vscode:
     runs-on: ubuntu-latest
@@ -114,9 +123,9 @@ jobs:
         with:
           node-version: 22
           cache: pnpm
-          cache-dependency-path: crates/lang-lsp/editors/vscode/pnpm-lock.yaml
+          cache-dependency-path: stage0/crates/lang-lsp/editors/vscode/pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile && pnpm run typecheck
-        working-directory: crates/lang-lsp/editors/vscode
+        working-directory: stage0/crates/lang-lsp/editors/vscode
 
   runtime:
     runs-on: ubuntu-latest
@@ -124,6 +133,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
         with:
+          workspaces: stage0 -> target
           key: runtime-miri
       - uses: taiki-e/install-action@v2
         with:
@@ -136,6 +146,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: stage0 -> target
       - uses: taiki-e/install-action@v2
         with:
           tool: just,nextest

@@ -22,8 +22,8 @@ Ril is a statically typed, expression-oriented language with static access modes
 - `doc/` — [`PARADIGMS.md`](doc/PARADIGMS.md) (language guide, mental model, cheat sheet, paradigms). Run `ril --help`, `ril help manifest`, and `ril help targets` for CLI, `ril.toml`, target, and FFI reference.
 - `std/` — embedded stdlib modules (`ril doc std`, design rules in [`std/README.md`](std/README.md)) + `std/tests/`.
 - `pkgs/` — official libraries (layout & FFI rules in [`pkgs/README.md`](pkgs/README.md)).
-- `crates/` — 21 crates: `lang-source` → `lang-abi` → `lang-std-embed` → `lang-syntax` → `lang-hir` → `lang-solver` → `lang-ty` → `lang-access` → `lang-mir` → backends (`native`, `c`, `js`, `py`) & runtimes (`rt-core`, `rt`) → tooling (`session`, `lint`, `driver`, `lsp`, `cli`, `test`).
-- `compiler/` (self-hosted frontend), `tests/` (`.ril` suites), `fuzz/`, `dev/` (`tools/`, `benches/`, `formal/`).
+- `stage0/` — Rust bootstrap compiler (`Cargo.toml` lives here; run `just ...` / `just cargo ...` from repo root or `cargo ...` inside `stage0/`), 21 crates (`lang-source` → `lang-abi` → `lang-std-embed` → `lang-syntax` → `lang-hir` → `lang-solver` → `lang-ty` → `lang-access` → `lang-mir` → backends & runtimes → tooling) + `stage0/fuzz/`.
+- `compiler/` (self-hosted Ril frontend), `tests/` (`.ril` suites), `dev/` (`tools/`, `benches/`, `formal/`).
 
 ## Ril is not Rust
 
