@@ -643,15 +643,16 @@ pub fn lint_source(
     let file =
         hir::File::new(source.clone(), kind, parsed.ast, lexed.tokens).with_trivia(lexed.trivia);
     let mut files = vec![file];
-    lang_ty::bit_layout::prepare_inputs(
+    let expansion_errors = lang_ty::prepare_expansions(
         &mut files,
         lang_source::target::CompileTarget::Native,
-        |temporary| hir::lower_partial(temporary, id),
-        |program| lang_ty::check_partial(program, None).0,
+        None,
+        |temporary| lang_ty::lower_partial(temporary, id),
+        |program| lang_ty::check_partial(program, None),
     );
-    let (hir_prog, hir_diags) = hir::lower_partial(files, id);
+    let (hir_prog, hir_diags) = lang_ty::lower_partial(files, id);
     let (typed, ty_diags) = lang_ty::check_partial(hir_prog, None);
-    let analysis = if hir_diags.is_empty() && ty_diags.is_empty() {
+    let analysis = if expansion_errors.is_empty() && hir_diags.is_empty() && ty_diags.is_empty() {
         Some(lang_access::check_partial(&typed).0)
     } else {
         None

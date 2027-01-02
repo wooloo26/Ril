@@ -9,11 +9,6 @@ pub use inputs::{InputWidth, Observation, observe, prepare_inputs};
 pub use lang_hir::domain::Argument as Input;
 use lang_hir::domain::strict_input;
 
-use std::{
-    path::Path,
-    sync::{Arc, Mutex},
-};
-
 use crate::{TypedProgram, Value, tir::TirBinaryOp};
 use lang_source::{
     diag::{Code, Diagnostic},
@@ -23,7 +18,6 @@ use lang_source::{
 use lang_syntax::{
     lexer::{self, Kind},
     macro_syntax::TokenTree,
-    parser::{self, FileKind},
     syntax::{Literal, LiteralKind},
 };
 use num_bigint::{BigInt, Sign};
@@ -570,51 +564,10 @@ pub fn plan_with(
     })
 }
 
-struct Dependencies {
-    target: CompileTarget,
-    budget: Option<u64>,
-    program: TypedProgram,
-    planner: lang_hir::DefinitionId,
-}
-
-// Only the fixed, embedded dependency graph is shared. Each call receives its
-// own arguments, checker and static fuel. No caller data enters the cache.
-fn dependencies(
-    target: CompileTarget,
-    budget: Option<u64>,
-) -> Result<Arc<Dependencies>, Vec<Diagnostic>> {
-    static CACHE: Mutex<Option<Arc<Dependencies>>> = Mutex::new(None);
-    let mut cached = CACHE
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some(entry) = cached.as_ref()
-        && entry.target == target
-        && entry.budget == budget
-    {
-        return Ok(Arc::clone(entry));
-    }
-
-    // A regular import supplies the same scope and module visibility as a Ril call.
-    // No part of the user's source is reparsed, and this cannot reenter the driver.
-    let path = Path::new("pkg/bit_layout_dependency.ril");
-    let file = lang_source::span::FileId::from_path(path);
-    let source = SourceFile::from_bytes(file, path.to_owned(), b"use std/bit_layout\n")
-        .map_err(|error| vec![error])?;
-    let tokens = lexer::lex(&source).map_err(|error| vec![error])?;
-    let syntax = parser::parse(&source, &tokens, FileKind::Module).map_err(|error| vec![error])?;
-    let mut module = lang_hir::File::new(source, FileKind::Module, syntax, tokens);
-    module.set_expansion_budget(budget);
-    let hir = lang_hir::lower_for_target(vec![module], file, target)?;
-    let planner = standard_planner(&hir, hir.file(file).source().span(0, 0))?;
-    let program = crate::check_static_dependency(hir, budget, planner)?;
-    let entry = Arc::new(Dependencies {
-        target,
-        budget,
-        program,
-        planner,
-    });
-    *cached = Some(Arc::clone(&entry));
-    Ok(entry)
+fn planner() -> Result<&'static crate::library::StaticEntry, Diagnostic> {
+    static ENTRY: std::sync::OnceLock<crate::library::StaticEntry> = std::sync::OnceLock::new();
+    let module = lang_hir::domain::prelude_layout_module()?;
+    Ok(ENTRY.get_or_init(|| crate::library::StaticEntry::new(module, standard_planner)))
 }
 
 /// Entry for a source invocation. The returned operations still need ordinary
@@ -636,10 +589,10 @@ pub fn plan_for_call(
         first.project_spans(|_| span);
         first
     };
-    let prepared = dependencies(target, budget).map_err(anchor)?;
+    let prepared = planner()?.load(target, budget, span).map_err(anchor)?;
     let program = &prepared.program;
     let caller = program.hir.file(program.hir.entry).source().span(0, 0);
-    match plan_with(program, caller, prepared.planner, &view).map_err(anchor)? {
+    match plan_with(program, caller, prepared.root, &view).map_err(anchor)? {
         Computation::Invalid(error) => Err(error.diagnostic(source, nodes, span)),
         plan => Ok(plan),
     }

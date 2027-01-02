@@ -1257,6 +1257,9 @@ impl Checker<'_> {
     }
 
     pub(crate) fn top_level_statement(&mut self, env: &mut Env, item: StmtId) {
+        if self.hir.pending_library_item(env.ctx.file, item) {
+            return;
+        }
         let node = self.ast(env.ctx.file).stmt(item);
         if let StmtKind::Expr(expr) = &node.value.kind {
             let expr_node = self.ast(env.ctx.file).expr(*expr);

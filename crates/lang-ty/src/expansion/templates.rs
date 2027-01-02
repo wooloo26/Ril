@@ -3,9 +3,8 @@
 //! re-enters the driver. Only errors inside independent template contracts
 //! are reported from the provisional program.
 
+use crate::Value;
 use lang_hir::{File, TemplateArgument, TemplateData, TemplateInput};
-use lang_session::VirtualPackage;
-use lang_source::span::FileId;
 use lang_source::{
     diag::{Code, Diagnostic},
     span::Span,
@@ -14,10 +13,7 @@ use lang_syntax::{
     macro_syntax::TEMPLATE_SHAPES,
     syntax::{Expr, StmtKind},
 };
-use lang_ty::Value;
 use std::{collections::BTreeMap, sync::Arc};
-
-use super::{build_imported_tables, domain_inputs::Context};
 
 fn contains(outer: Span, inner: Span) -> bool {
     outer.file == inner.file && outer.start <= inner.start && inner.end <= outer.end
@@ -27,7 +23,7 @@ fn contains(outer: Span, inner: Span) -> bool {
 /// A callback at a call site can have a syntactically identical binding while
 /// still waiting for its enclosing type function to be instantiated.
 fn data_operands(
-    typed: &lang_ty::TypedProgram,
+    typed: &crate::TypedProgram,
     files: &[File],
     contracts: &[Span],
 ) -> BTreeMap<Span, lang_syntax::syntax::ExprId> {
@@ -117,10 +113,8 @@ fn descriptors() -> [Value; TEMPLATE_SHAPES.len()] {
 }
 
 pub(super) fn prepare(
-    package: &VirtualPackage,
-    entry: FileId,
     files: &mut [File],
-    context: &Context<'_>,
+    analyze: impl FnOnce(Vec<File>) -> (crate::TypedProgram, Vec<Diagnostic>),
 ) -> Vec<Diagnostic> {
     let helpers = files.iter().any(|file| {
         !file.path.starts_with("std")
@@ -169,24 +163,7 @@ pub(super) fn prepare(
             Err(error) => return vec![error],
         }
     }
-    let (mut program, mut diagnostics) = lang_hir::lower_partial_with_packages(
-        probes,
-        entry,
-        package.target,
-        context.package_names.clone(),
-        package.dep_mounts.clone(),
-    );
-    program.target_triple = package.triple.clone();
-    program.set_resource_context(context.resources.clone());
-    let imports = build_imported_tables(
-        &program,
-        context.imports,
-        context.must_consume,
-        context.must_consume_params,
-        context.type_meta,
-    );
-    let (typed, errors) = lang_ty::check_partial_with_imports(program, package.budget, imports);
-    diagnostics.extend(errors);
+    let (typed, mut diagnostics) = analyze(probes);
     let operands = data_operands(&typed, files, &spans);
     // The probe has no knowledge of generated declarations or of the caller's
     // path conditions. Report only intrinsic declaration errors from its body.
@@ -375,7 +352,7 @@ fn from_static(site: Span, value: Value) -> Result<TemplateData, Diagnostic> {
 
 #[derive(Clone)]
 struct Signatures {
-    program: Arc<lang_ty::TypedProgram>,
+    program: Arc<crate::TypedProgram>,
     operands: Arc<BTreeMap<Span, lang_syntax::syntax::ExprId>>,
     diagnostics: Arc<[Diagnostic]>,
 }
@@ -421,7 +398,7 @@ impl Signatures {
         Ok(Value::Observation(view, Some(Arc::new(contract))))
     }
 
-    fn signature_type(&self, file: &File, ty: lang_syntax::syntax::TypeId) -> Option<lang_ty::Ty> {
+    fn signature_type(&self, file: &File, ty: lang_syntax::syntax::TypeId) -> Option<crate::Ty> {
         self.type_in(file, &file.ast, ty, &[])
     }
 
@@ -431,13 +408,13 @@ impl Signatures {
         tree: &lang_syntax::syntax::Ast,
         ty: lang_syntax::syntax::TypeId,
         bindings: &[lang_hir::TemplateTypeBindings<'_>],
-    ) -> Option<lang_ty::Ty> {
+    ) -> Option<crate::Ty> {
+        use crate::Ty;
         use lang_syntax::syntax::Type;
-        use lang_ty::Ty;
         let node = tree.ty(ty);
         let member = |ty| {
             self.type_in(file, tree, ty, bindings)
-                .map(lang_ty::Member::plain)
+                .map(crate::Member::plain)
         };
         let path = match &node.value {
             Type::Unit => return Some(Ty::Unit),
@@ -486,7 +463,7 @@ impl Signatures {
         }
     }
 
-    fn named_type(&self, file: &File, path: &lang_syntax::syntax::Path) -> Option<lang_ty::Ty> {
+    fn named_type(&self, file: &File, path: &lang_syntax::syntax::Path) -> Option<crate::Ty> {
         use lang_syntax::syntax::{TypeDefinition, TypeKind};
         let program = &self.program.hir;
         let id = program.template_function(file.token_source(path.span), path)?;
@@ -502,7 +479,7 @@ impl Signatures {
             let (owner, ty) = program.resolve_alias_ty(source.id, ty);
             let ast = &program.file(owner).ast;
             if let Some(ty) = self.program.types.get(&ast.ty(ty).span)
-                && !matches!(ty, lang_ty::Ty::Unknown)
+                && !matches!(ty, crate::Ty::Unknown)
             {
                 return Some(ty.clone());
             }
@@ -514,13 +491,13 @@ impl Signatures {
             return None;
         }
         let kind = match &decl.definition {
-            TypeDefinition::Sum(_) => lang_ty::AdtKind::Sum,
+            TypeDefinition::Sum(_) => crate::AdtKind::Sum,
             TypeDefinition::Data(_) | TypeDefinition::Unit if decl.kind == TypeKind::Nominal => {
-                lang_ty::AdtKind::Nominal
+                crate::AdtKind::Nominal
             }
             _ => return None,
         };
-        Some(lang_ty::Ty::Adt(Arc::new(lang_ty::Adt {
+        Some(crate::Ty::Adt(Arc::new(crate::Adt {
             definition: id,
             kind,
             rep_vis: decl.rep_vis,
@@ -537,12 +514,12 @@ impl Signatures {
         &self,
         file: &File,
         site: Span,
-        ty: &lang_ty::Ty,
+        ty: &crate::Ty,
         item: &TemplateArgument<'_>,
     ) -> bool {
+        use crate::Ty;
         use lang_syntax::macro_syntax::{FragmentKind, InputKind, MacroParameterType};
         use lang_syntax::syntax::Type;
-        use lang_ty::Ty;
         match (ty, item) {
             (_, TemplateArgument::Data(data)) => {
                 self.program
@@ -712,74 +689,4 @@ impl lang_hir::TemplateTypes for Signatures {
             .collect::<Result<_, Diagnostic>>()?;
         Ok((index, data))
     }
-}
-
-/// A projected operand or guard can report the declaration error again
-/// during partial expansion. Keep independent errors from the caller.
-pub(super) fn merge_expansion_errors(
-    issues: &mut Vec<Diagnostic>,
-    contracts: Vec<Diagnostic>,
-    mut expansion: Vec<Diagnostic>,
-) {
-    if !contracts.is_empty() {
-        expansion.retain(|error| {
-            error.primary.is_none()
-                || !contracts.iter().any(|declaration| {
-                    declaration.code == error.code && declaration.primary == error.primary
-                })
-        });
-    }
-    issues.extend(contracts);
-    issues.extend(expansion);
-}
-
-/// Partial analysis goes on to check generated code even if there was a
-/// declaration error. Preserve independent caller diagnostics, and report
-/// the same invalid contract only once, at its source.
-pub(super) fn merge_type_errors(
-    program: &lang_hir::Program,
-    issues: &mut Vec<Diagnostic>,
-    mut additional: Vec<Diagnostic>,
-) {
-    if !issues.is_empty() && !additional.is_empty() {
-        let mut invalid = std::collections::BTreeSet::new();
-        for file in program
-            .files()
-            .filter(|file| !file.macro_expansions().is_empty())
-        {
-            for call in file.macro_expansions() {
-                let Some(definition) = call.definition else {
-                    continue;
-                };
-                if !issues.iter().any(|error| {
-                    error
-                        .primary
-                        .is_some_and(|span| span.file == definition.file)
-                }) {
-                    continue;
-                }
-                let Some(owner) = program.files().find(|file| file.id == definition.file) else {
-                    continue;
-                };
-                let Some(decl)=owner.original().ast.statements().find(|stmt|
-                    matches!(&stmt.value.kind,StmtKind::Macro(template) if template.name.span==definition)
-                ) else {continue};
-                for issue in issues.iter() {
-                    if issue.primary.is_some_and(|point| {
-                        point.file == decl.span.file
-                            && decl.span.start <= point.start
-                            && point.end <= decl.span.end
-                    }) {
-                        invalid.insert((call.invocation, issue.code));
-                    }
-                }
-            }
-        }
-        additional.retain(|issue| {
-            issue
-                .primary
-                .is_none_or(|span| !invalid.contains(&(span, issue.code)))
-        });
-    }
-    issues.extend(additional);
 }

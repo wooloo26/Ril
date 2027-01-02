@@ -1084,7 +1084,7 @@ mod tests {
         let tokens = lexer::lex(&source).expect("lex");
         let ast = parser::parse(&source, &tokens, parser::FileKind::Executable).expect("parse");
         let hir_file = lang_hir::File::new(source, parser::FileKind::Executable, ast, tokens);
-        let hir = lang_hir::lower(vec![hir_file], file_id).expect("hir");
+        let hir = crate::lower(vec![hir_file], file_id).expect("hir");
         crate::check(hir, None).expect("typecheck")
     }
 

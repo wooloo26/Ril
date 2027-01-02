@@ -1,8 +1,9 @@
 //! Binding information for a domain invocation. Probes own no runtime effects
 //! and their inferred widths are not proof certificates.
 mod declarations;
+pub(crate) use declarations::is_prelude_layout;
 
-pub use declarations::LayoutDeclaration;
+pub use declarations::{LayoutDeclaration, prelude_layout_module};
 
 use crate::File;
 use lang_source::{
@@ -103,8 +104,7 @@ impl File {
                             || tokens.peek().is_some_and(|name| {
                                 name.kind == Kind::Keyword(Kw::Quote)
                                     || matches!(name.kind, Kind::Ident(_))
-                                        && crate::expansion::imports::prelude_macros()
-                                            .contains_key(name.text(self.source()))
+                                        && is_prelude_layout(name.text(self.source()))
                             })
                         {
                             return true;
@@ -130,7 +130,7 @@ impl File {
                 {
                     let name = token.text(self.source());
                     if token.kind == Kind::RBracket
-                        || crate::expansion::imports::prelude_macros().contains_key(name)
+                        || is_prelude_layout(name)
                         || self
                             .layout_planners
                             .keys()

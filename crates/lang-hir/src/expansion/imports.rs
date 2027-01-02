@@ -704,13 +704,15 @@ mod tests {
             inputs.push(File::new(source, kind, ast, tokens));
         }
         let entry = inputs.first().ok_or("no files")?.id;
-        Ok(crate::lower_partial_with_packages(
-            inputs,
-            entry,
-            CompileTarget::Native,
-            BTreeMap::from([("vendor".into(), "wire".into())]),
-            BTreeMap::from([(("pkg".into(), "protocol".into()), "vendor".into())]),
-        ))
+        Ok(
+            crate::Library::declarations(CompileTarget::Native).lower_with_packages(
+                inputs,
+                entry,
+                BTreeMap::from([("vendor".into(), "wire".into())]),
+                BTreeMap::from([(("pkg".into(), "protocol".into()), "vendor".into())]),
+                true,
+            ),
+        )
     }
 
     fn names(program: &Program) -> Result<BTreeMap<String, Vec<String>>, String> {

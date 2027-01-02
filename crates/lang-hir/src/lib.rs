@@ -3,6 +3,8 @@
 
 mod builtins;
 mod collect;
+mod library;
+pub use library::Library;
 pub mod domain;
 mod effects;
 mod expansion;
@@ -26,10 +28,7 @@ pub use builtins::{
     PrimitiveTypeSpec, primitive_spec_by_intrinsic,
 };
 pub use builtins::{stdlib_module_specs, stdlib_source};
-pub use collect::{
-    lower, lower_for_target, lower_partial, lower_partial_for_target, lower_partial_with_packages,
-    lower_with_packages, module_key, module_key_with_packages,
-};
+pub use collect::{module_key, module_key_with_packages};
 pub use effects::StackfulCtlReason;
 pub use resources::{
     MAX_PACKAGE_RESOURCE_BYTES, MAX_RESOURCE_FILE_BYTES, ResourceContext,
@@ -799,6 +798,7 @@ pub struct ShadowedDeclaration {
 }
 
 pub struct Program {
+    library: Library,
     files: BTreeMap<u32, File>,
     modules: BTreeMap<PathBuf, ScopeId>,
     roots: BTreeMap<u32, ScopeId>,
@@ -1065,8 +1065,13 @@ impl Program {
             let Some(stmt) = def.stmt else {
                 continue;
             };
-            let span = self.file(def.name.span.file).ast.stmt(stmt).span;
-            for (_, target_id) in self.references_within(span) {
+            let node = self.file(def.name.span.file).ast.stmt(stmt);
+            // Qualified paths resolve the selected member separately. The
+            // namespace itself does not depend on all its sibling bodies.
+            if matches!(node.value.kind, StmtKind::Sub { .. }) {
+                continue;
+            }
+            for (_, target_id) in self.references_within(node.span) {
                 let target = self.definition(target_id);
                 if self.is_embedded_stdlib_file(target.name.span.file)
                     && reachable.insert(target_id)

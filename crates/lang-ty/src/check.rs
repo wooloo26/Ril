@@ -61,6 +61,13 @@ pub fn check_static_dependency(
             "expected an embedded function",
         )]);
     }
+    if !hir.expansion_dependencies(root).is_empty() {
+        return Err(vec![Diagnostic::error(
+            Code::E0811,
+            hir.definition(root).name.span,
+            "an embedded dependency requires expansion before static evaluation",
+        )]);
+    }
     let (program, diagnostics) = check_impl(
         hir,
         budget,
@@ -80,6 +87,8 @@ pub(super) fn check_with_imports(
     budget: Option<u64>,
     imported: ImportedTables,
 ) -> Result<TypedProgram, Vec<Diagnostic>> {
+    hir.require_expanded_library()
+        .map_err(|error| vec![error])?;
     let (program, diagnostics) = check_impl(hir, budget, imported, false, LibraryCheck::Reachable);
     if diagnostics.is_empty() {
         Ok(program)
@@ -92,6 +101,8 @@ pub(crate) fn check_full_stdlib(
     hir: Program,
     budget: Option<u64>,
 ) -> Result<TypedProgram, Vec<Diagnostic>> {
+    hir.require_expanded_library()
+        .map_err(|error| vec![error])?;
     let (program, diagnostics) = check_impl(
         hir,
         budget,
@@ -556,7 +567,7 @@ fn imported_static_dependency_checks_its_transitive_bodies_only() -> Result<(), 
     let tokens = lexer::lex(&source).map_err(|error| error.message)?;
     let ast = parser::parse(&source, &tokens, FileKind::Module).map_err(|error| error.message)?;
     let module = lang_hir::File::new(source, FileKind::Module, ast, tokens);
-    let hir = lang_hir::lower(vec![module], file).map_err(|errors| format!("{errors:?}"))?;
+    let hir = crate::lower(vec![module], file).map_err(|errors| format!("{errors:?}"))?;
     let root = hir
         .standard_layout()
         .map_err(|error| error.message)?
@@ -629,7 +640,7 @@ pub meta fn answer(value: int) -> int {
     let tokens = lexer::lex(&source).map_err(|error| error.message)?;
     let ast = parser::parse(&source, &tokens, FileKind::Module).map_err(|error| error.message)?;
     let file = lang_hir::File::new(source, FileKind::Module, ast, tokens);
-    let hir = lang_hir::lower_for_target(vec![file], FileId(1), CompileTarget::Native)
+    let hir = crate::lower_for_target(vec![file], FileId(1), CompileTarget::Native)
         .map_err(|errors| format!("{errors:?}"))?;
     let mut program = crate::check(hir, None).map_err(|errors| format!("{errors:?}"))?;
     let lookup = |name: &str| {

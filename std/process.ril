@@ -231,8 +231,8 @@ pub sub Child {
         let f_in = if pipe_stdin { 1 } else { 0 }
         let f_out = if pipe_stdout { 2 } else { 0 }
         let f_err = if pipe_stderr { 4 } else { 0 }
-        let input_output = macro(Macro::binary(Macro::BitOr, f_in, f_out))
-        let pipe_flags = macro(Macro::binary(Macro::BitOr, input_output, f_err))
+        let input_output = macro(bits { integer or {f_in} {f_out} })
+        let pipe_flags = macro(bits { integer or {input_output} {f_err} })
         let (id, raw_in, raw_out, raw_err) = ^Result::map_error(
             Super::spawn_piped_raw(
                 command._.program,

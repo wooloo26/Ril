@@ -612,6 +612,7 @@ impl Walk<'_> {
                     );
                 }
             }
+            Expr::Macro(_) if self.program.pending_invocation(node.span) => {}
             Expr::Macro(call) if self.program.file(node.span.file).probing_template_inputs() => {
                 if let Some(locals) = self.static_blocks.remove(&node.span) {
                     self.block(&locals, &[]);

@@ -126,6 +126,55 @@ fn planner<'a>(ast: &'a Ast, expression: ExprId, site: &Name) -> Option<&'a Synt
     (binding.name.value == site.value && binding.arguments.is_empty()).then_some(function)
 }
 
+/// Classify resolved declarations, including aliases. A prelude template
+/// with a different contract must still use ordinary template expansion.
+fn layout_providers() -> &'static BTreeMap<Span, &'static str> {
+    static PROVIDERS: std::sync::OnceLock<BTreeMap<Span, &'static str>> =
+        std::sync::OnceLock::new();
+    PROVIDERS.get_or_init(|| {
+        let mut providers = BTreeMap::new();
+        for module in crate::builtins::stdlib_modules() {
+            let file = &module.file;
+            for &id in &file.ast.items {
+                if let StmtKind::Macro(definition) = &file.ast.stmt(id).value.kind
+                    && parameter(file, definition).is_some()
+                {
+                    providers.insert(definition.name.span, module.import_key);
+                }
+            }
+        }
+        providers
+    })
+}
+
+pub(crate) fn is_prelude_layout(name: &str) -> bool {
+    imports::prelude_macros()
+        .get(name)
+        .is_some_and(|span| layout_providers().contains_key(span))
+}
+
+pub fn prelude_layout_module() -> Result<&'static str, Diagnostic> {
+    let prelude = imports::prelude_macros();
+    let mut providers = layout_providers()
+        .iter()
+        .filter(|(site, _)| prelude.values().any(|span| span == *site));
+    let Some((_, &module)) = providers.next() else {
+        return Err(Diagnostic::error(
+            Code::E0202,
+            Span::default(),
+            "missing standard layout declaration",
+        ));
+    };
+    if let Some((&site, _)) = providers.next() {
+        return Err(Diagnostic::error(
+            Code::E0203,
+            site,
+            "multiple default layout declarations in the prelude",
+        ));
+    }
+    Ok(module)
+}
+
 impl File {
     fn imports_prelude_name(&self) -> bool {
         use lang_syntax::syntax::ImportTarget;
@@ -150,8 +199,15 @@ impl File {
                 .statements()
                 .any(|statement| match &statement.value.kind {
                     StmtKind::Macro(definition) => parameter(self, definition).is_some(),
-                    StmtKind::Import(import) => matches!(import.file.as_deref(),
-                Some([root, module]) if root.value == "std" && module.value == "bit_layout"),
+                    StmtKind::Import(import) => {
+                        let Some([root, module]) = import.file.as_deref() else {
+                            return false;
+                        };
+                        root.value == "std"
+                            && layout_providers().values().any(|path| {
+                                path.strip_prefix("std/") == Some(module.value.as_str())
+                            })
+                    }
                     _ => false,
                 })
     }
@@ -269,8 +325,9 @@ impl Program {
     /// The default layout is itself a library declaration. The compiler
     /// selects its public entry, not a hard-coded meta-function name.
     pub fn standard_layout(&self) -> Result<LayoutDeclaration, Diagnostic> {
+        let provider = prelude_layout_module()?;
         for (module, scope) in self.module_scopes() {
-            if module != Path::new("std/bit_layout") {
+            if module != Path::new(provider) {
                 continue;
             }
             let file = self.file(self.scope_file(scope)).original();

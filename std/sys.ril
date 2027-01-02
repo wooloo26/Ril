@@ -8,7 +8,7 @@ use std/platform
 
 -- Power-of-two byte alignment between `1` and `4096`.
 pub type fn PowerOfTwo<n: int> -> bool {
-    in(n, 1..=4096) && macro(Macro::binary(Macro::BitAnd, n, (n - 1))) == 0
+    in(n, 1..=4096) && macro(bits { integer and {n} {(n - 1)} }) == 0
 }
 
 -- Memory layout attribute configuring C-ABI field order (`c`), packing (`packed`), and minimum alignment (`align`).
@@ -679,7 +679,7 @@ pub sub Mmio {
 
     -- Natural alignment predicate for flat type `T`.
     pub type fn Aligned<address: int, T |> Meta::Flat> -> bool {
-        macro(Macro::binary(Macro::BitAnd, address, (Meta::align_of(<T>) - 1))) == 0
+        macro(bits { integer and {address} {(Meta::align_of(<T>) - 1)} }) == 0
     }
 
     -- Performs a volatile load of register type `T` from naturally aligned `address`.

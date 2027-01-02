@@ -110,8 +110,7 @@ pub(super) fn sites(file: &File) -> Result<Vec<Site<'_>>, Diagnostic> {
             MacroExpression::FunctionBody { path, .. } => path,
             _ => continue,
         };
-        // The closed binary builder also works before static library
-        // functions can run. Its two operands stay ordinary Ril expressions.
+        // The checked builder takes two ordinary strict expressions.
         if let MacroExpression::Call(call) = node.as_ref()
             && matches!(path.segments.as_slice(), [module, name] if module.name.value == "Macro" && name.name.value == "binary")
         {
@@ -166,7 +165,7 @@ pub(super) fn sites(file: &File) -> Result<Vec<Site<'_>>, Diagnostic> {
         };
         if planner.is_none()
             && !matches!(path.segments.as_slice(), [segment]
-                if super::imports::prelude_macros().contains_key(&segment.name.value)
+                if crate::domain::is_prelude_layout(&segment.name.value)
                     && !shadows_default(file, segment.name.span, &segment.name.value))
         {
             continue;
@@ -887,12 +886,6 @@ pub(crate) fn expand(file: &mut File, target: CompileTarget) -> Result<(), Diagn
     );
     file.layout_probes = pending;
     result
-}
-
-/// The embedded graph must load before its own static functions can be called.
-/// Closed expression builders rely only on the regular syntax tree.
-pub(crate) fn expand_embedded(file: &mut File) -> Result<(), Diagnostic> {
-    expand_with(file, None, None)
 }
 
 fn expand_with(

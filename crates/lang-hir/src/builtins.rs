@@ -2471,7 +2471,7 @@ fn render_diagnostic(source: &SourceFile, diag: &Diagnostic) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-fn parse_embedded(path_str: &str, text: &str) -> File {
+pub(super) fn parse_embedded(path_str: &str, text: &str) -> File {
     let path = Path::new(path_str);
     let id = FileId::from_path(path);
     let source = SourceFile::from_bytes(id, path.into(), text.as_bytes())
@@ -2488,17 +2488,11 @@ fn parse_embedded(path_str: &str, text: &str) -> File {
             render_diagnostic(&source, &error)
         )
     });
-    let mut file = File::new(source, FileKind::Module, ast, tokens);
-    if let Err(mut error) = crate::expansion::domain::expand_embedded(&mut file) {
-        file.project_diagnostic(&mut error);
-        lang_source::ice!(
-            "invalid embedded layout {path_str}:\n{}",
-            render_diagnostic(file.original().source(), &error)
-        );
-    }
-    file
+    File::new(source, FileKind::Module, ast, tokens)
 }
 
+/// The catalog contains syntax only. Resolving a prelude import while
+/// expanding a body must never re-enter this initializer.
 pub(super) fn stdlib_modules() -> &'static [StdModule] {
     static MODULES: OnceLock<Vec<StdModule>> = OnceLock::new();
     MODULES.get_or_init(|| {
@@ -2556,11 +2550,11 @@ pub(super) fn std_type_for(module_name: &str, name: &str) -> Option<StdType> {
         .map(|spec| spec.std_type)
 }
 
-fn registered_module_file(module_name: &str) -> Option<&'static File> {
+fn registered_module_file<'a>(library: &'a crate::Library, module_name: &str) -> Option<&'a File> {
     stdlib_modules()
         .iter()
         .find(|m| m.module_name == module_name)
-        .map(|m| &m.file)
+        .map(|m| library.module(m))
 }
 
 fn signature(
@@ -2592,6 +2586,7 @@ fn signature(
 }
 
 pub(super) fn registered_type(
+    library: &crate::Library,
     file: &File,
     is_embedded: bool,
     module_name: &'static str,
@@ -2609,7 +2604,7 @@ pub(super) fn registered_type(
     if is_embedded {
         return Some(Ok(registration));
     }
-    let (registered, items) = find_registered_module_items(module_name)?;
+    let (registered, items) = find_registered_module_items(library, module_name)?;
     let (node, expected) = items.iter().find_map(|&item| {
         let node = registered.ast.stmt(item);
         match &node.value.kind {
@@ -2633,10 +2628,13 @@ pub(super) fn registered_type(
     Some(Ok(registration))
 }
 
-fn find_registered_module_items(module_name: &str) -> Option<(&'static File, &'static [StmtId])> {
+fn find_registered_module_items<'a>(
+    library: &'a crate::Library,
+    module_name: &str,
+) -> Option<(&'a File, &'a [StmtId])> {
     let mut parts = module_name.split("::");
     let root_module = parts.next()?;
-    let registered = registered_module_file(root_module)?;
+    let registered = registered_module_file(library, root_module)?;
     let mut items = registered.ast.items.as_slice();
     for sub in parts {
         items = items
@@ -2671,6 +2669,7 @@ pub(super) fn sub_module(parent: &'static str, sub: &str) -> Option<&'static str
 }
 
 pub(super) fn bodyless(
+    library: &crate::Library,
     file: &File,
     is_embedded: bool,
     module_name: &'static str,
@@ -2684,7 +2683,7 @@ pub(super) fn bodyless(
     if is_embedded {
         return Ok(spec.phase);
     }
-    let Some((registered, items)) = find_registered_module_items(module_name) else {
+    let Some((registered, items)) = find_registered_module_items(library, module_name) else {
         return Err(missing_body(function.name.span));
     };
     let Some((node, expected)) = items.iter().find_map(|&item| {
@@ -2737,7 +2736,14 @@ mod tests {
         let source = "pub fn read(word: int) -> int {
     macro(Macro::binary(Macro::BitXor, macro(Macro::binary(Macro::ShiftRight, word, 1)), 0xff))
 }";
-        let file = parse_embedded("std/probe.ril", source);
+        let mut file = parse_embedded("std/probe.ril", source);
+        assert!(
+            file.ast
+                .expressions()
+                .any(|node| matches!(node.value, Expr::Macro(_)))
+        );
+        crate::expansion::domain::expand(&mut file, lang_source::target::CompileTarget::Native)
+            .expect("closed builder");
         assert_eq!(file.original().source_text(), source);
         assert!(
             !file
@@ -2762,7 +2768,10 @@ mod tests {
 
         let mut limited = file.original().clone();
         limited.set_expansion_budget(Some(1));
-        let rejected = crate::expansion::domain::expand_embedded(&mut limited);
+        let rejected = crate::expansion::domain::expand(
+            &mut limited,
+            lang_source::target::CompileTarget::Native,
+        );
         assert!(matches!(rejected, Err(error) if error.code == Some(Code::E0811)));
     }
 

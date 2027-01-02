@@ -1812,7 +1812,7 @@ mod stdlib_verification_tests {
                 .unwrap_or_else(|e| panic!("parse failed: {e}"));
         let file = lang_hir::File::new(source, lang_syntax::parser::FileKind::Module, ast, tokens);
         let hir =
-            lang_hir::lower(vec![file], id).unwrap_or_else(|e| panic!("hir lower failed: {e:?}"));
+            lang_ty::lower(vec![file], id).unwrap_or_else(|e| panic!("hir lower failed: {e:?}"));
         let typed = lang_ty::check_full_stdlib(hir, None)
             .unwrap_or_else(|e| panic!("stdlib typecheck failed: {e:?}"));
         let (_analysis, diags) = analyze_with_mode_impl(
@@ -1838,7 +1838,7 @@ mod stdlib_verification_tests {
                 .unwrap_or_else(|e| panic!("parse failed: {e}"));
         let file = lang_hir::File::new(source, lang_syntax::parser::FileKind::Module, ast, tokens);
         let hir =
-            lang_hir::lower(vec![file], id).unwrap_or_else(|e| panic!("hir lower failed: {e:?}"));
+            lang_ty::lower(vec![file], id).unwrap_or_else(|e| panic!("hir lower failed: {e:?}"));
         assert!(
             !hir.is_embedded_stdlib_file(id),
             "on-disk std/math.ril must not be treated as embedded"
@@ -1863,7 +1863,7 @@ mod stdlib_verification_tests {
                 .unwrap_or_else(|e| panic!("parse failed: {e}"));
         let file = lang_hir::File::new(source, lang_syntax::parser::FileKind::Module, ast, tokens);
         let hir =
-            lang_hir::lower(vec![file], id).unwrap_or_else(|e| panic!("hir lower failed: {e:?}"));
+            lang_ty::lower(vec![file], id).unwrap_or_else(|e| panic!("hir lower failed: {e:?}"));
         let typed = match lang_ty::check(hir, None) {
             Ok(t) => t,
             Err(ds) => return ds,
@@ -2050,7 +2050,7 @@ mod stdlib_verification_tests {
                 .unwrap_or_else(|e| panic!("parse failed: {e}"));
         let file = lang_hir::File::new(source, lang_syntax::parser::FileKind::Module, ast, tokens);
         let hir =
-            lang_hir::lower(vec![file], id).unwrap_or_else(|e| panic!("hir lower failed: {e:?}"));
+            lang_ty::lower(vec![file], id).unwrap_or_else(|e| panic!("hir lower failed: {e:?}"));
         let typed = lang_ty::check(hir, None).unwrap_or_else(|e| panic!("typecheck failed: {e:?}"));
         let (analysis, diags) = analyze_with_mode_impl(
             &typed,
@@ -2142,7 +2142,7 @@ mod stdlib_verification_tests {
                 .unwrap_or_else(|e| panic!("parse failed: {e}"));
         let file = lang_hir::File::new(source, lang_syntax::parser::FileKind::Module, ast, tokens);
         let hir =
-            lang_hir::lower(vec![file], id).unwrap_or_else(|e| panic!("hir lower failed: {e:?}"));
+            lang_ty::lower(vec![file], id).unwrap_or_else(|e| panic!("hir lower failed: {e:?}"));
         let typed = lang_ty::check(hir, None).unwrap_or_else(|e| panic!("typecheck failed: {e:?}"));
         let (analysis, diags) = analyze_with_mode_impl(
             &typed,

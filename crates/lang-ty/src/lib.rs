@@ -1,6 +1,13 @@
 #![forbid(unsafe_code)]
 
 pub mod bit_layout;
+mod expansion;
+mod library;
+pub use expansion::prepare_expansions;
+pub use library::{
+    lower, lower_for_target, lower_partial, lower_partial_for_target, lower_partial_with_packages,
+    lower_with_packages,
+};
 mod captures;
 mod check;
 mod coverage;

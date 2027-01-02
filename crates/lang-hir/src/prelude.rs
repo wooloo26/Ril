@@ -37,7 +37,7 @@ impl Program {
                 if self.scope(self.prelude).file != FileId::BUILTIN {
                     continue;
                 }
-                let file = module.file.clone();
+                let file = self.library.module(module).clone();
                 let id = file.id;
                 let items = file.ast.items.clone();
                 self.stdlib_files.insert(id);
@@ -52,7 +52,7 @@ impl Program {
             if self.modules.contains_key(&key) {
                 continue;
             }
-            let file = module.file.clone();
+            let file = self.library.module(module).clone();
             let id = file.id;
             let items = file.ast.items.clone();
             let scope = self.new_scope(id, "std".into(), None, Visibility::Public);

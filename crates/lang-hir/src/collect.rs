@@ -6,7 +6,6 @@ use std::{
 use lang_source::{
     diag::{Code, Diagnostic},
     span::{FileId, Span},
-    target::CompileTarget,
 };
 use lang_syntax::{
     lexer::{Word, word_kind},
@@ -15,68 +14,17 @@ use lang_syntax::{
 };
 
 use crate::{
-    DeclFnInfo, DefinitionId, DefinitionKind, Entry, File, Program, ScopeId, Target, builtins, walk,
+    DeclFnInfo, DefinitionId, DefinitionKind, Entry, File, Library, Program, ScopeId, Target,
+    builtins, walk,
 };
 
-pub fn lower(files: Vec<File>, entry: FileId) -> Result<Program, Vec<Diagnostic>> {
-    lower_for_target(files, entry, CompileTarget::Native)
-}
-
-pub fn lower_for_target(
+pub(super) fn initial_program(
     files: Vec<File>,
     entry: FileId,
-    target: CompileTarget,
-) -> Result<Program, Vec<Diagnostic>> {
-    lower_with_packages(files, entry, target, BTreeMap::new(), BTreeMap::new())
-}
-
-pub fn lower_with_packages(
-    files: Vec<File>,
-    entry: FileId,
-    target: CompileTarget,
     package_names: BTreeMap<String, String>,
     dep_mounts: BTreeMap<(String, String), String>,
-) -> Result<Program, Vec<Diagnostic>> {
-    let (program, errors) = lower_impl(files, entry, target, package_names, dep_mounts, false);
-    if errors.is_empty() {
-        Ok(program)
-    } else {
-        Err(errors)
-    }
-}
-
-/// Lowering variant for IDE/LSP use that always returns the partially resolved
-/// `Program` alongside any HIR diagnostics.
-pub fn lower_partial(files: Vec<File>, entry: FileId) -> (Program, Vec<Diagnostic>) {
-    lower_partial_for_target(files, entry, CompileTarget::Native)
-}
-
-pub fn lower_partial_for_target(
-    files: Vec<File>,
-    entry: FileId,
-    target: CompileTarget,
-) -> (Program, Vec<Diagnostic>) {
-    lower_partial_with_packages(files, entry, target, BTreeMap::new(), BTreeMap::new())
-}
-
-pub fn lower_partial_with_packages(
-    files: Vec<File>,
-    entry: FileId,
-    target: CompileTarget,
-    package_names: BTreeMap<String, String>,
-    dep_mounts: BTreeMap<(String, String), String>,
-) -> (Program, Vec<Diagnostic>) {
-    lower_impl(files, entry, target, package_names, dep_mounts, true)
-}
-
-fn lower_impl(
-    files: Vec<File>,
-    entry: FileId,
-    target: CompileTarget,
-    package_names: BTreeMap<String, String>,
-    dep_mounts: BTreeMap<(String, String), String>,
-    partial: bool,
-) -> (Program, Vec<Diagnostic>) {
+    library: Library,
+) -> Program {
     let mut program = Program {
         files: files.into_iter().map(|file| (file.id.0, file)).collect(),
         modules: BTreeMap::new(),
@@ -102,7 +50,8 @@ fn lower_impl(
         decl_fns: HashMap::new(),
         where_fn_siblings: HashMap::new(),
         shadowed_declarations: Vec::new(),
-        target,
+        target: library.target(),
+        library,
         target_triple: None,
         entry,
         prelude: ScopeId(0),
@@ -111,6 +60,11 @@ fn lower_impl(
         dep_mounts,
     };
     program.init_prelude();
+    program
+}
+
+pub(super) fn expand_sources(program: &mut Program) -> Vec<Diagnostic> {
+    let target = program.target;
     let mut expansion_errors = Vec::new();
     for id in program.files.keys().copied().collect::<Vec<_>>() {
         let Some(mut expanded) = program.files.get(&id).cloned() else {
@@ -122,7 +76,7 @@ fn lower_impl(
             continue;
         }
         match super::expansion::domain::expand(&mut expanded, target)
-            .and_then(|()| super::expansion::expand(&mut expanded, &program))
+            .and_then(|()| super::expansion::expand(&mut expanded, program))
         {
             Ok(()) => {
                 // The provisional checker belongs only to expansion.
@@ -151,6 +105,14 @@ fn lower_impl(
             }
         }
     }
+    expansion_errors
+}
+
+pub(super) fn finish(
+    mut program: Program,
+    partial: bool,
+    expansion_errors: Vec<Diagnostic>,
+) -> (Program, Vec<Diagnostic>) {
     let units: Vec<_> = program
         .files()
         .map(|file| {
@@ -426,6 +388,7 @@ impl Program {
                             let registered =
                                 if let Some(prim_mod) = self.scope(scope).primitive_module {
                                     builtins::bodyless(
+                                        &self.library,
                                         self.file(file),
                                         self.is_embedded_stdlib_file(file),
                                         prim_mod,
@@ -450,6 +413,7 @@ impl Program {
                 StmtKind::Type(decl) => {
                     let registration = if let Some(prim_mod) = self.scope(scope).primitive_module {
                         builtins::registered_type(
+                            &self.library,
                             self.file(file),
                             self.is_embedded_stdlib_file(file),
                             prim_mod,

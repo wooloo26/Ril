@@ -3,15 +3,13 @@
 //! request its own layout environment.
 use std::{collections::BTreeSet, sync::Arc};
 
-use lang_hir::{File, domain::LayoutDeclaration};
-use lang_session::VirtualPackage;
+use crate::{TypedProgram, bit_layout};
+use lang_hir::{File, Program, domain::LayoutDeclaration};
 use lang_source::{
     diag::{Code, Diagnostic},
-    span::{FileId, Span},
+    span::Span,
+    target::CompileTarget,
 };
-use lang_ty::{TypedProgram, bit_layout};
-
-use super::{build_imported_tables, domain_inputs::Context};
 
 fn check_signature(
     program: &TypedProgram,
@@ -92,46 +90,37 @@ fn at_invocation(errors: Vec<Diagnostic>, invocation: Span, declaration: Span) -
 }
 
 pub(super) fn prepare(
-    package: &VirtualPackage,
-    entry: FileId,
     files: &mut [File],
-    context: &Context<'_>,
+    target: CompileTarget,
+    budget: Option<u64>,
+    lower: impl FnOnce(Vec<File>) -> Program,
+    check: impl FnOnce(Program) -> TypedProgram,
 ) -> Vec<Diagnostic> {
     if !files.iter().any(File::declares_layouts) {
         return Vec::new();
     }
-    let (mut program, _) = lang_hir::lower_partial_with_packages(
-        files.to_vec(),
-        entry,
-        package.target,
-        context.package_names.clone(),
-        package.dep_mounts.clone(),
-    );
-    program.target_triple = package.triple.clone();
-    program.set_resource_context(context.resources.clone());
-    let imports = build_imported_tables(
-        &program,
-        context.imports,
-        context.must_consume,
-        context.must_consume_params,
-        context.type_meta,
-    );
-    let (typed, _) = lang_ty::check_partial_with_imports(program, package.budget, imports);
-    let program = Arc::new(typed);
-    let standard = match program.hir.standard_layout() {
+    // A glob may shadow a prelude macro without importing any planners.
+    // Resolve the scopes first and only check signatures for real bindings.
+    let hir = lower(files.to_vec());
+    let mut diagnostics = Vec::new();
+    let mut pending = Vec::new();
+    for file in files {
+        match hir.layout_declarations(file) {
+            Ok(bindings) if !bindings.is_empty() => pending.push((file, bindings)),
+            Ok(_) => {}
+            Err(error) => diagnostics.push(error),
+        }
+    }
+    if pending.is_empty() {
+        return diagnostics;
+    }
+    let standard = match hir.standard_layout() {
         Ok(declaration) => declaration,
         Err(error) => return vec![error],
     };
-    let mut diagnostics = Vec::new();
+    let program = Arc::new(check(hir));
     let mut reported = BTreeSet::new();
-    for file in files {
-        let bindings = match program.hir.layout_declarations(file) {
-            Ok(bindings) => bindings,
-            Err(error) => {
-                diagnostics.push(error);
-                continue;
-            }
-        };
+    for (file, bindings) in pending {
         for (name, declaration) in bindings {
             let checked = declaration.and_then(|declaration| {
                 check_signature(&program, standard, declaration)?;
@@ -143,9 +132,13 @@ pub(super) fn prepare(
                         diagnostics.push(error);
                     }
                 }
-                Ok(declaration) if program.hir.is_embedded_stdlib_file(declaration.caller.file) => {
-                    let target = package.target;
-                    let budget = package.budget;
+                Ok(declaration)
+                    if declaration.caller == standard.caller
+                        && program
+                            .hir
+                            .file(declaration.caller.file)
+                            .from_embedded_catalog() =>
+                {
                     file.bind_layout(name, move |source, span, inputs, nodes| {
                         bit_layout::build_plan(
                             source,

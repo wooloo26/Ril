@@ -27,9 +27,9 @@ use lang_ty::{self as ty, TypedProgram};
 
 #[cfg(feature = "native")]
 pub mod c;
-mod declared_layouts;
 pub mod doc;
 mod domain_inputs;
+mod expansion_diagnostics;
 #[cfg(feature = "native")]
 mod ffi_c;
 #[cfg(feature = "native")]
@@ -45,7 +45,6 @@ mod native;
 mod package;
 #[cfg(feature = "native")]
 pub mod py;
-mod template_constraints;
 #[cfg(feature = "native")]
 pub mod test_runner;
 
@@ -600,7 +599,7 @@ impl Compiler {
             input.set_expansion_budget(pkg.budget);
         }
         let contracts = domain_inputs::resolve(pkg, entry, &mut parsed, (&prepared).into());
-        let (mut hir_prog, hir_diags) = hir::lower_partial_with_packages(
+        let (mut hir_prog, hir_diags) = lang_ty::lower_partial_with_packages(
             parsed,
             entry,
             pkg.target,
@@ -608,7 +607,7 @@ impl Compiler {
             pkg.dep_mounts.clone(),
         );
         hir_prog.target_triple = pkg.triple.clone();
-        template_constraints::merge_expansion_errors(&mut diagnostics, contracts, hir_diags);
+        expansion_diagnostics::merge_expansion_errors(&mut diagnostics, contracts, hir_diags);
         if stage == Stage::Hir {
             return PartialAnalysis {
                 sources,
@@ -629,7 +628,7 @@ impl Compiler {
         );
         let (typed, type_diags) =
             ty::check_partial_with_imports(hir_prog, pkg.budget, imported_tables);
-        template_constraints::merge_type_errors(&typed.hir, &mut diagnostics, type_diags);
+        expansion_diagnostics::merge_type_errors(&typed.hir, &mut diagnostics, type_diags);
         PartialAnalysis {
             sources,
             typed: Some(Arc::new(typed)),
@@ -753,7 +752,7 @@ impl Compiler {
             input.set_expansion_budget(pkg.budget);
         }
         let contracts = domain_inputs::resolve(pkg, entry, &mut parsed, (&prepared).into());
-        let (mut hir_prog, hir_diags) = hir::lower_partial_with_packages(
+        let (mut hir_prog, hir_diags) = lang_ty::lower_partial_with_packages(
             parsed,
             entry,
             pkg.target,
@@ -762,7 +761,7 @@ impl Compiler {
         );
         hir_prog.target_triple = pkg.triple.clone();
         let had_hir_errors = !hir_diags.is_empty();
-        template_constraints::merge_expansion_errors(&mut diagnostics, contracts, hir_diags);
+        expansion_diagnostics::merge_expansion_errors(&mut diagnostics, contracts, hir_diags);
         hir_prog.set_resource_context(resources);
         let imported_tables = build_imported_tables(
             &hir_prog,
@@ -774,7 +773,7 @@ impl Compiler {
         let (typed, type_diags) =
             ty::check_partial_with_imports(hir_prog, pkg.budget, imported_tables);
         let had_type_errors = !type_diags.is_empty();
-        template_constraints::merge_type_errors(&typed.hir, &mut diagnostics, type_diags);
+        expansion_diagnostics::merge_type_errors(&typed.hir, &mut diagnostics, type_diags);
         let mut imported_access = access::ImportedAccess::default();
         if !imports.is_empty() {
             let mut imports = imports;
@@ -1541,7 +1540,7 @@ fn run_frontend_full(
     if !layout_diagnostics.is_empty() {
         return Err(layout_diagnostics);
     }
-    let mut program = hir::lower_with_packages(
+    let mut program = lang_ty::lower_with_packages(
         parsed,
         entry,
         pkg.target,

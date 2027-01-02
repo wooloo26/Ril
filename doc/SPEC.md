@@ -491,7 +491,9 @@ An adaptive planner can return `BitLayout::Computation` and use `BitLayout::Comp
 
 `BitLayout::Token::Inputs(first, end)` describes consecutive strict input slots in source order. A planner can recover the individual tokens with `BitLayout::individual_inputs`. The `ReduceInputs` constructor accepts an associative bit operation and a half-open slot range containing at least two inputs. The host checks the indices and charges every operand and operator to the static budget before building a balanced tree.
 
-`macro(Macro::binary(Macro::BitAnd, left, right))` applies a checked primitive directly. Both operands are ordinary strict expressions and all integer and shift constraints apply. The standard library can use this form during bootstrap before calling a Ril planner.
+`macro(Macro::binary(Macro::BitAnd, left, right))` applies a checked primitive directly. Both operands are ordinary strict expressions and all integer and shift constraints apply. The standard library itself uses `bits` for integer operations.
+
+Embedded modules use the same template and layout expansion rules as packages. The compiler resolves declarations first, then prepares the dependencies of each requested static function. Ordinary recursive calls are allowed. A compile-time expansion that requires its own unfinished result fails with `E0811`. The library has its own static budget. Each caller pays for its own expansions.
 
 **Syntax observations.** A quoted input `part: quote<T>` exposes `part.view`. Use `quote(value).view` for a strict binding. The read-only projections `.source`, `.span` and `.shape` correspond to `Meta::source`, `Meta::span` and `Meta::shape` in static template calculations. Source preserves the original spelling. Spans use half-open byte offsets `start` and `end` and one-based `line` and `column`. A shape exposes `kind`, `operator` and observable `children`. Children carry no execution permission. Forwarding an unchanged input through another template preserves its origin. A new expression or a user-defined alias has its own source.
 

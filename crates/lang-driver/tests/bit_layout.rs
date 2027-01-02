@@ -410,7 +410,7 @@ pub fn invert(value: int) -> int { macro(complement(value)) }
     let mut file = lang_hir::File::new(source, FileKind::Module, syntax, tokens);
     file.set_domain_planner(build_plan);
     let program =
-        lang_hir::lower(vec![file], FileId(421)).map_err(|errors| format!("{errors:?}"))?;
+        lang_ty::lower(vec![file], FileId(421)).map_err(|errors| format!("{errors:?}"))?;
     let typed = lang_ty::check(program, None).map_err(|errors| format!("{errors:?}"))?;
     let expanded = typed.hir.file(typed.hir.entry);
     assert!(

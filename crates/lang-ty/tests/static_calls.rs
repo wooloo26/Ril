@@ -20,7 +20,7 @@ fn check(source: &str) -> Result<TypedProgram, String> {
     let syntax = parser::parse(&source, &tokens, FileKind::Module)
         .map_err(|diagnostic| diagnostic.message)?;
     let file = File::new(source, FileKind::Module, syntax, tokens);
-    let program = lang_hir::lower_for_target(vec![file], CALLER.file, CompileTarget::JsNode)
+    let program = lang_ty::lower_for_target(vec![file], CALLER.file, CompileTarget::JsNode)
         .map_err(|errors| format!("{errors:?}"))?;
     lang_ty::check(program, None).map_err(|errors| format!("{errors:?}"))
 }

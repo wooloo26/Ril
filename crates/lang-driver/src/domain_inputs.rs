@@ -8,7 +8,7 @@ use lang_access::iface::Export;
 use lang_hir::{File, Program};
 use lang_session::VirtualPackage;
 use lang_source::span::FileId;
-use lang_ty::{ImportedTypeMeta, TypedProgram, bit_layout};
+use lang_ty::{ImportedTypeMeta, TypedProgram};
 
 use super::{PreparedInputs, build_imported_tables};
 
@@ -40,18 +40,13 @@ pub(super) fn resolve(
     files: &mut [File],
     context: Context<'_>,
 ) -> Vec<lang_source::diag::Diagnostic> {
-    let contracts = super::template_constraints::prepare(package, entry, files, &context);
-    if !contracts.is_empty() {
-        return contracts;
-    }
-    let diagnostics = super::declared_layouts::prepare(package, entry, files, &context);
-    bit_layout::prepare_inputs(
+    lang_ty::prepare_expansions(
         files,
         package.target,
+        package.budget,
         |temporary| lower(package, entry, temporary, &context),
         |program| check(package, program, &context),
-    );
-    diagnostics
+    )
 }
 
 fn lower(
@@ -62,7 +57,7 @@ fn lower(
 ) -> (Program, Vec<lang_source::diag::Diagnostic>) {
     // Call the lower layers directly. Re-entering the driver would probe
     // recursively and risk publishing a speculative program to its cache.
-    lang_hir::lower_partial_with_packages(
+    lang_ty::lower_partial_with_packages(
         temporary,
         entry,
         package.target,
@@ -71,7 +66,11 @@ fn lower(
     )
 }
 
-fn check(package: &VirtualPackage, mut program: Program, context: &Context<'_>) -> TypedProgram {
+fn check(
+    package: &VirtualPackage,
+    mut program: Program,
+    context: &Context<'_>,
+) -> (TypedProgram, Vec<lang_source::diag::Diagnostic>) {
     program.target_triple = package.triple.clone();
     program.set_resource_context(context.resources.clone());
     let imports = build_imported_tables(
@@ -81,18 +80,18 @@ fn check(package: &VirtualPackage, mut program: Program, context: &Context<'_>) 
         context.must_consume_params,
         context.type_meta,
     );
-    lang_ty::check_partial_with_imports(program, package.budget, imports).0
+    lang_ty::check_partial_with_imports(program, package.budget, imports)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bit_layout::InputWidth;
     use lang_session::Unit;
     use lang_syntax::{
         lexer,
         parser::{self, FileKind},
     };
+    use lang_ty::bit_layout::{self, InputWidth};
 
     fn inspect(source: &str) -> Result<Vec<InputWidth>, String> {
         let mut package = VirtualPackage::new(Unit::Lib);
@@ -122,7 +121,7 @@ mod tests {
         Ok(bit_layout::observe(
             &files,
             |temporary| lower(package, entry, temporary, &context),
-            |program| check(package, program, &context),
+            |program| check(package, program, &context).0,
         )
         .into_iter()
         .map(|observation| observation.value)
