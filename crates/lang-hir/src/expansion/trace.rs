@@ -4,6 +4,7 @@ use super::{CallSite, File, arguments, body, imports};
 use crate::Program;
 use lang_source::span::Span;
 use lang_syntax::{
+    lexer::Kind,
     macro_syntax::{InputKind, MacroParameterType},
     syntax::{Path, StmtKind},
 };
@@ -240,6 +241,78 @@ impl File {
                 }
             })
             .collect()
+    }
+
+    /// Renders a macro output span for inspection (`ril inspect --include expansions`),
+    /// omitting compiler-internal quotation/static type-check probe statements (`origin.probe`)
+    /// that `isolate_quotations` removes from the executable AST.
+    pub fn render_macro_output(&self, span: Span) -> String {
+        let text = self.source_text();
+        let tokens = self.tokens();
+        let mut out = String::new();
+        let mut prev_end: Option<usize> = None;
+        let mut i = tokens.partition_point(|tok| tok.span.start < span.start);
+        while let Some(&token) = tokens.get(i) {
+            if token.span.start >= span.end || token.span.end > span.end {
+                break;
+            }
+            if let Some(origin) = self.origins.get(i)
+                && origin.probe
+            {
+                let mut depth = 0usize;
+                while let Some(&probe_tok) = tokens.get(i) {
+                    if probe_tok.span.start >= span.end {
+                        break;
+                    }
+                    i += 1;
+                    match probe_tok.kind {
+                        Kind::LParen
+                        | Kind::LBracket
+                        | Kind::LBrace
+                        | Kind::DotLBrace
+                        | Kind::StringStart
+                        | Kind::InterpolationStart => depth += 1,
+                        Kind::RParen
+                        | Kind::RBracket
+                        | Kind::RBrace
+                        | Kind::StringEnd
+                        | Kind::InterpolationEnd => {
+                            depth = depth.saturating_sub(1);
+                        }
+                        Kind::Semi if depth == 0 => break,
+                        _ => {}
+                    }
+                }
+                prev_end = None;
+                continue;
+            }
+            if let Some(prev) = prev_end
+                && prev <= token.span.start
+                && let Some(gap) = text.get(prev..token.span.start)
+            {
+                out.push_str(gap);
+            } else if !out.is_empty()
+                && !out.ends_with([' ', '\n', '\t', '(', '[', '{'])
+                && !matches!(
+                    token.kind,
+                    Kind::Semi
+                        | Kind::Comma
+                        | Kind::RParen
+                        | Kind::RBracket
+                        | Kind::RBrace
+                        | Kind::Colon
+                        | Kind::Newline
+                )
+            {
+                out.push(' ');
+            }
+            if let Some(piece) = text.get(token.span.start..token.span.end) {
+                out.push_str(piece);
+            }
+            prev_end = Some(token.span.end);
+            i += 1;
+        }
+        out.trim().to_owned()
     }
 
     /// Include nested calls and keep generated coordinates separate from

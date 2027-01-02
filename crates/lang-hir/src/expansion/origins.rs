@@ -310,14 +310,27 @@ pub(super) struct Writer {
 
 impl Writer {
     pub(super) fn push(&mut self, kind: Kind, spelling: &str, tight: bool, origin: Origin) {
-        if !tight && !self.text.is_empty() && !self.text.ends_with('\n') && kind != Kind::Newline {
+        let needs_word_sep = self
+            .text
+            .as_bytes()
+            .last()
+            .zip(spelling.as_bytes().first())
+            .is_some_and(|(&prev, &next)| {
+                (prev.is_ascii_alphanumeric() || prev == b'_')
+                    && (next.is_ascii_alphanumeric() || next == b'_')
+            });
+        if (!tight || needs_word_sep)
+            && !self.text.is_empty()
+            && !self.text.ends_with('\n')
+            && kind != Kind::Newline
+        {
             self.text.push(' ');
         }
         let start = self.text.len();
         self.text.push_str(spelling);
         self.tokens.push(Token {
             kind,
-            tight_left: tight,
+            tight_left: tight && !needs_word_sep,
             span: Span::new(origin.authored.file, start, self.text.len()),
         });
         self.origins.push(origin);

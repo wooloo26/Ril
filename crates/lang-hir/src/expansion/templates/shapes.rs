@@ -286,9 +286,10 @@ impl Evaluator<'_> {
                     match check.expression(&generator.tree, generator.body, &mut captures)? {
                         Binding::Code(output) => output,
                         _ => {
+                            let err_span = generator.tree.expr(generator.body).span;
                             return Err(Diagnostic::error(
                                 Code::E0301,
-                                parameter.name.span,
+                                err_span,
                                 "a generator must return a template",
                             ));
                         }

@@ -22,6 +22,8 @@ pub use loader::{
     collect_ril_files_checked, detect_stdlib_file, discover_targets, is_stdlib_dir, load_package,
     load_package_with_paths,
 };
+#[cfg(test)]
+pub(crate) use manifest::ACCEPTED_SECTION_KEYS;
 pub use manifest::{
     CTargetConfig, JsTargetConfig, LintOptionsOverlay, NativeTargetConfig, PackageManifest,
     ProjectTargets, ResolvedWorkspace, TestManifestConfig, WorkspaceConfig, WorkspaceMember,

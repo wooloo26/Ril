@@ -1,4 +1,5 @@
 use std::{
+    io::Write as _,
     path::{Path, PathBuf},
     process::ExitCode,
 };
@@ -12,16 +13,8 @@ use crate::common::{
     resolve_incremental_dir, resolve_target_lint_config,
 };
 
-const FIX_AFTER_LONG_HELP: &str = "\
-Examples:
-  ril fix --diff .                      Preview auto-fixes without modifying files
-  ril fix --fmt .                       Apply safe fixes and format modified files
-  ril fix --only errors .               Apply compiler error fixes without lint rewrites
-  ril fix --only sigs .                 Synchronize function signatures only
-  ril fix --allow-api-change .          Also apply fixes that widen public signatures";
-
 #[derive(Args)]
-#[command(after_long_help = FIX_AFTER_LONG_HELP)]
+#[command(after_long_help = lang_driver::help_text::FIX_AFTER_LONG_HELP)]
 pub(crate) struct FixArgs {
     /// Files or package directories to fix (defaults to `[targets]` in `ril.toml` or `.`)
     pub(crate) paths: Vec<PathBuf>,
@@ -61,6 +54,9 @@ pub(crate) struct FixArgs {
     /// Format modified files after applying fixes
     #[arg(long)]
     pub(crate) fmt: bool,
+    /// Also fix package test targets (`src/*_test.ril` and `tests/*_test.ril`)
+    #[arg(long)]
+    pub(crate) tests: bool,
     /// Explicit `ril.toml` lint configuration file
     #[arg(long, value_name = "TOML")]
     pub(crate) config: Option<PathBuf>,
@@ -131,27 +127,13 @@ pub(crate) fn run(
     let compiler = compiler_for(false, OptLevel::None, cache_dir);
     let mut any_syntax_err = false;
     let mut any_failed = false;
-    for target in &prepared.targets {
-        let lint_cfg = match resolve_target_lint_config(
-            target,
-            prepared.explicit_cfg.as_ref(),
-            &prepared.parsed_overrides,
-        ) {
-            Ok(cfg) => cfg,
-            Err(code) => return Ok(code),
-        };
-
-        let report = lang_driver::fix::fix_package_files(
-            &compiler,
-            target,
-            args.unit.unwrap_or_else(|| infer_unit(target)),
-            &options,
-            &lint_cfg,
-        )?;
-
+    let emit_report = |report: &lang_driver::fix::FixReport,
+                       any_syntax_err: &mut bool,
+                       any_failed: &mut bool|
+     -> Result<(), String> {
         match args.message_format {
             MessageFormat::Json => {
-                let json = serde_json::to_string(&report).map_err(|e| e.to_string())?;
+                let json = serde_json::to_string(report).map_err(|e| e.to_string())?;
                 println!("{json}");
             }
             MessageFormat::Human | MessageFormat::Compact => {
@@ -160,8 +142,8 @@ pub(crate) fn run(
                     for err in &report.syntax_errors {
                         eprint!("{err}");
                     }
-                    any_syntax_err = true;
-                    continue;
+                    *any_syntax_err = true;
+                    return Ok(());
                 }
                 if args.diff {
                     for file in &report.modified_files {
@@ -170,6 +152,7 @@ pub(crate) fn run(
                             crate::common::unified_diff(&file.path, &file.original, &file.updated)
                         );
                     }
+                    let _ = std::io::stdout().flush();
                 }
                 if let Some(banner) = report.format_capability_banner() {
                     eprint!("{banner}");
@@ -206,17 +189,62 @@ pub(crate) fn run(
                     report.remaining_warnings.len()
                 );
                 for err in &report.remaining_errors {
-                    eprintln!("{err}");
+                    eprint!("{err}");
+                    if !err.ends_with('\n') {
+                        eprintln!();
+                    }
+                }
+                for warn in &report.remaining_warnings {
+                    eprint!("{warn}");
+                    if !warn.ends_with('\n') {
+                        eprintln!();
+                    }
                 }
             }
         }
-
         if !report.syntax_errors.is_empty() {
-            any_syntax_err = true;
+            *any_syntax_err = true;
         }
         if (args.check && !report.modified_files.is_empty()) || !report.remaining_errors.is_empty()
         {
-            any_failed = true;
+            *any_failed = true;
+        }
+        Ok(())
+    };
+    for target in &prepared.targets {
+        let lint_cfg = match resolve_target_lint_config(
+            target,
+            prepared.explicit_cfg.as_ref(),
+            &prepared.parsed_overrides,
+        ) {
+            Ok(cfg) => cfg,
+            Err(code) => return Ok(code),
+        };
+
+        let report = lang_driver::fix::fix_package_files(
+            &compiler,
+            target,
+            args.unit.unwrap_or_else(|| infer_unit(target)),
+            &options,
+            &lint_cfg,
+        )?;
+        emit_report(&report, &mut any_syntax_err, &mut any_failed)?;
+
+        if args.tests && target.is_dir() {
+            let test_targets = if target.join("ril.toml").is_file() {
+                lang_driver::discover_package_only_test_targets(target)?
+            } else {
+                lang_driver::discover_test_targets(target)?
+            };
+            for test_target in &test_targets {
+                let test_report = lang_driver::fix::fix_test_target_files(
+                    &compiler,
+                    test_target,
+                    &options,
+                    &lint_cfg,
+                )?;
+                emit_report(&test_report, &mut any_syntax_err, &mut any_failed)?;
+            }
         }
     }
     if any_syntax_err {

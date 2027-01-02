@@ -1,4 +1,6 @@
 -- Insertion-ordered map operations.
+-- Common syntax: empty literal `[:]`, checked lookup `m?[k]`, membership `in(k, ref m)`,
+-- insertion/overwrite `m[k] = v`, and direct iteration `per ref m as (k, v) { ... }`.
 
 use std/core::PopPost
 

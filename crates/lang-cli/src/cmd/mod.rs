@@ -9,4 +9,5 @@ pub(crate) mod lint;
 pub(crate) mod target;
 pub(crate) mod test;
 
-const NO_ATOMS: &str = "gc,alloc,io,ctl,block,panic,abort,diverge,all";
+const NO_ATOMS: &str = lang_source::target::NoProfile::CLI_ATOMS_CSV;
+const TARGET_VALUES: &str = lang_source::target::CompileTarget::CLI_VALUE_NAME;

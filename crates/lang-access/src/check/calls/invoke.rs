@@ -524,13 +524,16 @@ impl<'p> Analyzer<'p> {
                 let mut value = if is_non_writable_target {
                     let mut val =
                         self.prepare_argument(ctx, ledger, arg, value, node.span, Mode::Plain);
-                    for conflict in ledger.hold_conflicts(&val, Mode::Plain) {
-                        self.check_conflict(
+                    for (conflict, held_span) in ledger.hold_conflicts_with_span(&val, Mode::Plain)
+                    {
+                        self.check_conflict_with_guidance(
                             ctx,
                             conflict,
                             None,
                             node.span,
                             "argument authority overlaps an active handler hold",
+                            Some((held_span, "active handler hold starts here")),
+                            Some("narrow the `with` handler to a smaller block so it does not overlap this access"),
                         );
                     }
                     val.requires_new = false;
@@ -549,13 +552,17 @@ impl<'p> Analyzer<'p> {
                         mode => {
                             let value =
                                 self.prepare_argument(ctx, ledger, arg, value, node.span, mode);
-                            for conflict in ledger.hold_conflicts(&value, mode) {
-                                self.check_conflict(
+                            for (conflict, held_span) in
+                                ledger.hold_conflicts_with_span(&value, mode)
+                            {
+                                self.check_conflict_with_guidance(
                                     ctx,
                                     conflict,
                                     None,
                                     node.span,
                                     "argument authority overlaps an active handler hold",
+                                    Some((held_span, "active handler hold starts here")),
+                                    Some("narrow the `with` handler to a smaller block so it does not overlap this access"),
                                 );
                             }
                             value
@@ -1656,12 +1663,14 @@ impl<'p> Analyzer<'p> {
                         );
                     }
                     HoldKind::Handler => {
-                        self.check_conflict(
+                        self.check_conflict_with_guidance(
                             ctx,
                             conflict,
                             None,
                             argument_span,
                             "argument authority overlaps an active handler hold",
+                            Some((held_span, "active handler hold starts here")),
+                            Some("narrow the `with` handler to a smaller block so it does not overlap this access"),
                         );
                     }
                 }

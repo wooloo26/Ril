@@ -240,11 +240,15 @@ impl Diagnostic {
 
     #[must_use]
     pub fn with_help(mut self, help: impl Into<String>) -> Self {
+        self.push_help(help);
+        self
+    }
+
+    pub fn push_help(&mut self, help: impl Into<String>) {
         self.extra
             .get_or_insert_with(Box::default)
             .help
             .push(help.into());
-        self
     }
 
     pub fn render(&self, sources: &SourceMap, out: impl io::Write) -> io::Result<()> {
@@ -304,7 +308,14 @@ impl Diagnostic {
             let cache = SourceMapCache::new(sources);
             return report.finish().write(cache, out);
         }
-        writeln!(out, "{self}")
+        writeln!(out, "{self}")?;
+        for note in self.notes() {
+            writeln!(out, "  note: {note}")?;
+        }
+        for help in self.help() {
+            writeln!(out, "  help: {help}")?;
+        }
+        Ok(())
     }
 
     /// Serialize this diagnostic into a single-line JSON object suitable for `--message-format=json`.

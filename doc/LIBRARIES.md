@@ -8,7 +8,7 @@ Keep `std` small and acyclic. It provides language primitives, general-purpose v
 
 Use a `sub` for operations sharing a representation or contract. Keep optional dependencies in separate modules. Register new standard modules in [the embedded source list](../crates/lang-std-embed/src/lib.rs) and update [primitive bindings](../crates/lang-hir/src/builtins.rs) when needed.
 
-A package named `p` starts at `src/p.ril`. Omit `[package].entry` for libraries. Put siblings in `src/item.ril` or `src/item/item.ril`. Import the root with `use pkg as P`. Re-export selected public names explicitly. Keep internal files package-private.
+A package named `p` starts at `src/p.ril`. Omit `[package].entry` for libraries. Put siblings in `src/item.ril` or `src/item/item.ril`. Inside `src/` (including whitebox `src/*_test.ril`), import the package root with `use pkg as P`; in external blackbox `tests/*_test.ril`, import the package by its manifest name (`use p as P`). Re-export selected public names explicitly. Keep internal files package-private.
 
 ## Public APIs
 

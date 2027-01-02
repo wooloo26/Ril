@@ -1355,23 +1355,40 @@ fn analyze_with_mode_inner(
             if is_borrowed_only(callee_id, param_id, &arg_modes) {
                 continue;
             }
+            let type_note = format!(
+                "must-consume type `{}` instantiated for generic parameter `{}`",
+                concrete.display(&program.hir),
+                param.name.value
+            );
             if summary.forbids_linear_dup.contains(&idx) {
-                analyzer.error(
-                    Code::E0553,
-                    call_span,
-                    "cannot instantiate generic parameter with must-consume type where value may be duplicated or projected",
+                analyzer.error_diag(
+                    Diagnostic::error(
+                        Code::E0553,
+                        call_span,
+                        "cannot instantiate generic parameter with must-consume type where value may be duplicated or projected",
+                    )
+                    .with_note(type_note),
                 );
             } else if summary.forbids_linear_drop.contains(&idx) {
-                analyzer.error(
-                    Code::E0625,
-                    call_span,
-                    "cannot instantiate generic parameter with must-consume type where value may go unconsumed",
+                analyzer.error_diag(
+                    Diagnostic::error(
+                        Code::E0625,
+                        call_span,
+                        "cannot instantiate generic parameter with must-consume type where value may go unconsumed",
+                    )
+                    .with_note(type_note)
+                    .with_help(
+                        "handle the value with an explicit `match` so every path consumes the linear value",
+                    ),
                 );
             } else if summary.forbids_linear_suspend.contains(&idx) {
-                analyzer.error(
-                    Code::E0625,
-                    call_span,
-                    "cannot instantiate generic parameter with must-consume type held across unhandled ctl",
+                analyzer.error_diag(
+                    Diagnostic::error(
+                        Code::E0625,
+                        call_span,
+                        "cannot instantiate generic parameter with must-consume type held across unhandled ctl",
+                    )
+                    .with_note(type_note),
                 );
             }
         }

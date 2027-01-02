@@ -4,6 +4,8 @@
 //! to synthesize validating boundary guards, transactional `mut` rollback, `*.decl.d.ts` / `*.decl.h`
 //! contract headers, and TypeScript `.d.ts` declarations.
 
+use std::fmt;
+
 use serde::{Deserialize, Serialize};
 
 use super::FunctionId;
@@ -142,6 +144,95 @@ pub enum FfiSchema {
         name: String,
     },
     Any,
+}
+
+impl fmt::Display for FfiSchema {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unit => f.write_str("()"),
+            Self::Bool => f.write_str("bool"),
+            Self::Int { min, max, .. } => match (min, max) {
+                (Some(lo), Some(hi)) => write!(f, "{lo}..={hi}"),
+                (Some(lo), None) => write!(f, "{lo}.."),
+                (None, Some(hi)) => write!(f, "..={hi}"),
+                (None, None) => f.write_str("int"),
+            },
+            Self::F32 { .. } => f.write_str("f32"),
+            Self::F64 { .. } => f.write_str("f64"),
+            Self::Str => f.write_str("str"),
+            Self::Bytes => f.write_str("bytes"),
+            Self::Buffer { elem } => write!(f, "Sys::Buffer<{elem}>"),
+            Self::Handle { name } | Self::Sum { name, .. } | Self::Opaque { name } => {
+                f.write_str(name)
+            }
+            Self::OwnedHandle { tag } => write!(f, "Ffi::OwnedHandle<{tag}>"),
+            Self::Option { inner, .. } => write!(f, "?{inner}"),
+            Self::Result { ok, err, .. } => write!(f, "!<{ok}, {err}>"),
+            Self::Array {
+                elem, fixed_len, ..
+            } => match fixed_len {
+                Some(n) => write!(f, "[{n}]{elem}"),
+                None => write!(f, "[]{elem}"),
+            },
+            Self::Tuple(items) => {
+                f.write_str("(")?;
+                for (i, item) in items.iter().enumerate() {
+                    if i > 0 {
+                        f.write_str(", ")?;
+                    }
+                    write!(f, "{item}")?;
+                }
+                if items.len() == 1 {
+                    f.write_str(",")?;
+                }
+                f.write_str(")")
+            }
+            Self::Map { key, val, .. } => write!(f, "[{key}: {val}]"),
+            Self::Record { name, fields, .. } => {
+                if let Some(name) = name {
+                    f.write_str(name)
+                } else {
+                    f.write_str(".{ ")?;
+                    for (i, field) in fields.iter().enumerate() {
+                        if i > 0 {
+                            f.write_str(", ")?;
+                        }
+                        write!(f, "{}: {}", field.name, field.schema)?;
+                    }
+                    f.write_str(" }")
+                }
+            }
+            Self::LiteralUnion(lits) => {
+                for (i, lit) in lits.iter().enumerate() {
+                    if i > 0 {
+                        f.write_str(" | ")?;
+                    }
+                    match lit {
+                        FfiLiteral::Bool(b) => write!(f, "{b}")?,
+                        FfiLiteral::Int(n) => write!(f, "{n}")?,
+                        FfiLiteral::Str(s) => write!(f, "{s:?}")?,
+                    }
+                }
+                Ok(())
+            }
+            Self::Callable { params, result, .. } => {
+                f.write_str("fn(")?;
+                for (i, (mode, param)) in params.iter().enumerate() {
+                    if i > 0 {
+                        f.write_str(", ")?;
+                    }
+                    match mode {
+                        FfiMode::Plain => write!(f, "{param}")?,
+                        FfiMode::Ref => write!(f, "ref {param}")?,
+                        FfiMode::Mut => write!(f, "mut {param}")?,
+                        FfiMode::Shared => write!(f, "shared {param}")?,
+                    }
+                }
+                write!(f, ") -> {result}")
+            }
+            Self::Any => f.write_str("any"),
+        }
+    }
 }
 
 /// Parameter descriptor of a `decl` foreign function.

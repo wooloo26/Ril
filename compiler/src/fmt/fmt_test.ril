@@ -1168,3 +1168,18 @@ fn static_arguments_keep_calculations_spaced_and_predicates_compact() -> () {
     Test::assert(String::contains(out, "All<{{\\n: int -> n > 0}}>"))
     Test::assert(String::contains(out, "-- keep the predicate"))
 }
+
+meta[Test::Case]
+fn sum_variant_leading_comment_stays_outside_previous_payload_parens() -> () {
+    let source = lines([
+        "pub type sum Frame {{",
+        "    -- First variant comment",
+        "    Data(int, int)",
+        "    -- Second variant comment",
+        "    Control(int)",
+        "    -- Unit variant comment",
+        "    Empty",
+        "}}",
+    ])
+    Test::assert_eq(fmt_idempotent(source), source)
+}

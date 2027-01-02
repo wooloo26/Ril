@@ -36,6 +36,7 @@ mod ffi_c;
 mod file_lock;
 pub mod fix;
 pub mod fmt_tool;
+pub mod help_text;
 mod incremental;
 pub mod inspect;
 #[cfg(feature = "native")]

@@ -29,7 +29,7 @@ Ril uses familiar keywords (`let`, `mut`, `ref`, `match`, `per`, `loop`) with **
 - `ref` reads live values (`ref fn`, `-> ref(x) T` attenuating on immutable inputs); `mut` grants exclusive writes (`mut fn`, call-site `mut`); `^mut` marks retained shared writers (`^mut fn`, `-> new(^mut x)`).
 - `via` binds a static mode template (`-> via(x) T`). `-> new` appears only on `Writable` return types; `!Writable` records/nominals are deeply immutable by default. `&env` marks functions escaping a live closure environment.
 - Nominal types (`type nom`) wrap via tight `T::(...)` and **always** project payload via explicit `._` (`x._`, `x._.field`, `T._.field`). `type(sub)`/`type(pkg)` seals the whole representation; per-field `sub`/`pkg` on a transparent nominal record seals individual fields while leaving transparent fields readable via `x._.field`. `sub` blocks isolate scope: import inside the `sub` or qualify parent items with `Super::`.
-- `derive` applies confined copy-on-write edits to an immutable snapshot, leaving the original intact and re-verifying invariants on exit.
+- `derive` applies confined copy-on-write edits to an immutable snapshot, returning an immutable snapshot `T` (not `new T`) while leaving the original intact and re-verifying invariants on exit. Unhandled `@ctl` effects are prohibited inside `derive` (`E0616`).
 
 ```ril
 type Box = .{ var n: int }
@@ -91,7 +91,7 @@ fn read(enabled: bool) -> int {
 
 The caller supplies the `return`, so it still exits `read`. A template can introduce a loop with its own control transfers. It cannot redirect a caller's jump to that loop.
 
-Construct expressions with `quote(expr)` and blocks or sequences with `quote { ... }`. Insert an existing fragment with `quote[part]`. The generated program decides which paths run and how often. Its linear resources follow the same rules as in handwritten code. Use `Macro::each` from `std/macro` to generate complete match arms or sum members.
+Construct expressions with `quote(expr)` and blocks or sequences with `quote { ... }`. Insert an existing fragment or identifier with `quote[part]`; ordinary static values (`int`, `str`, `bool`) lift directly inside `quote { ... }` without `quote[...]`. Call `meta fn` from runtime code with `meta(...)`, branch on static types with `meta match <T>`, and match any sum variant payload arity with `Tag(..)`. The generated program decides which paths run and how often. Its linear resources follow the same rules as in handwritten code. Use `Macro::each` from `std/macro` to generate complete match arms or sum members.
 
 For a short call, use `macro(...)`. When the expansion needs intermediate names, use `macro { ... }`. The `let` bindings are static and local to this expansion. Here each tag contributes one complete member to `Event`.
 
@@ -185,7 +185,7 @@ fn proof_demo(xs: []int, i: int) -> int {
 ### Effects (`eff`, `with`, `with fn`, `@ctl`, `@no(...)`)
 
 - `eff` declares direct `fn` ops and one-shot `@ctl` ops; `@io` is the sole built-in system effect.
-- `with Eff::op = expr` / `with { ... }` / `with Io::host()` are block-scoped statements. `@ctl` handlers receive linear `k: Ctl<fn(...) -> R>`, discharged once via `Ctl::resume` or `Ctl::unwind`.
+- `with Eff::op = expr` / `with { ... }` / `with Io::host()` are block-scoped statements. Resumable `@ctl` handlers receive linear `k: Ctl<fn(...) -> R>`, discharged once via `Ctl::resume` or `Ctl::unwind`. Abort-only `@ctl -> never` handlers cannot resume and omit `k` (e.g. `with @ctl Abort::fail = \msg -> Err(msg)`).
 - The compiler infers `gc`, `alloc`, `ctl`, `block`, `panic`, `abort` and `diverge` across calls. Use the prelude aliases `Effect::Managed` (`gc + ctl + panic`) and `Effect::Suspend` (`ctl + block`) to restrict behavior.
 - A single `@no(...)` at the start of a file or `sub` after its imports covers runtime functions and foreign declarations in that scope and nested scopes.
 
@@ -278,7 +278,7 @@ Ordinary GC code and `@no(gc)` / `@no(alloc)` code share one language without fu
 
 | Boundary | Default (GC) | `@no(gc)` (`@alloc`) | `@no(gc, alloc)` / `--freestanding` |
 | :--- | :--- | :--- | :--- |
-| **Collections & text** | GC `[]T`, `[K: V]`, `Set<T>`, `str`, `bytes` | Linear `Sys::Buffer<T>`, fixed `[N]T`, `Sys::Arena`, static literals | Fixed `[N]T` (flat ≤ 512 B), caller `Sys::Buffer`/`Sys::Arena::fixed`, static literals |
+| **Collections & text** | GC `[]T`, `[K: V]`, `Set<T>`, `str`, `bytes` | Linear `Sys::Buffer<T>` (supports `buf[i]` and coerces to `ref []T`/`mut [n]T` preserving `LenEquals`), fixed `[N]T`, `Sys::Arena`, static literals | Fixed `[N]T` (flat ≤ 512 B), caller `Sys::Buffer`/`Sys::Arena::fixed`, static literals |
 | **Integer bounds (`int`)** | Arbitrary-precision `BigInt` fallback | Static 64-bit fit proof (`I64`/`U64`) or `Bits` (`E0628`) | Same 64-bit proof (narrow C registers on 32-bit `--freestanding`) |
 | **Closures & composites** | Any closure or cyclic graph | Non-escaping closures, escaping pure/read-only closures, flat composites ≤ 512 B | Stack/value-only |
 | **Effects & `@ctl`** | Direct `eff fn`, stackful `@ctl` (`Task` fibers) | Direct `eff fn`, abort-only `@ctl -> never`, tail-resumptive `@ctl` (`AsyncIo::host`) | Same as `@no(gc)` |

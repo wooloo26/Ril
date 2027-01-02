@@ -3175,9 +3175,29 @@ impl Checker<'_> {
                         is_meta: false,
                     });
                 }
+                let abort_only = self.hir.is_abort_only_ctl_operation(operation);
+                let expected_params = expected.parameters.len();
+                let diag_count_before = self.diagnostics.len();
                 expected.result = ans.clone();
                 expected.result_mode = Mode::Via;
                 let actual = self.expect(env, handler.value, &Ty::Callable(Arc::new(expected)));
+                if abort_only
+                    && let Ty::Callable(actual_fn) = self.normalize(&actual)
+                    && actual_fn.parameters.len() == expected_params + 1
+                {
+                    for diag in self
+                        .diagnostics
+                        .get_mut(diag_count_before..)
+                        .into_iter()
+                        .flatten()
+                    {
+                        if diag.code == Some(Code::E0314) {
+                            diag.push_help(
+                                "abort-only `@ctl -> never` handlers cannot resume and omit the continuation parameter `k`",
+                            );
+                        }
+                    }
+                }
                 self.proof_scratch.pending_handler_proofs = None;
                 if !env.flags.shadow && !is_inline_closure {
                     self.verify_non_closure_handler_proofs(env, operation, handler.value, true);

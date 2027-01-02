@@ -826,11 +826,38 @@ fn extract_file_doc(
         &mut seen_qualified,
         &mut items,
     );
+    if module == "std/macro" && allowed_by_no.is_none() {
+        collect_macro_builtin_docs(query, &mut seen_qualified, &mut items);
+    }
     DocModule {
         module: module.to_owned(),
         namespace: namespace.to_owned(),
         doc: module_doc,
         items,
+    }
+}
+
+fn collect_macro_builtin_docs(
+    query: &DocQuery,
+    seen_qualified: &mut BTreeSet<String>,
+    out: &mut Vec<DocItem>,
+) {
+    for builtin in crate::help_text::macro_builtin_docs() {
+        let qualified = format!("Macro::{}", builtin.name);
+        let item = DocItem {
+            kind: builtin.kind,
+            name: builtin.name.to_owned(),
+            qualified: qualified.clone(),
+            visibility: "pub",
+            signature: builtin.signature.to_owned(),
+            doc: Some(builtin.doc.to_owned()),
+            gc_class: None,
+            inherited_no: Vec::new(),
+            effects: Vec::new(),
+        };
+        if matches_query(&item, query) && seen_qualified.insert(qualified) {
+            out.push(item);
+        }
     }
 }
 
@@ -924,7 +951,8 @@ fn collect_stmt_docs(
                 let sig_end = fun
                     .body
                     .map_or(node.span.end, |body| ast.expr(body).span.start);
-                let signature = slice_trimmed(text, node.span.start, sig_end);
+                let (signature, implicit_gc) =
+                    render_function_signature(text, node.span.start, sig_end, fun);
                 let fn_meta = allowed_by_no.and_then(|map| map.get(&fun.name.span));
                 if allowed_by_no.is_some() && fn_meta.is_none() {
                     continue;
@@ -936,7 +964,7 @@ fn collect_stmt_docs(
                     visibility: if in_effect { "pub" } else { vis_str },
                     signature,
                     doc,
-                    gc_class: fn_meta.map(|m| m.gc_class),
+                    gc_class: fn_meta.map(|m| m.gc_class).or(implicit_gc),
                     inherited_no: inherited_no.clone(),
                     effects: fn_meta.map_or_else(Vec::new, |m| m.effects.clone()),
                 };
@@ -1338,7 +1366,8 @@ fn expand_symbol(
                 let sig_end = fun
                     .body
                     .map_or(node.span.end, |body| ast.expr(body).span.start);
-                let signature = slice_trimmed(text, node.span.start, sig_end);
+                let (signature, implicit_gc) =
+                    render_function_signature(text, node.span.start, sig_end, fun);
                 let item = DocItem {
                     kind,
                     name: exposed_name.to_owned(),
@@ -1346,7 +1375,7 @@ fn expand_symbol(
                     visibility: "pub",
                     signature,
                     doc,
-                    gc_class: fn_meta.map(|m| m.gc_class),
+                    gc_class: fn_meta.map(|m| m.gc_class).or(implicit_gc),
                     inherited_no: inherited_no.clone(),
                     effects: fn_meta.map_or_else(Vec::new, |m| m.effects.clone()),
                 };
@@ -1606,6 +1635,10 @@ fn slice_trimmed(text: &str, start: usize, end: usize) -> String {
     let clamped_start = start.min(text.len());
     let clamped_end = end.min(text.len()).max(clamped_start);
     let signature = text.get(clamped_start..clamped_end).unwrap_or("").trim();
+    dedent_signature(text, clamped_start, signature)
+}
+
+fn dedent_signature(text: &str, clamped_start: usize, signature: &str) -> String {
     // Render nested and re-exported declarations at column zero, preserving
     // relative indentation. Keep literal contents intact in raw strings.
     let indent = text
@@ -1620,6 +1653,114 @@ fn slice_trimmed(text: &str, start: usize, end: usize) -> String {
         return signature.to_owned();
     }
     signature.replace(&format!("\n{indent}"), "\n")
+}
+
+/// Extracts explicit `@gc` / `@alloc` annotations from a function's obligations clause
+/// (`params_close_span.end .. arrow_span.start`) so displayed signatures omit implicit behaviors
+/// while surfacing allocation behavior in trailing `-- [gc]` / `-- [alloc]` tags.
+fn render_function_signature(
+    text: &str,
+    stmt_start: usize,
+    sig_end: usize,
+    fun: &lang_syntax::syntax::Function,
+) -> (String, Option<&'static str>) {
+    let raw = slice_trimmed(text, stmt_start, sig_end);
+    let obl_start = fun.signature.params_close_span.end;
+    let obl_end = fun.signature.arrow_span.start;
+    if obl_start < stmt_start || obl_end > sig_end || obl_start >= obl_end {
+        return (raw, None);
+    }
+    let (Some(before), Some(obl), Some(after)) = (
+        text.get(stmt_start..obl_start),
+        text.get(obl_start..obl_end),
+        text.get(obl_end..sig_end),
+    ) else {
+        return (raw, None);
+    };
+    let (cleaned_obl, Some(tag)) = strip_implicit_alloc_effects(obl) else {
+        return (raw, None);
+    };
+    let mut combined = String::with_capacity(before.len() + cleaned_obl.len() + after.len());
+    combined.push_str(before);
+    combined.push_str(&cleaned_obl);
+    combined.push_str(after);
+    (
+        dedent_signature(text, stmt_start.min(text.len()), combined.trim()),
+        Some(tag),
+    )
+}
+
+const fn is_effect_ident_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'_' | b':')
+}
+
+fn strip_implicit_alloc_effects(obl: &str) -> (String, Option<&'static str>) {
+    let bytes = obl.as_bytes();
+    let mut out = String::with_capacity(obl.len());
+    let mut i = 0usize;
+    let mut has_gc = false;
+    let mut has_alloc = false;
+
+    while i < bytes.len() {
+        let matched = if obl.get(i..).is_some_and(|rest| rest.starts_with("@gc")) {
+            Some(("@gc", true))
+        } else if obl.get(i..).is_some_and(|rest| rest.starts_with("@alloc")) {
+            Some(("@alloc", false))
+        } else {
+            None
+        };
+        if let Some((tok, is_gc)) = matched {
+            let prev_ok = i == 0 || !bytes.get(i - 1).copied().is_some_and(is_effect_ident_byte);
+            let next_idx = i + tok.len();
+            let next_ok = !bytes
+                .get(next_idx)
+                .copied()
+                .is_some_and(is_effect_ident_byte);
+            if prev_ok && next_ok {
+                if is_gc {
+                    has_gc = true;
+                } else {
+                    has_alloc = true;
+                }
+                i = next_idx;
+                if bytes.get(i) == Some(&b' ') {
+                    i += 1;
+                } else if bytes.get(i).is_none_or(|&b| b == b'\n') {
+                    if let Some(last_nl) = out.rfind('\n') {
+                        let tail_ws = out
+                            .get(last_nl + 1..)
+                            .is_some_and(|tail| tail.chars().all(|c| c == ' ' || c == '\t'));
+                        if tail_ws {
+                            if bytes.get(i) == Some(&b'\n') {
+                                out.truncate(last_nl);
+                            } else {
+                                out.truncate(last_nl + 1);
+                            }
+                        } else if out.ends_with(' ') {
+                            out.pop();
+                        }
+                    } else if out.ends_with(' ') {
+                        out.pop();
+                    }
+                }
+                continue;
+            }
+        }
+        let Some(ch) = obl.get(i..).and_then(|rest| rest.chars().next()) else {
+            break;
+        };
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+
+    let tag = if has_gc {
+        Some("gc")
+    } else if has_alloc {
+        Some("alloc")
+    } else {
+        None
+    };
+    (out, tag)
 }
 
 fn matches_query(item: &DocItem, query: &DocQuery) -> bool {

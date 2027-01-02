@@ -99,6 +99,7 @@ pub fn run(ctx: &mut LintContext<'_>) {
             file_path: &file_path,
             static_imports: static_imports.get(&file_id),
             reexported_pub_defs: &reexported_pub_defs,
+            suppress_unused: false,
         };
         check_imports_in_block(ctx, env, &ast.items, &referenced_defs);
         check_type_qualifications(ctx, env);
@@ -898,15 +899,21 @@ fn walk_stmt(
                 }
             }
 
-            // `unused_param` (exempt bodyless primitives, `_`-prefixed, and linear/Result params).
+            // `unused_param` (exempt bodyless primitives, `_`-prefixed, linear/Result params,
+            // and functions whose body still contains unexpanded macros due to expansion failure).
             if let Some(body_id) = fun.body {
+                let mut fn_env = env;
+                if expr_has_unexpanded_macro(ast, body_id) {
+                    fn_env.suppress_unused = true;
+                }
                 let mut fn_live = outer_live.clone();
                 for p in &fun.signature.params {
                     if let Some(name) = &p.name {
                         if matches!(p.mode, Mode::Mut | Mode::Shared | Mode::Ref) {
                             fn_live.insert(name.value.clone(), name.span);
                         }
-                        if (p.mode == Mode::Plain || p.mode == Mode::Ref)
+                        if !fn_env.suppress_unused
+                            && (p.mode == Mode::Plain || p.mode == Mode::Ref)
                             && !name.value.starts_with('_')
                             && ctx.may_fire(&registry::UNUSED_PARAM)
                             && let Some(def_id) = find_def_at(hir, name.span)
@@ -934,9 +941,9 @@ fn walk_stmt(
                     }
                 }
                 for &h in &fun.helpers {
-                    walk_stmt(ctx, env, h, false, false, referenced_defs, &mut fn_live);
+                    walk_stmt(ctx, fn_env, h, false, false, referenced_defs, &mut fn_live);
                 }
-                walk_expr(ctx, env, body_id, referenced_defs, &fn_live);
+                walk_expr(ctx, fn_env, body_id, referenced_defs, &fn_live);
             }
         }
         StmtKind::Type(decl) => {
@@ -1083,6 +1090,29 @@ fn walk_stmt(
     }
 }
 
+struct UnexpandedMacroFinder {
+    found: bool,
+}
+
+impl<'a> AstVisitor<'a> for UnexpandedMacroFinder {
+    fn visit_expr(&mut self, ast: &'a Ast, id: ExprId) {
+        if self.found {
+            return;
+        }
+        if matches!(ast.expr(id).value, Expr::Macro(_)) {
+            self.found = true;
+            return;
+        }
+        lang_syntax::visit::walk_expr(self, ast, id);
+    }
+}
+
+fn expr_has_unexpanded_macro(ast: &Ast, id: ExprId) -> bool {
+    let mut finder = UnexpandedMacroFinder { found: false };
+    finder.visit_expr(ast, id);
+    finder.found
+}
+
 fn check_pattern_binders(
     ctx: &mut LintContext<'_>,
     env: HirEnv<'_>,
@@ -1115,6 +1145,7 @@ fn check_pattern_binders(
                 outer_live.insert(name.value.clone(), name.span);
             }
             let local_plain_or_ref = check_unused
+                && !env.suppress_unused
                 && !st.variable
                 && matches!(st.mode, Mode::Plain | Mode::Ref | Mode::Via);
             if local_plain_or_ref
@@ -1230,6 +1261,7 @@ fn check_pattern_binders(
                         outer_live.insert(f.name.value.clone(), f.name.span);
                     }
                     let local_plain_or_ref = check_unused
+                        && !env.suppress_unused
                         && !f.storage.variable
                         && matches!(f.storage.mode, Mode::Plain | Mode::Ref | Mode::Via);
                     if local_plain_or_ref

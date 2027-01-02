@@ -2280,11 +2280,23 @@ impl Checker<'_> {
             (GenericValue::Type(actual), Value::Type(ty)) if *actual == *ty && *ty != Ty::Never => {
             }
             (GenericValue::Type(_), Value::Bool(true)) => {}
-            (GenericValue::Type(_), Value::Type(_) | Value::Bool(false)) => {
+            (GenericValue::Type(actual), Value::Type(_) | Value::Bool(false)) => {
                 if hit_sealed {
                     self.error(Code::E0308, span, "type representation is sealed");
                 } else {
-                    self.error(Code::E0301, span, "type rejected by static check");
+                    let check_name = &self.hir.definition(check).name.value;
+                    let note = format!(
+                        "type `{}` does not satisfy static check `{check_name}`",
+                        actual.display(self.hir)
+                    );
+                    self.error_diag(
+                        lang_source::diag::Diagnostic::error(
+                            Code::E0301,
+                            span,
+                            "type rejected by static check",
+                        )
+                        .with_note(note),
+                    );
                 }
             }
             (GenericValue::Type(_), _) => {

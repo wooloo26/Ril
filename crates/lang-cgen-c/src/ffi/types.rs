@@ -244,9 +244,12 @@ impl CTypeRegistry {
                 }
             }
             other => {
-                return Err(Diagnostic::unsupported(format!(
-                    "unsupported FFI schema `{other:?}` in C11 ABI"
-                )));
+                let mut diag =
+                    Diagnostic::unsupported(format!("unsupported FFI type `{other}` in C11 ABI"));
+                if matches!(other, FfiSchema::Tuple(_)) {
+                    diag.push_help("C11 FFI and library exports do not support tuple types; use a named record type instead");
+                }
+                return Err(diag);
             }
         })
     }
@@ -447,9 +450,15 @@ impl CTypeRegistry {
                     Ok(cb_name)
                 }
             }
-            other => Err(Diagnostic::unsupported(format!(
-                "type `{other:?}` is not supported across `ffi(c)` FFI"
-            ))),
+            other => {
+                let mut diag = Diagnostic::unsupported(format!(
+                    "type `{other}` is not supported across `ffi(c)` FFI"
+                ));
+                if matches!(other, FfiSchema::Tuple(_)) {
+                    diag.push_help("C11 FFI and library exports do not support tuple types; use a named record type instead");
+                }
+                Err(diag)
+            }
         }
     }
 

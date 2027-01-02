@@ -6,41 +6,15 @@ mod common;
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
-
-const ROOT_AFTER_HELP: &str = "\
-Topics: `ril help manifest` (ril.toml), `ril help targets` (targets & FFI), or `ril <command> --help`.";
-
-const ROOT_AFTER_LONG_HELP: &str = "\
-Common workflow:
-  ril doc std                         List all embedded stdlib modules
-  ril doc std/array --signatures-only Compact public signatures for a module
-  ril check --with-lint .             Check types, proofs, access modes, and lints
-  ril fix --diff .                    Preview safe auto-fixes (apply with `ril fix --fmt .`)
-  ril test .                          Run `meta[Test::Case]` tests (`--doc` for stdlib doctests)
-
-Workspaces & caching:
-  Use `--workspace` for all members or `-p NAME` for one.
-  Incremental analysis caches results in `target/ril-cache`; pass `--no-incremental` to bypass it.
-
-Help topics:
-  ril help manifest                   `ril.toml` schema, dependencies, lint options, and `no` atoms
-  ril help targets                    Compilation targets, FFI companions, and `.rili` interfaces";
-
-const LSP_LONG_ABOUT: &str = "\
-Start the Ril Language Server Protocol server over stdio.
-
-Hover on a template or generator name shows its signature and input modes.
-Completion, go to definition, and find references resolve the macro namespace.
-Rename edits source identifiers while preserving explicit aliases, ordinary functions
-with the same spelling, and literal text inside domain bodies.";
+use lang_driver::help_text;
 
 #[derive(Parser)]
 #[command(
     version,
     about = "Ril compiler and toolchain",
     disable_help_subcommand = true,
-    after_help = ROOT_AFTER_HELP,
-    after_long_help = ROOT_AFTER_LONG_HELP
+    after_help = help_text::ROOT_AFTER_HELP,
+    after_long_help = help_text::ROOT_AFTER_LONG_HELP
 )]
 pub(crate) struct Cli {
     #[command(subcommand)]
@@ -64,7 +38,7 @@ enum Action {
     /// Emit structured JSON analysis (symbols, proofs, effects, fix hints, macro expansions)
     Inspect(cmd::inspect::InspectArgs),
     /// Start the Ril Language Server over stdio
-    #[command(long_about = LSP_LONG_ABOUT)]
+    #[command(long_about = help_text::LSP_LONG_ABOUT)]
     Lsp,
     /// Compile and run a Ril program
     Run(cmd::compile::RunArgs),
@@ -74,7 +48,7 @@ enum Action {
     Target(cmd::target::TargetArgs),
     /// Run Ril unit tests, stdlib doctests, or compiler test suites
     Test(cmd::test::TestArgs),
-    /// Print help for a command or topic (`manifest`, `targets`)
+    /// Print help for a command or topic (`guide`, `manifest`, `targets`)
     Help(cmd::help::HelpArgs),
 }
 

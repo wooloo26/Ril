@@ -19,19 +19,8 @@ use crate::common::{
     same_file,
 };
 
-const BUILD_AFTER_LONG_HELP: &str = "\
-Targets & outputs:
-  native                  Cranelift AOT binary, object, static lib, or cdylib (`.h` + `.rili`)
-  c                       Strict C11 + `ril_core_rt.h` (excludes `gc` by default; `--freestanding` for embedded)
-  js/node, js/browser     ESM `.mjs`, source maps, and `.d.ts`
-  py                      Python 3.12+ modules and `.pyi` stubs
-
-See `ril help targets` for FFI companion files and shared export rules,
-`ril target --help` for `--triple` cross-compilation tool search order,
-and `ril help manifest` for `[target.*]` settings in `ril.toml`.";
-
 #[derive(Args)]
-#[command(after_long_help = BUILD_AFTER_LONG_HELP)]
+#[command(after_long_help = lang_driver::help_text::BUILD_AFTER_LONG_HELP)]
 pub(crate) struct BuildArgs {
     /// Package directory or `.ril` entry file (defaults to `.`)
     pub(crate) path: Option<PathBuf>,
@@ -45,7 +34,7 @@ pub(crate) struct BuildArgs {
     #[arg(short, long)]
     pub(crate) output: Option<PathBuf>,
     /// Compilation target backend
-    #[arg(long, value_name = "native|c|js/node|js/browser|py")]
+    #[arg(long, value_name = super::TARGET_VALUES)]
     pub(crate) target: Option<String>,
     /// Enforce forbidden behavior/effect atoms on entry points or exports
     #[arg(long = "no", value_name = super::NO_ATOMS)]
@@ -126,7 +115,7 @@ pub(crate) struct RunArgs {
     /// Package directory or `.ril` entry file to execute
     pub(crate) path: PathBuf,
     /// Target backend to run on
-    #[arg(long, value_name = "native|c|js/node|js/browser|py")]
+    #[arg(long, value_name = super::TARGET_VALUES)]
     pub(crate) target: Option<String>,
     /// Enforce forbidden behavior/effect atoms on entry points
     #[arg(long = "no", value_name = super::NO_ATOMS)]

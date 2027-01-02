@@ -284,13 +284,6 @@ impl Ledger {
         }
     }
 
-    pub(crate) fn hold_conflicts(&self, value: &Datum, mode: Mode) -> Vec<AccessConflict> {
-        self.hold_conflicts_with_span(value, mode)
-            .into_iter()
-            .map(|(conflict, _)| conflict)
-            .collect()
-    }
-
     pub(crate) fn hold_conflicts_with_span(
         &self,
         value: &Datum,

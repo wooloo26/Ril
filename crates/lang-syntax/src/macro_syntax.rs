@@ -27,6 +27,36 @@ pub enum MacroPosition {
     Pattern,
 }
 impl MacroPosition {
+    pub const ALL: &[Self] = &[
+        Self::MatchArms,
+        Self::Variants,
+        Self::ForeignFunctions,
+        Self::Statements,
+        Self::Declarations,
+        Self::RecordFields,
+        Self::RecordValues,
+        Self::TupleTypes,
+        Self::TupleValues,
+        Self::Type,
+        Self::Pattern,
+    ];
+
+    pub const fn type_name(self) -> &'static str {
+        match self {
+            Self::MatchArms => "Arms",
+            Self::Variants => "Variants",
+            Self::ForeignFunctions => "ForeignFunctions",
+            Self::Statements => "Statements",
+            Self::Declarations => "Declarations",
+            Self::RecordFields => "RecordFields",
+            Self::RecordValues => "RecordValues",
+            Self::TupleTypes => "TupleTypes",
+            Self::TupleValues => "TupleValues",
+            Self::Type => "Type",
+            Self::Pattern => "Pattern",
+        }
+    }
+
     pub fn from_type_name(name: &str) -> Option<Self> {
         match name {
             "Arms" => Some(Self::MatchArms),
@@ -338,6 +368,21 @@ impl MacroExpression {
                 _ => None,
             },
             _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::MacroPosition;
+
+    #[test]
+    fn macro_position_all_roundtrips_type_names() {
+        for &position in MacroPosition::ALL {
+            assert_eq!(
+                MacroPosition::from_type_name(position.type_name()),
+                Some(position)
+            );
         }
     }
 }

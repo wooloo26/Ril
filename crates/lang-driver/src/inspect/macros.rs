@@ -119,9 +119,8 @@ pub(super) fn collect(
             }
             let expansion = render.then(|| {
                 output
-                    .and_then(|span| file.source_text().get(span.start..span.end))
+                    .map(|span| file.render_macro_output(span))
                     .unwrap_or_default()
-                    .to_owned()
             });
             facts.push((
                 entry.invocation,

@@ -6,6 +6,64 @@ use std::{
 
 use super::toml_lite;
 
+/// Canonical fixed keys accepted by `parse_manifest` per section.
+///
+/// Verified bidirectionally against `crate::help_text::MANIFEST_SECTIONS` in unit tests so adding
+/// or renaming a `ril.toml` key cannot silently drift from `ril help manifest`.
+#[cfg(test)]
+pub(crate) const ACCEPTED_SECTION_KEYS: &[(&str, &[&str])] = &[
+    ("package", &["name", "entry", "target", "no", "stdlib"]),
+    ("workspace", &["members"]),
+    ("resources", &["roots"]),
+    ("targets", &["paths", "exclude"]),
+    ("test", &["backend", "timeout_ms", "gc_stress"]),
+    (
+        "lint.options",
+        &[
+            "max_args",
+            "max_nesting",
+            "max_lines",
+            "max_effects",
+            "max_match_arm_lines",
+            "max_cognitive_complexity",
+            "max_up_captures",
+            "proof_placement",
+        ],
+    ),
+    (
+        "target.native",
+        &["triple", "linker", "sysroot", "rt_dir", "ldflags"],
+    ),
+    (
+        "target.c",
+        &[
+            "out_dir",
+            "cc",
+            "cflags",
+            "ldflags",
+            "emit_bin",
+            "emit_header",
+            "inline_runtime",
+            "freestanding",
+        ],
+    ),
+    (
+        "target.js_py",
+        &["out_dir", "source_map", "emit_dts", "inline_runtime"],
+    ),
+    (
+        "ffi.c",
+        &[
+            "module",
+            "sources",
+            "include_dirs",
+            "defines",
+            "cflags",
+            "libs",
+        ],
+    ),
+];
+
 /// Sparse `[lint.options]` overlay recorded from a single `ril.toml` so child
 /// manifests only override options they explicitly specify.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]

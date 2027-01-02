@@ -14,17 +14,8 @@ pub(crate) enum DocFormat {
     Json,
 }
 
-const DOC_AFTER_LONG_HELP: &str = "\
-Examples:
-  ril doc std                           Overview of all embedded stdlib modules
-  ril doc std/prelude --expand          All names automatically in scope
-  ril doc std/array --signatures-only   Compact signatures without doc prose
-  ril doc std --search fold             Search across all stdlib modules
-  ril doc std/sys --no gc               Filter `@no(gc)`-compatible APIs
-  ril doc . --expand                    Document a local package and its re-exports";
-
 #[derive(Args)]
-#[command(after_long_help = DOC_AFTER_LONG_HELP)]
+#[command(after_long_help = lang_driver::help_text::DOC_AFTER_LONG_HELP)]
 pub(crate) struct DocArgs {
     /// Target to document: `std`, `std/<module>`, or a local `.ril` file/package directory.
     #[arg(default_value = "std")]

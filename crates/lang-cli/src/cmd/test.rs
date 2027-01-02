@@ -23,17 +23,8 @@ pub(crate) enum TestBackendArg {
     All,
 }
 
-const TEST_AFTER_LONG_HELP: &str = "\
-Examples:
-  ril test .                          Run `meta[Test::Case]` tests in the current package
-  ril test --doc std                  Run embedded standard-library doc tests
-  ril test packages/json --backend all
-                                      Run package tests across JIT, AOT, C11, JS, and Python
-  ril test . --filter parse --gc-stress
-                                      Run matching tests under GC stress mode";
-
 #[derive(Args)]
-#[command(after_long_help = TEST_AFTER_LONG_HELP)]
+#[command(after_long_help = lang_driver::help_text::TEST_AFTER_LONG_HELP)]
 pub(crate) struct TestArgs {
     /// Package directory, `.ril` file, or Markdown/suite path (defaults to `.`)
     pub(crate) path: Option<PathBuf>,
@@ -111,6 +102,38 @@ pub(crate) struct TestArgs {
     /// Re-run tests automatically when source files change
     #[arg(long)]
     pub(crate) watch: bool,
+}
+
+fn find_inline_test_case_in_src(root: &Path) -> Option<PathBuf> {
+    if !root.is_dir() {
+        return None;
+    }
+    let src_dir = root.join("src");
+    if !src_dir.is_dir() {
+        return None;
+    }
+    let mut stack = vec![src_dir];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+        paths.sort();
+        for path in paths {
+            if path.is_dir() {
+                stack.push(path);
+            } else if path.extension().and_then(|e| e.to_str()) == Some("ril")
+                && !path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.ends_with("_test.ril"))
+                && std::fs::read_to_string(&path).is_ok_and(|text| text.contains("Test::Case"))
+            {
+                return Some(path);
+            }
+        }
+    }
+    None
 }
 
 fn path_has_suite_files(path: &Path) -> bool {
@@ -303,12 +326,17 @@ pub(crate) fn run(mut args: TestArgs) -> Result<ExitCode, String> {
             lang_driver::discover_test_targets(target_path)?
         };
         if targets.is_empty() {
-            println!(
-                "no native Ril tests found under {}",
-                watch_roots
-                    .first()
-                    .map_or_else(|| ".".to_owned(), |p| p.display().to_string())
-            );
+            let root = watch_roots
+                .first()
+                .map_or_else(|| Path::new("."), PathBuf::as_path);
+            println!("no native Ril tests found under {}", root.display());
+            if let Some(hint_file) = find_inline_test_case_in_src(root) {
+                eprintln!(
+                    "hint: `{}` defines `meta[Test::Case]`, but package discovery only scans `src/*_test.ril` (`use pkg as ...`) and `tests/*_test.ril` (`use <package_name>`); move tests there or run `ril test {}` directly",
+                    hint_file.display(),
+                    hint_file.display()
+                );
+            }
             return Ok(ExitCode::SUCCESS);
         }
         let mut stdout = std::io::stdout().lock();

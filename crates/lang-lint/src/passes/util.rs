@@ -26,6 +26,7 @@ pub(super) struct HirEnv<'a> {
     pub(super) static_imports: Option<&'a std::collections::BTreeSet<&'a str>>,
     pub(super) file_path: &'a str,
     pub(super) reexported_pub_defs: &'a std::collections::BTreeSet<lang_hir::DefinitionId>,
+    pub(super) suppress_unused: bool,
 }
 
 #[derive(Clone, Copy)]

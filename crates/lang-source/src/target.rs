@@ -54,6 +54,12 @@ pub struct NoProfile {
 }
 
 impl NoProfile {
+    pub const ATOM_NAMES: &[&str] = &[
+        "gc", "alloc", "io", "ctl", "block", "panic", "abort", "diverge", "all",
+    ];
+
+    pub const CLI_ATOMS_CSV: &str = "gc,alloc,io,ctl,block,panic,abort,diverge,all";
+
     pub const NONE: Self = Self {
         gc: false,
         alloc: false,
@@ -267,6 +273,16 @@ pub enum TargetCapability {
 }
 
 impl CompileTarget {
+    pub const ALL: &[Self] = &[
+        Self::Native,
+        Self::C,
+        Self::JsNode,
+        Self::JsBrowser,
+        Self::Py,
+    ];
+
+    pub const CLI_VALUE_NAME: &str = "native|c|js/node|js/browser|py";
+
     /// Canonical target path string (e.g. `"native"`, `"c"`, `"js/node"`, `"js/browser"`, `"py"`).
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -564,6 +580,29 @@ impl FromStr for CompileTarget {
             _ => Err(format!(
                 "unknown target {text:?} (expected 'native', 'c', 'js/node', 'js/browser', or 'py')"
             )),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CompileTarget, NoProfile};
+
+    #[test]
+    fn compile_target_and_no_profile_metadata_tables_roundtrip() {
+        let joined_targets = CompileTarget::ALL
+            .iter()
+            .map(|t| t.as_str())
+            .collect::<Vec<_>>()
+            .join("|");
+        assert_eq!(joined_targets, CompileTarget::CLI_VALUE_NAME);
+        for &target in CompileTarget::ALL {
+            assert_eq!(target.as_str().parse::<CompileTarget>(), Ok(target));
+        }
+
+        assert_eq!(NoProfile::ATOM_NAMES.join(","), NoProfile::CLI_ATOMS_CSV);
+        for &atom in NoProfile::ATOM_NAMES {
+            assert!(NoProfile::parse_atom(atom).is_ok(), "atom {atom:?}");
         }
     }
 }

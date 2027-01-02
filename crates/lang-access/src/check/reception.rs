@@ -269,7 +269,13 @@ impl Analyzer<'_> {
             conditions.entry(owner).or_default().insert(expression);
             true
         }) {
-            self.error(code, span, message);
+            let mut diag = Diagnostic::error(code, span, message);
+            if code == Code::E0535 {
+                diag = diag.with_help(
+                    "use `clone(ref x)` to take an immutable snapshot, or exit the block to promote a `let mut` binding",
+                );
+            }
+            self.error_diag(diag);
             return false;
         }
         // A symbolic path can be treated as immutable after this reception.
@@ -1183,13 +1189,17 @@ impl Analyzer<'_> {
                     let mut result = if is_non_writable_target {
                         let mut val =
                             self.prepare_argument(ctx, ledger, arg, value, arg_span, Mode::Plain);
-                        for conflict in ledger.hold_conflicts(&val, Mode::Plain) {
-                            self.check_conflict(
+                        for (conflict, held_span) in
+                            ledger.hold_conflicts_with_span(&val, Mode::Plain)
+                        {
+                            self.check_conflict_with_guidance(
                                 ctx,
                                 conflict,
                                 None,
                                 arg_span,
                                 "argument authority overlaps an active handler hold",
+                                Some((held_span, "active handler hold starts here")),
+                                Some("narrow the `with` handler to a smaller block so it does not overlap this access"),
                             );
                         }
                         val.requires_new = false;
@@ -1208,13 +1218,17 @@ impl Analyzer<'_> {
                             mode => {
                                 let val =
                                     self.prepare_argument(ctx, ledger, arg, value, arg_span, mode);
-                                for conflict in ledger.hold_conflicts(&val, mode) {
-                                    self.check_conflict(
+                                for (conflict, held_span) in
+                                    ledger.hold_conflicts_with_span(&val, mode)
+                                {
+                                    self.check_conflict_with_guidance(
                                         ctx,
                                         conflict,
                                         None,
                                         arg_span,
                                         "argument authority overlaps an active handler hold",
+                                        Some((held_span, "active handler hold starts here")),
+                                        Some("narrow the `with` handler to a smaller block so it does not overlap this access"),
                                     );
                                 }
                                 val

@@ -131,6 +131,7 @@ meta[AttributeSpec::(.{ targets: [AttributeTarget::Fn], unique: true })]
 pub type nom StaticInit
 
 -- Linear handle to a manually managed, zero-GC heap buffer.
+-- Supports direct `buf[i]` indexing and coerces to `ref []T` / `mut [n]T` while preserving `LenEquals<n>` proofs.
 meta[Owns<T>]
 pub linear type(pkg) nom Buffer<T>(I64)
 

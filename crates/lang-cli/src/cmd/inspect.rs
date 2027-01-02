@@ -6,27 +6,8 @@ use lang_session::Unit;
 
 use crate::common::{compiler_for, load_explicit_config};
 
-const INSPECT_AFTER_LONG_HELP: &str = "\
-Conditional behaviors:
-  `ril inspect` reports conditional behavior summaries per symbol. Positions start at zero.
-  An empty `kinds` array still records invocation. `when` lists alternative sets of required
-  facts. An omitted `phase` means a full call. A missing `suspension.cleanup` keeps the
-  producer's upper bound, while an empty object rules out implicit cleanup behaviors.
-  See `effect_conditions` for named effects.
-
-Macro calls (`macros` array):
-  Present whenever a file expands macros. Each entry records the call location, referenced
-  name, definition when available, and any enclosing expansion frames. Inputs follow source
-  order; only strict inputs receive an `evaluation_order` (starting at 1). A `quote` input
-  carries syntax without running host code. Each `quote[part]` places a fragment into the
-  generated program under ordinary control flow. Transparent forwarding preserves the
-  original expression's source and position.
-
-  Pass `--include expansions` to include generated code (may contain source literals).
-  Narrow output with `--symbol`, `--file`, or `--at`. Locations always refer to authored files.";
-
 #[derive(Args)]
-#[command(after_long_help = INSPECT_AFTER_LONG_HELP)]
+#[command(after_long_help = lang_driver::help_text::INSPECT_AFTER_LONG_HELP)]
 pub(crate) struct InspectArgs {
     /// Target to inspect: `std`, `std/<module>`, or a local `.ril` file/package directory
     pub(crate) path: PathBuf,

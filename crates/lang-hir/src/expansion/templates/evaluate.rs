@@ -712,7 +712,10 @@ impl<'a> Evaluator<'a> {
             }
             return match result {
                 Value::Fragment(_) => Ok(result),
-                _ => Err(error(span, "a generator must return a template")),
+                _ => Err(error(
+                    callback.tree.expr(callback.body).span,
+                    "a generator must return a template",
+                )),
             };
         }
         let path = match binding {

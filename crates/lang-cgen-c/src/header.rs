@@ -86,7 +86,7 @@ fn buffer_elem_layout(elem: &FfiSchema) -> Result<(u32, u16), Diagnostic> {
             )),
         },
         _ => Err(Diagnostic::unsupported(format!(
-            "C11 library slice export requires raw C scalar buffer elements (u8..i64, f64); found {elem:?}"
+            "C11 library slice export requires raw C scalar buffer elements (u8..i64, f64); found `{elem}`"
         ))),
     }
 }
@@ -328,7 +328,7 @@ fn emit_c_val_to_ril_word(
         }
         other => {
             return Err(Diagnostic::unsupported(format!(
-                "C11 library export parameter schema `{other:?}` is not supported"
+                "C11 library export parameter type `{other}` is not supported"
             )));
         }
     }
@@ -607,7 +607,7 @@ fn emit_ril_word_to_c_val(
         }
         other => {
             return Err(Diagnostic::unsupported(format!(
-                "C11 library export return schema `{other:?}` is not supported"
+                "C11 library export return type `{other}` is not supported"
             )));
         }
     }
@@ -619,13 +619,20 @@ fn format_export_sig(
     prefix: &str,
     exp: &ExportedFn,
 ) -> Result<(String, String), Diagnostic> {
-    let ret_ty = reg.return_c_type(&exp.result)?;
+    let ret_ty = reg
+        .return_c_type(&exp.result)
+        .map_err(|d| d.with_note(format!("in exported function `{}` return type", exp.name)))?;
     let mut params_str = String::new();
     if exp.params.is_empty() {
         params_str.push_str("void");
     } else {
         for (i, param) in exp.params.iter().enumerate() {
-            let pty = reg.param_c_type(param.mode, &param.schema)?;
+            let pty = reg.param_c_type(param.mode, &param.schema).map_err(|d| {
+                d.with_note(format!(
+                    "in exported function `{}` parameter `{}`",
+                    exp.name, param.name
+                ))
+            })?;
             if i > 0 {
                 params_str.push_str(", ");
             }
@@ -1001,7 +1008,7 @@ fn emit_exports_with_mode(
                 FfiSchema::Buffer { elem } => {
                     if !buffer_elem_is_raw_c(elem) {
                         return Err(Diagnostic::unsupported(format!(
-                            "C11 library Sys::Buffer slice export requires raw C scalar elements (u8..i64, f32, f64); found {elem:?}"
+                            "C11 library Sys::Buffer slice export requires raw C scalar elements (u8..i64, f32, f64); found `{elem}`"
                         )));
                     }
                     let elem_c_ty = reg.value_c_type(elem)?;
@@ -1082,7 +1089,7 @@ fn emit_exports_with_mode(
                         call_args.push(format!("(uint64_t)(uintptr_t)&{arr_var}"));
                     } else {
                         return Err(Diagnostic::unsupported(format!(
-                            "C11 library dynamic slice `[]T` export requires packed scalar elements (u8..i64, f32, f64); found {elem:?}"
+                            "C11 library dynamic slice `[]T` export requires packed scalar elements (u8..i64, f32, f64); found `{elem}`"
                         )));
                     }
                 }
@@ -1213,7 +1220,7 @@ fn emit_exports_with_mode(
                 }
                 other => {
                     return Err(Diagnostic::unsupported(format!(
-                        "C11 library export parameter `{}` has unsupported schema {other:?}",
+                        "C11 library export parameter `{}` has unsupported type `{other}`",
                         param.name
                     )));
                 }

@@ -2299,6 +2299,7 @@ fn cli_help_subcommands_and_topics_cover_manifest_targets_and_cross_compile() {
     assert!(root_help.status.success());
     let root_out = String::from_utf8(root_help.stdout).unwrap();
     for needle in [
+        "ril help guide",
         "ril help manifest",
         "ril help targets",
         "ril check --with-lint",
@@ -2308,6 +2309,36 @@ fn cli_help_subcommands_and_topics_cover_manifest_targets_and_cross_compile() {
             root_out.contains(needle),
             "missing `{needle}` in root --help:\n{root_out}"
         );
+    }
+
+    let help_cmd = Command::new(ril_bin()).arg("help").output().unwrap();
+    assert!(help_cmd.status.success());
+    let help_cmd_out = String::from_utf8(help_cmd.stdout).unwrap();
+    assert!(
+        help_cmd_out.contains("Usage: ril <COMMAND>") && !help_cmd_out.contains("lang-cli"),
+        "expected `Usage: ril` in `ril help`:\n{help_cmd_out}"
+    );
+
+    for alias in ["guide", "syntax"] {
+        let guide = Command::new(ril_bin())
+            .args(["help", alias])
+            .output()
+            .unwrap();
+        assert!(guide.status.success());
+        let guide_out = String::from_utf8(guide.stdout).unwrap();
+        for needle in [
+            "# Ril Guide and Paradigms",
+            "Reserved keywords (32",
+            "Protected primitive types (7",
+            "defer?",
+            "@ctl -> never",
+            "Super::",
+        ] {
+            assert!(
+                guide_out.contains(needle),
+                "missing `{needle}` in `ril help {alias}`:\n{guide_out}"
+            );
+        }
     }
 
     let manifest = Command::new(ril_bin())
@@ -2323,6 +2354,8 @@ fn cli_help_subcommands_and_topics_cover_manifest_targets_and_cross_compile() {
         "[resources]",
         "[targets]",
         "[test]",
+        "src/*_test.ril",
+        "tests/*_test.ril",
         "[lint]",
         "[lint.options]",
         "[target.native]",
@@ -2402,4 +2435,350 @@ fn cli_help_subcommands_and_topics_cover_manifest_targets_and_cross_compile() {
             String::from_utf8_lossy(&out.stderr)
         );
     }
+}
+
+#[test]
+fn cli_agent_ergonomics_macro_docs_diagnostics_safe_fixes_and_test_hints() {
+    // 1. `ril doc std/macro` and `ril doc std --search` expose built-in Macro::* items.
+    let macro_doc = Command::new(ril_bin())
+        .args(["doc", "std/macro", "--signatures-only"])
+        .output()
+        .unwrap();
+    assert!(macro_doc.status.success());
+    let macro_out = String::from_utf8(macro_doc.stdout).unwrap();
+    for needle in [
+        "pub type Call",
+        "pub type Arms<Subject, Result>",
+        "pub type Variants",
+        "pub meta fn identifier(name: str)",
+    ] {
+        assert!(
+            macro_out.contains(needle),
+            "missing `{needle}` in `ril doc std/macro`:\n{macro_out}"
+        );
+    }
+
+    let search_arms = Command::new(ril_bin())
+        .args(["doc", "std", "--search", "Arms"])
+        .output()
+        .unwrap();
+    assert!(search_arms.status.success());
+    assert!(
+        String::from_utf8(search_arms.stdout)
+            .unwrap()
+            .contains("pub type Arms<Subject, Result>")
+    );
+
+    let dir = tempfile::tempdir().unwrap();
+
+    // 2. Inline `meta[Test::Case]` in `src/<name>.ril` triggers a discovery hint on `ril test <dir>`.
+    let hint_pkg = dir.path().join("hint_pkg");
+    fs::create_dir_all(hint_pkg.join("src")).unwrap();
+    fs::write(
+        hint_pkg.join("ril.toml"),
+        "[package]\nname = \"hint_pkg\"\n",
+    )
+    .unwrap();
+    fs::write(
+        hint_pkg.join("src/hint_pkg.ril"),
+        "use std/test\nmeta[Test::Case]\nfn inline_case() -> () { Test::assert(true) }\n",
+    )
+    .unwrap();
+    let test_hint = Command::new(ril_bin())
+        .args(["test"])
+        .arg(&hint_pkg)
+        .output()
+        .unwrap();
+    assert!(test_hint.status.success());
+    let hint_err = String::from_utf8_lossy(&test_hint.stderr);
+    assert!(
+        hint_err.contains("src/*_test.ril") && hint_err.contains("tests/*_test.ril"),
+        "expected inline test discovery hint, got:\n{hint_err}"
+    );
+
+    // 3. E0401 (`ref` on non-writable arg) and E0357 (missing `var` field modifier) auto-fix cleanly.
+    let fix_file = dir.path().join("autofix_modes.ril");
+    fs::write(
+        &fix_file,
+        "use std/test\npub type Counter = .{ var n: int }\npub fn make(n: int) -> new Counter { Counter.{ n } }\npub fn eq_check(x: int) -> bool {\n    Test::assert_eq(ref x, ref 1)\n    true\n}\n",
+    )
+    .unwrap();
+    let fix_out = Command::new(ril_bin())
+        .args(["fix"])
+        .arg(&fix_file)
+        .output()
+        .unwrap();
+    assert!(
+        fix_out.status.success(),
+        "expected E0401/E0357 auto-fix to succeed, stderr:\n{}",
+        String::from_utf8_lossy(&fix_out.stderr)
+    );
+    let fixed_src = fs::read_to_string(&fix_file).unwrap();
+    assert!(
+        fixed_src.contains("Counter.{ var n }") && fixed_src.contains("Test::assert_eq(x, 1)"),
+        "unexpected fixed source:\n{fixed_src}"
+    );
+
+    // 4. High-value diagnostic guidance: E0535, E0314 (@ctl -> never), E0301 static check,
+    //    E0523 handler hold secondary span, and E0625 linear generic note/help.
+    let diag_file = dir.path().join("diag_guidance.ril");
+    fs::write(
+        &diag_file,
+        r#"use std/test
+pub type Box = .{ var n: int }
+pub linear type nom Res(int)
+eff Abort { fn fail(msg: str) @ctl -> never }
+pub type fn OnlyStr<T> -> bool { match <T> { <str> -> true; _ -> false } }
+
+pub fn bad_freeze() -> Box {
+    let mut b = Box.{ var n: 1 }
+    b.n += 1
+    let snap = b
+    b.n += 1
+    snap
+}
+
+pub fn bad_abort_handler() -> int {
+    with @ctl Abort::fail = \msg, k -> 0
+    Abort::fail("boom")
+}
+
+pub fn need_str<T |> OnlyStr>(x: T) -> T { x }
+pub fn bad_static_check() -> int { need_str(42) }
+
+pub mut fn bump(mut b: Box) -> () { b.n += 1 }
+pub fn bad_handler_hold() -> int {
+    let mut b = Box.{ var n: 1 }
+    with @ctl Abort::fail = \_ -> b.n
+    bump(mut b)
+    b.n
+}
+
+pub fn bad_linear_generic() -> () {
+    let res: !<Res, str> = Err("nope")
+    let _ = Test::expect_err(res)
+}
+"#,
+    )
+    .unwrap();
+    let diag_chk = Command::new(ril_bin())
+        .args(["check"])
+        .arg(&diag_file)
+        .output()
+        .unwrap();
+    assert!(!diag_chk.status.success());
+    let diag_err = String::from_utf8_lossy(&diag_chk.stderr);
+    for needle in [
+        "clone(ref x)",
+        "abort-only `@ctl -> never` handlers cannot resume",
+        "does not satisfy static check `OnlyStr`",
+        "active handler hold starts here",
+        "must-consume type `Res` instantiated for generic parameter `T`",
+    ] {
+        assert!(
+            diag_err.contains(needle),
+            "missing guidance `{needle}` in check output:\n{diag_err}"
+        );
+    }
+
+    // 5. Failed macro expansion does NOT emit false `unused_param` safe fixes on sibling macro functions,
+    //    and `a generator must return a template` points to the user file (not std/macro.ril).
+    let macro_err_file = dir.path().join("macro_err.ril");
+    fs::write(
+        &macro_err_file,
+        r#"use std/macro
+type sum Ev { A; B(int) }
+quote fn id_macro(x: int) -> int { x }
+pub fn sibling(val: int) -> int { macro(id_macro(val)) }
+pub fn broken(e: Ev) -> str {
+    match e {
+        macro(Macro::each(Meta::sum_cases(<Ev>), \c -> c.tag))
+    }
+}
+"#,
+    )
+    .unwrap();
+    let macro_chk = Command::new(ril_bin())
+        .args(["check", "--with-lint"])
+        .arg(&macro_err_file)
+        .output()
+        .unwrap();
+    assert!(!macro_chk.status.success());
+    let macro_err = String::from_utf8_lossy(&macro_chk.stderr);
+    assert!(
+        macro_err.contains("a generator must return a template")
+            && macro_err.contains("macro_err.ril:"),
+        "expected user-file span for generator error, got:\n{macro_err}"
+    );
+    assert!(
+        !macro_err.contains("unused_param"),
+        "expected no false unused_param on sibling macro function, got:\n{macro_err}"
+    );
+}
+
+#[test]
+fn cli_polish_doc_tags_fix_diff_tests_flag_expansions_and_c_ffi_diags() {
+    // 1. `ril doc` strips implicit `@gc`/`@alloc` from signatures and shows `-- [gc]` / `-- [alloc]` tags,
+    //    while keeping explicit `@no(...)` annotations intact.
+    let map_doc = Command::new(ril_bin())
+        .args(["doc", "std/map", "--signatures-only"])
+        .output()
+        .unwrap();
+    assert!(map_doc.status.success());
+    let map_out = String::from_utf8(map_doc.stdout).unwrap();
+    assert!(
+        !map_out.contains(" @gc "),
+        "expected implicit `@gc` moved out of signature:\n{map_out}"
+    );
+    assert!(
+        map_out.contains("-- [gc]"),
+        "expected trailing `-- [gc]` tag:\n{map_out}"
+    );
+
+    let sys_doc = Command::new(ril_bin())
+        .args(["doc", "std/sys", "--signatures-only"])
+        .output()
+        .unwrap();
+    assert!(sys_doc.status.success());
+    let sys_out = String::from_utf8(sys_doc.stdout).unwrap();
+    assert!(
+        !sys_out.contains(" @alloc "),
+        "expected implicit `@alloc` moved out of signature:\n{sys_out}"
+    );
+    assert!(
+        sys_out.contains(", alloc]") || sys_out.contains("-- [alloc]"),
+        "expected trailing `alloc` tag:\n{sys_out}"
+    );
+    assert!(
+        sys_out.contains("@no(gc"),
+        "expected explicit `@no(gc...)` preserved in signature:\n{sys_out}"
+    );
+
+    let dir = tempfile::tempdir().unwrap();
+
+    // 2. `ril fix --diff` displays real relative paths and prints remaining warnings to stderr.
+    let pkg = dir.path().join("demo_pkg");
+    fs::create_dir_all(pkg.join("src")).unwrap();
+    fs::create_dir_all(pkg.join("tests")).unwrap();
+    fs::write(pkg.join("ril.toml"), "[package]\nname = \"demo_pkg\"\n").unwrap();
+    fs::write(
+        pkg.join("src/demo_pkg.ril"),
+        "pub fn double(x: int) -> int {\n    let unused_val = 10\n    return x * 2\n}\npub fn too_many(a: int, b: int, c: int, d: int, e: int, f: int, g: int, h: int, i: int) -> int {\n    a + b + c + d + e + f + g + h + i\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        pkg.join("tests/api_test.ril"),
+        "use std/test\nuse demo_pkg as Demo\n\nmeta[Test::Case]\nfn checks_double() -> () {\n    let dead_test_var = 99\n    Test::assert_eq(Demo::double(2), 4)\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        pkg.join("src/unit_test.ril"),
+        "use std/test\nuse pkg as Demo\n\nmeta[Test::Case]\nfn checks_unit() -> () {\n    return Test::assert_eq(Demo::double(3), 6)\n}\n",
+    )
+    .unwrap();
+
+    let diff_out = Command::new(ril_bin())
+        .current_dir(&pkg)
+        .args(["fix", "--diff", "."])
+        .output()
+        .unwrap();
+    assert!(diff_out.status.success());
+    let diff_stdout = String::from_utf8(diff_out.stdout).unwrap();
+    let diff_stderr = String::from_utf8(diff_out.stderr).unwrap();
+    assert!(
+        diff_stdout.contains("--- a/src/demo_pkg.ril")
+            && !diff_stdout.contains("a/pkg/demo_pkg.ril"),
+        "expected real relative path in diff header, got:\n{diff_stdout}"
+    );
+    assert!(
+        diff_stderr.contains("remaining") && diff_stderr.contains("too_many"),
+        "expected summary and remaining warning on stderr:\n{diff_stderr}"
+    );
+
+    // 3. `ril check --with-lint --tests` checks package sources AND `src/*_test.ril` / `tests/*_test.ril`,
+    //    and `ril fix --tests` fixes issues inside test files too.
+    let chk_tests = Command::new(ril_bin())
+        .args(["check", "--with-lint", "--tests"])
+        .arg(&pkg)
+        .output()
+        .unwrap();
+    let chk_tests_err = String::from_utf8(chk_tests.stderr).unwrap();
+    assert!(
+        chk_tests_err.contains("dead_test_var") && chk_tests_err.contains("needless_return"),
+        "expected lint diagnostics from both src and tests, got:\n{chk_tests_err}"
+    );
+
+    let fix_tests = Command::new(ril_bin())
+        .args(["fix", "--tests"])
+        .arg(&pkg)
+        .output()
+        .unwrap();
+    assert!(
+        fix_tests.status.success(),
+        "expected `ril fix --tests` to succeed, stderr:\n{}",
+        String::from_utf8_lossy(&fix_tests.stderr)
+    );
+    let fixed_src = fs::read_to_string(pkg.join("src/demo_pkg.ril")).unwrap();
+    let fixed_unit = fs::read_to_string(pkg.join("src/unit_test.ril")).unwrap();
+    let fixed_api = fs::read_to_string(pkg.join("tests/api_test.ril")).unwrap();
+    assert!(!fixed_src.contains("return x * 2"), "{fixed_src}");
+    assert!(
+        !fixed_unit.contains("return Test::assert_eq"),
+        "{fixed_unit}"
+    );
+    assert!(
+        fixed_api.contains("_dead_test_var") || !fixed_api.contains("dead_test_var"),
+        "{fixed_api}"
+    );
+
+    // 4. `ril inspect --include expansions` formats `let val` cleanly and omits probe `let _ : ...`.
+    let macro_file = dir.path().join("expand_clean.ril");
+    fs::write(
+        &macro_file,
+        "quote fn log_if(cond: bool, msg: quote<str>) -> str {\n    if cond { quote[msg] } else { \"off\" }\n}\npub fn run(flag: bool) -> str { macro(log_if(flag, quote(\"hi\"))) }\n",
+    )
+    .unwrap();
+    let inspect_out = Command::new(ril_bin())
+        .args(["inspect", "--include", "expansions"])
+        .arg(&macro_file)
+        .output()
+        .unwrap();
+    assert!(inspect_out.status.success());
+    let inspect_json: serde_json::Value = serde_json::from_slice(&inspect_out.stdout).unwrap();
+    let expansion = inspect_json["macros"][0]["expansion"].as_str().unwrap();
+    assert!(
+        expansion.contains("let cond") && !expansion.contains("letcond"),
+        "expected clean spacing after `let`, got:\n{expansion}"
+    );
+    assert!(
+        !expansion.contains("let _ : str"),
+        "expected probe statement stripped from expansion output, got:\n{expansion}"
+    );
+
+    // 5. `ril build --target c --unit lib` renders unsupported tuple types in clean Ril syntax.
+    let c_pkg = dir.path().join("c_tuple_pkg");
+    fs::create_dir_all(c_pkg.join("src")).unwrap();
+    fs::write(
+        c_pkg.join("ril.toml"),
+        "[package]\nname = \"c_tuple_pkg\"\n",
+    )
+    .unwrap();
+    fs::write(
+        c_pkg.join("src/c_tuple_pkg.ril"),
+        "pub fn unpack(x: 0..4) -> (0..4, 0..16) { (x, x * 2) }\n",
+    )
+    .unwrap();
+    let c_build = Command::new(ril_bin())
+        .args(["build", "--target", "c", "--unit", "lib"])
+        .arg(&c_pkg)
+        .output()
+        .unwrap();
+    assert!(!c_build.status.success());
+    let c_err = String::from_utf8_lossy(&c_build.stderr);
+    assert!(
+        c_err.contains("(0..=3, 0..=15)")
+            && c_err.contains("in exported function `unpack`")
+            && !c_err.contains("Tuple(["),
+        "expected clean Ril type in C FFI diagnostic, got:\n{c_err}"
+    );
 }

@@ -953,6 +953,37 @@ impl Checker<'_> {
                                 delta: None,
                             });
                         }
+                    } else if arg.mode == Mode::Ref {
+                        diag =
+                            diag.with_help("remove `ref`; non-writable values are passed directly");
+                        if let Some(mode_span) = arg.mode_span {
+                            let file_text = self.hir.file(mode_span.file).source_text();
+                            let remove_end =
+                                file_text
+                                    .get(mode_span.end..)
+                                    .map_or(mode_span.end, |rest| {
+                                        let ws: usize = rest
+                                            .bytes()
+                                            .take_while(|b| *b == b' ' || *b == b'\t')
+                                            .count();
+                                        mode_span.end + ws
+                                    });
+                            let remove_span =
+                                Span::new(mode_span.file, mode_span.start, remove_end);
+                            diag = diag.with_fix(lang_source::fix::Fix {
+                                id: format!(
+                                    "E0401:call_mode:{}:{}",
+                                    remove_span.file.0, remove_span.start
+                                ),
+                                title: "Remove `ref` on non-writable argument".to_owned(),
+                                safety: lang_source::fix::FixSafety::Safe,
+                                kind: lang_source::fix::FixKind::CallSiteMode,
+                                is_preferred: true,
+                                is_organize_imports: false,
+                                edits: vec![lang_source::fix::TextEdit::new(remove_span, "")],
+                                delta: None,
+                            });
+                        }
                     }
                     self.error_diag(diag);
                     emitted_non_writable_e0401 = true;

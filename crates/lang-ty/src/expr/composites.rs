@@ -898,7 +898,28 @@ impl Checker<'_> {
             } else {
                 "incompatible field mode".to_owned()
             };
-            self.error(Code::E0357, span, msg);
+            let mut diag = lang_source::diag::Diagnostic::error(Code::E0357, span, msg);
+            if explicit == MemberMode::PLAIN
+                && let Some(req) = expected
+            {
+                let insert_span = Span::new(span.file, span.start, span.start);
+                diag = diag
+                    .with_help(format!("prefix this field with `{req}`"))
+                    .with_fix(lang_source::fix::Fix {
+                        id: format!("E0357:field_mode:{}:{}", span.file.0, span.start),
+                        title: format!("Insert `{req}` field modifier"),
+                        safety: lang_source::fix::FixSafety::Safe,
+                        kind: lang_source::fix::FixKind::CallSiteMode,
+                        is_preferred: true,
+                        is_organize_imports: false,
+                        edits: vec![lang_source::fix::TextEdit::new(
+                            insert_span,
+                            format!("{req} "),
+                        )],
+                        delta: None,
+                    });
+            }
+            self.error_diag(diag);
         }
     }
 

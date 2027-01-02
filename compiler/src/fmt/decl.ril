@@ -619,13 +619,22 @@ pkg fn print_variant(variant: Variant, next_limit: int) @Fmt -> DocId {
                             SpannedDoc::(.{ span: tsp, doc: Context::concat([sdoc, tdoc]) }),
                         )
                     }
+                    let payload_end = match Tokens::find_bracket_span(
+                        Fmt::tokens(),
+                        name._.span._.end,
+                        payload_limit,
+                        "(",
+                    ) {
+                        Some(_, close_end) -> close_end
+                        None -> payload_limit
+                    }
                     Array::push(
                         mut parts,
                         Context::delimited_list(
                             "(",
                             ")",
                             ref items,
-                            (name._.span._.end, payload_limit),
+                            (name._.span._.end, payload_end),
                         ),
                     )
                 }

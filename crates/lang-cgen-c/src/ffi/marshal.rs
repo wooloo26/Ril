@@ -454,7 +454,7 @@ pub(super) fn emit_c_to_ril(
         }
         other => {
             return Err(Diagnostic::unsupported(format!(
-                "cannot marshal C return type `{other:?}` back to Ril"
+                "cannot marshal C return type `{other}` back to Ril"
             )));
         }
     }
@@ -629,7 +629,7 @@ pub(super) fn emit_ril_to_c(
         }
         other => {
             return Err(Diagnostic::unsupported(format!(
-                "cannot marshal Ril argument type `{other:?}` into `ffi(c)`"
+                "cannot marshal Ril argument type `{other}` into `ffi(c)`"
             )));
         }
     }

@@ -10,26 +10,8 @@ use lang_driver::{
 
 use crate::common::display;
 
-const TARGET_AFTER_LONG_HELP: &str = "\
-Native cross-compilation (`--triple T`):
-  Pass `--triple T` for a 64-bit native target. In environment variable names, replace
-  hyphens in `T` with underscores (e.g. `CC_aarch64_unknown_linux_gnu`).
-
-  Tool search order:
-    Linker    CLI `--linker`, `[target.native].linker`, `CC_T`, target GCC, Clang with
-              sysroot, `zig cc`, target Clang. No host-linker fallback.
-    Archiver  `AR_T`, target `ar`, `llvm-ar`, `zig ar`, then host `ar` on Linux for
-              supported ELF targets.
-    Runtime   `RIL_RUNTIME_CORE_ARCHIVE` or `RIL_RUNTIME_ARCHIVE`, `--rt-dir` or manifest,
-              `RIL_RT_DIR`, `<T>/` and `../lib/ril/rt/<T>/` beside `ril`, then Cargo cache
-              or build.
-
-Examples:
-  ril target check-rt --triple aarch64-unknown-linux-gnu
-  ril target build-rt --triple aarch64-unknown-linux-gnu --out-dir dist/rt";
-
 #[derive(Args)]
-#[command(after_long_help = TARGET_AFTER_LONG_HELP)]
+#[command(after_long_help = lang_driver::help_text::TARGET_AFTER_LONG_HELP)]
 pub(crate) struct TargetArgs {
     #[command(subcommand)]
     pub(crate) command: TargetCommand,

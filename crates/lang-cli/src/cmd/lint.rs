@@ -15,21 +15,8 @@ use crate::common::{
     render_lint_diagnostic, resolve_incremental_dir, resolve_target_lint_config, run_watch_loop,
 };
 
-const LINT_AFTER_LONG_HELP: &str = "\
-Inline directives & reviewing integer bounds:
-  Explain inline `-- lint: allow(rule)` or `-- lint: expect(rule)` directives with a trailing
-  `-- <reason>`.
-
-  Opt-in rules for reviewing range proofs and panic boundaries (no automatic fix):
-    silent_range_fallback   Flags literal substitutions on failed range guards.
-    unnamed_large_bound     Flags decimal bounds larger in magnitude than `U16_MAX` for review.
-    explicit_panic          Flags runtime panic references and panicking helpers outside tests.
-
-Run `ril lint --list-rules` for every rule ID, category, default level, and auto-fix safety.
-See `ril help manifest` for `[lint]` and `[lint.options]` configuration in `ril.toml`.";
-
 #[derive(Args)]
-#[command(after_long_help = LINT_AFTER_LONG_HELP)]
+#[command(after_long_help = lang_driver::help_text::LINT_AFTER_LONG_HELP)]
 pub(crate) struct LintArgs {
     /// Files or package directories to lint (defaults to `[targets]` in `ril.toml` or `.`)
     pub(crate) paths: Vec<PathBuf>,
