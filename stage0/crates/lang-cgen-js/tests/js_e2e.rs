@@ -64,6 +64,7 @@ fn compile_ril_to_js(
             is_executable: unit == Unit::Bin,
             output_file_name: "out.mjs".to_owned(),
             ffi_module_base: None,
+            test_batch: false,
         },
     )
     .map_err(|d| vec![d])

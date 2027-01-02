@@ -28,6 +28,8 @@ pub struct JsEmitOptions {
     pub output_file_name: String,
     /// Optional base directory path used to compute relative companion `*.ffi.js` import specifiers.
     pub ffi_module_base: Option<String>,
+    /// Emit a single-process `__TEST_BATCH` runner entrypoint alongside single-test dispatch.
+    pub test_batch: bool,
 }
 
 impl Default for JsEmitOptions {
@@ -39,6 +41,7 @@ impl Default for JsEmitOptions {
             is_executable: true,
             output_file_name: "index.mjs".to_owned(),
             ffi_module_base: None,
+            test_batch: false,
         }
     }
 }

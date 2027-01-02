@@ -998,6 +998,7 @@ fn run_backend_for_target(
                     emit_dts: false,
                     inline_runtime: true,
                     output_file_name: "test_suite.mjs".to_owned(),
+                    test_batch: true,
                     ..JsEmitOptions::default()
                 },
             )
@@ -1006,29 +1007,40 @@ fn run_backend_for_target(
             fs::write(&js_path, &js_out.js)
                 .map_err(|e| vec![Diagnostic::unsupported(format!("write test js: {e}"))])?;
             let node_script = to_node_path(&js_path, use_wslpath);
-            let all_indices: Vec<usize> = (0..runnable.len()).collect();
-            Ok(execute_subprocess_indices(
+            let batch_out_path = tmp_dir.path().join("batch_results.tsv");
+            let _ = fs::write(&batch_out_path, b"");
+            let node_batch_out = to_node_path(&batch_out_path, use_wslpath);
+            Ok(execute_batched_subprocess_indices(
                 target_name,
                 typed,
                 &loaded.disk_paths,
                 runnable,
-                &all_indices,
+                lowered.program.statics.is_empty(),
                 default_timeout,
+                timeout_explicit,
+                force_isolate,
                 jobs,
                 fail_fast,
+                &batch_out_path,
+                |batch_csv, ff| {
+                    let mut cmd = Command::new(&node_bin);
+                    cmd.arg(&node_script)
+                        .env("__TEST_BATCH", batch_csv)
+                        .env("__TEST_BATCH_OUT", &node_batch_out)
+                        .env("__TEST_FAIL_FAST", if ff { "1" } else { "0" });
+                    if use_wslpath {
+                        append_wslenv(
+                            &mut cmd,
+                            &["__TEST_BATCH", "__TEST_BATCH_OUT", "__TEST_FAIL_FAST"],
+                        );
+                    }
+                    cmd
+                },
                 |idx, _| {
                     let mut cmd = Command::new(&node_bin);
                     cmd.arg(&node_script).env("__TEST_INDEX", idx.to_string());
                     if use_wslpath {
-                        let prev = std::env::var("WSLENV").unwrap_or_default();
-                        let next = if prev.is_empty() {
-                            "__TEST_INDEX".to_owned()
-                        } else if prev.split(':').any(|e| e == "__TEST_INDEX") {
-                            prev
-                        } else {
-                            format!("{prev}:__TEST_INDEX")
-                        };
-                        cmd.env("WSLENV", next);
+                        append_wslenv(&mut cmd, &["__TEST_INDEX"]);
                     }
                     cmd
                 },
@@ -1057,6 +1069,7 @@ fn run_backend_for_target(
                     is_executable: true,
                     emit_pyi: false,
                     output_file_name: "test_suite.py".to_owned(),
+                    test_batch: true,
                 },
             )
             .map_err(|d| vec![d])?;
@@ -1068,16 +1081,28 @@ fn run_backend_for_target(
             } else {
                 py_path
             };
-            let all_indices: Vec<usize> = (0..runnable.len()).collect();
-            Ok(execute_subprocess_indices(
+            let batch_out_path = tmp_dir.path().join("batch_results.tsv");
+            let _ = fs::write(&batch_out_path, b"");
+            Ok(execute_batched_subprocess_indices(
                 target_name,
                 typed,
                 &loaded.disk_paths,
                 runnable,
-                &all_indices,
+                lowered.program.statics.is_empty(),
                 default_timeout,
+                timeout_explicit,
+                force_isolate,
                 jobs,
                 fail_fast,
+                &batch_out_path,
+                |batch_csv, ff| {
+                    let mut cmd = Command::new(&py_bin);
+                    cmd.arg(&entry)
+                        .env("__TEST_BATCH", batch_csv)
+                        .env("__TEST_BATCH_OUT", &batch_out_path)
+                        .env("__TEST_FAIL_FAST", if ff { "1" } else { "0" });
+                    cmd
+                },
                 |idx, _| {
                     let mut cmd = Command::new(&py_bin);
                     cmd.arg(&entry).env("__TEST_INDEX", idx.to_string());
@@ -1261,6 +1286,175 @@ fn run_backend_for_target(
     }?;
     records.extend(target_skipped_records);
     Ok(records)
+}
+
+fn append_wslenv(cmd: &mut Command, vars: &[&str]) {
+    let mut parts: Vec<String> = std::env::var("WSLENV")
+        .unwrap_or_default()
+        .split(':')
+        .filter(|entry| !entry.is_empty())
+        .map(ToOwned::to_owned)
+        .collect();
+    for &var in vars {
+        if !parts.iter().any(|existing| existing == var) {
+            parts.push(var.to_owned());
+        }
+    }
+    cmd.env("WSLENV", parts.join(":"));
+}
+
+#[allow(clippy::too_many_arguments)]
+fn execute_batched_subprocess_indices<B, F>(
+    target_name: &str,
+    typed: &lang_ty::TypedProgram,
+    disk_paths: &BTreeMap<PathBuf, PathBuf>,
+    runnable: &[&TestCaseDesc],
+    statics_empty: bool,
+    default_timeout: u64,
+    timeout_explicit: bool,
+    force_isolate: bool,
+    jobs: usize,
+    fail_fast: bool,
+    batch_out_path: &Path,
+    make_batch_cmd: B,
+    make_single_cmd: F,
+) -> Vec<TestResultRecord>
+where
+    B: Fn(&str, bool) -> Command,
+    F: Fn(usize, &TestCaseDesc) -> Command + Sync,
+{
+    let mut batch_indices = Vec::new();
+    let mut isolated_indices = Vec::new();
+    for (idx, case) in runnable.iter().enumerate() {
+        if !force_isolate
+            && statics_empty
+            && !case.is_io
+            && !case.may_abort
+            && !case.may_diverge
+            && case.should_panic.is_none()
+            && case.timeout_ms.is_none()
+            && !timeout_explicit
+        {
+            batch_indices.push(idx);
+        } else {
+            isolated_indices.push(idx);
+        }
+    }
+
+    if batch_indices.len() <= 1 {
+        let all_indices: Vec<usize> = (0..runnable.len()).collect();
+        return execute_subprocess_indices(
+            target_name,
+            typed,
+            disk_paths,
+            runnable,
+            &all_indices,
+            default_timeout,
+            jobs,
+            fail_fast,
+            make_single_cmd,
+        );
+    }
+
+    let meta: Vec<(String, usize)> = runnable
+        .iter()
+        .map(|c| case_file_and_line(typed, disk_paths, c))
+        .collect();
+    let mut results: Vec<Option<TestResultRecord>> = vec![None; runnable.len()];
+    let mut batch_recorded: BTreeMap<usize, (bool, u64)> = BTreeMap::new();
+
+    let batch_csv = batch_indices
+        .iter()
+        .map(usize::to_string)
+        .collect::<Vec<_>>()
+        .join(",");
+    let batch_timeout = default_timeout
+        .saturating_mul(batch_indices.len().min(8) as u64)
+        .max(default_timeout);
+    let _ = run_command_with_timeout(make_batch_cmd(&batch_csv, fail_fast), batch_timeout);
+    if let Ok(text) = fs::read_to_string(batch_out_path) {
+        for line in text.lines() {
+            let mut cols = line.split('\t');
+            let Some(raw_idx) = cols.next() else { continue };
+            let Some(status_col) = cols.next() else {
+                continue;
+            };
+            let Some(raw_ms) = cols.next() else { continue };
+            let Ok(idx) = raw_idx.parse::<usize>() else {
+                continue;
+            };
+            let ms = raw_ms.parse::<u64>().unwrap_or(0);
+            batch_recorded.insert(idx, (status_col == "PASS", ms));
+        }
+    }
+
+    let mut batch_saw_fail = false;
+    let mut fallback_indices = Vec::new();
+    for &idx in &batch_indices {
+        match batch_recorded.get(&idx).copied() {
+            Some((true, duration_ms)) => {
+                if let Some(case) = runnable.get(idx) {
+                    let (file, line) = meta.get(idx).cloned().unwrap_or_default();
+                    if let Some(slot) = results.get_mut(idx) {
+                        *slot = Some(TestResultRecord {
+                            target: target_name.to_owned(),
+                            full_id: case.full_id.clone(),
+                            display_name: case.display_name.clone(),
+                            file,
+                            line,
+                            is_io: case.is_io,
+                            tags: case.tags.clone(),
+                            duration_ms,
+                            status: TestStatus::Passed,
+                            stdout: String::new(),
+                            stderr: String::new(),
+                        });
+                    }
+                }
+            }
+            Some((false, _)) => {
+                batch_saw_fail = true;
+                fallback_indices.push(idx);
+            }
+            None => {
+                if !(fail_fast && batch_saw_fail) {
+                    fallback_indices.push(idx);
+                }
+            }
+        }
+    }
+
+    if !(fail_fast && batch_saw_fail) {
+        fallback_indices.extend(isolated_indices);
+    }
+    fallback_indices.sort_unstable();
+    if !fallback_indices.is_empty() {
+        let fallback_recs = execute_subprocess_indices(
+            target_name,
+            typed,
+            disk_paths,
+            runnable,
+            &fallback_indices,
+            default_timeout,
+            jobs,
+            fail_fast,
+            make_single_cmd,
+        );
+        let id_to_idx: BTreeMap<&str, usize> = runnable
+            .iter()
+            .enumerate()
+            .map(|(idx, c)| (c.full_id.as_str(), idx))
+            .collect();
+        for rec in fallback_recs {
+            if let Some(&idx) = id_to_idx.get(rec.full_id.as_str())
+                && let Some(slot) = results.get_mut(idx)
+            {
+                *slot = Some(rec);
+            }
+        }
+    }
+
+    results.into_iter().flatten().collect()
 }
 
 #[allow(clippy::too_many_arguments)]

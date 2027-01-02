@@ -144,6 +144,7 @@ impl Compiler {
             emit_pyi: false,
             is_executable: true,
             output_file_name: "main.py".to_owned(),
+            test_batch: false,
         };
         let built = self.build_py_to_dir(package, dir.path(), source_dir, &opts)?;
         let out = Command::new(py_bin)

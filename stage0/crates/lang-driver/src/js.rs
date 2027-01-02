@@ -170,6 +170,7 @@ impl Compiler {
             is_executable: true,
             output_file_name: "main.mjs".to_owned(),
             ffi_module_base: None,
+            test_batch: false,
         };
         let built = self.build_js_to_dir(package, dir.path(), source_dir, &opts)?;
         let node_entry = to_node_path(&built.js_path, use_wslpath);

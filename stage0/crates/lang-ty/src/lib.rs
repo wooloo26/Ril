@@ -85,6 +85,14 @@ pub fn check_full_stdlib(
     check::check_full_stdlib(hir, budget)
 }
 
+pub fn check_stdlib_subset(
+    hir: Program,
+    reachable: std::collections::HashSet<lang_hir::DefinitionId>,
+    budget: Option<u64>,
+) -> Result<TypedProgram, Vec<Diagnostic>> {
+    check::check_stdlib_subset(hir, reachable, budget)
+}
+
 /// Partial typecheck for IDE/LSP use: returns the best-effort `TypedProgram`
 /// alongside any type diagnostics.
 pub fn check_partial(hir: Program, budget: Option<u64>) -> (TypedProgram, Vec<Diagnostic>) {

@@ -22,6 +22,7 @@ fn compile_ril_to_py(
         emit_pyi: unit == Unit::Lib,
         is_executable: unit != Unit::Lib,
         output_file_name: entry_name.replace(".ril", ".py"),
+        test_batch: false,
     };
     compiler.compile_py(&pkg, &opts)
 }

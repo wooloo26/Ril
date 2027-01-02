@@ -115,7 +115,7 @@ fn collect_transitive_embedded_std(pkg: &VirtualPackage) -> BTreeMap<String, &'s
 fn compute_compiler_digest(root: &Path, pkg: &VirtualPackage) -> Result<String, String> {
     let mut hasher = Sha256::new();
     hasher.update(CACHE_SCHEMA_TAG);
-    hasher.update(crate::incremental::compiler_fingerprint().as_bytes());
+    hasher.update(env!("RIL_FMT_COMPILER_FINGERPRINT").as_bytes());
     hasher.update([0]);
     hasher.update(std::env::consts::ARCH.as_bytes());
     hasher.update([0]);

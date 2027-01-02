@@ -500,7 +500,8 @@ pub fn analyze_with_no_and_pruning(
     no: NoProfile,
     prune_unreachable_stdlib: bool,
 ) -> BehaviorAnalysis {
-    analyze_with_plan(program, analysis, imports, no, prune_unreachable_stdlib).0
+    let reachable = prune_unreachable_stdlib.then(|| program.hir.reachable_stdlib_defs());
+    analyze_with_plan(program, analysis, imports, no, reachable.as_ref()).0
 }
 
 fn collect<'a>(
@@ -549,13 +550,12 @@ pub(crate) fn analyze_with_plan(
     analysis: &Analysis,
     imports: &crate::ImportedAccess,
     no: NoProfile,
-    prune_unreachable_stdlib: bool,
+    reachable_stdlib: Option<&std::collections::HashSet<DefinitionId>>,
 ) -> (BehaviorAnalysis, lang_ty::LoweringPlan) {
     let summary_hints = build_stack_array_summary_hints(program, analysis);
     let stack_arrays = program.compute_stack_arrays_with_summaries(&summary_hints);
-    let reachable = prune_unreachable_stdlib.then(|| program.hir.reachable_stdlib_defs());
     let (mut collector, all_fns) =
-        collect(program, analysis, imports, stack_arrays, reachable.as_ref());
+        collect(program, analysis, imports, stack_arrays, reachable_stdlib);
     collector.seed_imported_behaviors();
 
     // Package-level `no = [...]` enforcement on entrypoints (Bin) or public exports (Lib).

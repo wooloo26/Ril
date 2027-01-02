@@ -242,6 +242,13 @@ pub fn check_stdlib_full(program: &TypedProgram) -> (Analysis, Vec<Diagnostic>) 
     check::analyze_stdlib_full(program, &ImportedAccess::default())
 }
 
+pub fn check_stdlib_subset(
+    program: &TypedProgram,
+    reachable_stdlib: &std::collections::HashSet<lang_hir::DefinitionId>,
+) -> (Analysis, Vec<Diagnostic>) {
+    check::analyze_stdlib_subset(program, &ImportedAccess::default(), reachable_stdlib)
+}
+
 pub fn horn_rules(program: &TypedProgram) -> Vec<horn::Rule<usize>> {
     horn_rules_with_imports(program, &ImportedAccess::default())
 }

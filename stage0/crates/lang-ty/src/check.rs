@@ -34,11 +34,11 @@ use super::{
 pub(super) const DEFAULT_BUDGET: u64 = lang_source::DEFAULT_STATIC_BUDGET;
 pub(super) const MAX_TYPE_EVAL_DEPTH: u64 = 256;
 
-#[derive(Clone, Copy)]
 enum LibraryCheck {
     Complete,
     Reachable,
     Static(DefinitionId),
+    Subset(HashSet<DefinitionId>),
 }
 
 /// Prepare an embedded static dependency for a compiler-owned call. Keep
@@ -117,6 +117,27 @@ pub(crate) fn check_full_stdlib(
     }
 }
 
+pub(crate) fn check_stdlib_subset(
+    hir: Program,
+    reachable: HashSet<DefinitionId>,
+    budget: Option<u64>,
+) -> Result<TypedProgram, Vec<Diagnostic>> {
+    hir.require_expanded_library()
+        .map_err(|error| vec![error])?;
+    let (program, diagnostics) = check_impl(
+        hir,
+        budget,
+        ImportedTables::default(),
+        false,
+        LibraryCheck::Subset(reachable),
+    );
+    if diagnostics.is_empty() {
+        Ok(program)
+    } else {
+        Err(diagnostics)
+    }
+}
+
 pub(super) fn check_partial_with_imports(
     hir: Program,
     budget: Option<u64>,
@@ -135,10 +156,11 @@ fn check_impl(
     let mut ck = Checker::new(&hir, budget, imported);
     loop {
         let known = ck.arithmetic_parameters.clone();
-        ck.reachable_stdlib = match selection {
+        ck.reachable_stdlib = match &selection {
             LibraryCheck::Complete => None,
             LibraryCheck::Reachable => Some(hir.reachable_stdlib_defs()),
-            LibraryCheck::Static(root) => Some(hir.reachable_stdlib_from([root])),
+            LibraryCheck::Static(root) => Some(hir.reachable_stdlib_from([*root])),
+            LibraryCheck::Subset(reachable) => Some(reachable.clone()),
         };
         // Explicit static calls have no syntactic use in the dependency
         // module. Seed the ordinary transitive analysis with the resolved

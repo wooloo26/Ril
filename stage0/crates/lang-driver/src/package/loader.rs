@@ -741,10 +741,16 @@ pub fn load_package_with_paths(
 
 pub(super) fn queue_stdlib_overlays(std_dir: &Path, pending: &mut Vec<(PathBuf, PathBuf)>) {
     let src_dir = std_dir.join("src");
-    for (_, _, vpath) in lang_hir::stdlib_file_specs() {
+    for (stem, _, vpath) in lang_hir::stdlib_file_specs() {
         let rel = vpath.strip_prefix("std/").unwrap_or(vpath);
         let on_disk = src_dir.join(rel);
         if on_disk.is_file() {
+            if let Some(embedded) = lang_hir::stdlib_source(stem)
+                && let Ok(disk_bytes) = fs::read(&on_disk)
+                && disk_bytes == embedded.as_bytes()
+            {
+                continue;
+            }
             let logical = PathBuf::from(vpath);
             pending.push((logical, on_disk));
         }

@@ -444,6 +444,7 @@ pub(crate) fn run_build(args: BuildArgs) -> Result<ExitCode, String> {
                 emit_pyi: !args.no_emit_dts,
                 is_executable: !package.unit.is_library(),
                 output_file_name,
+                test_batch: false,
             };
             let source_dir = if target_path.is_file() {
                 target_path.parent()
@@ -505,6 +506,7 @@ pub(crate) fn run_build(args: BuildArgs) -> Result<ExitCode, String> {
                 is_executable: !package.unit.is_library(),
                 output_file_name,
                 ffi_module_base: None,
+                test_batch: false,
             };
             let source_dir = if target_path.is_file() {
                 target_path.parent()

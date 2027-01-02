@@ -75,23 +75,89 @@ pub(crate) fn emit_program(
 
     // 5. Executable entrypoint or library exports
     if options.is_executable {
-        let _ = writeln!(out, "def _ril_main() -> int:");
-        if features.contains(RuntimeFeatures::ASYNC) {
+        if options.test_batch {
+            let _ = writeln!(out, "def _ril_main(_run_rt=_rt) -> int:");
+            if features.contains(RuntimeFeatures::ASYNC) {
+                let _ = writeln!(
+                    out,
+                    "    return asyncio.run(_run_async(_run_rt, _fn_{}, _UNIT, [], True))",
+                    program.entry.0
+                );
+            } else {
+                let _ = writeln!(
+                    out,
+                    "    return _run_sync(_run_rt, _fn_{}, _UNIT, [], True)",
+                    program.entry.0
+                );
+            }
+            out.push('\n');
+            let _ = writeln!(out, "if __name__ == '__main__':");
+            let _ = writeln!(out, "    import os as _batch_os, time as _batch_time");
             let _ = writeln!(
                 out,
-                "    return asyncio.run(_run_async(_rt, _fn_{}, _UNIT, [], True))",
-                program.entry.0
+                "    _batch_raw = _batch_os.environ.get('__TEST_BATCH')"
             );
+            let _ = writeln!(out, "    if _batch_raw:");
+            let _ = writeln!(
+                out,
+                "        _batch_out = _batch_os.environ['__TEST_BATCH_OUT']"
+            );
+            let _ = writeln!(
+                out,
+                "        _batch_ff = _batch_os.environ.get('__TEST_FAIL_FAST') == '1'"
+            );
+            let _ = writeln!(out, "        for _raw_idx in _batch_raw.split(','):");
+            let _ = writeln!(out, "            if not _raw_idx:");
+            let _ = writeln!(out, "                continue");
+            let _ = writeln!(
+                out,
+                "            _batch_os.environ['__TEST_INDEX'] = _raw_idx"
+            );
+            let _ = writeln!(
+                out,
+                "            _batch_rt = _RilRuntime(_TAG_NAMES, _RECORD_SHAPES)"
+            );
+            let _ = writeln!(out, "            _t0 = _batch_time.monotonic()");
+            let _ = writeln!(out, "            _passed = False");
+            let _ = writeln!(out, "            try:");
+            let _ = writeln!(out, "                _passed = _ril_main(_batch_rt) == 0");
+            let _ = writeln!(out, "            except BaseException:");
+            let _ = writeln!(out, "                _passed = False");
+            let _ = writeln!(
+                out,
+                "            _ms = int((_batch_time.monotonic() - _t0) * 1000)"
+            );
+            let _ = writeln!(
+                out,
+                "            with open(_batch_out, 'a', encoding='utf-8') as _bf:"
+            );
+            let _ = writeln!(
+                out,
+                "                _bf.write(f\"{{_raw_idx}}\\t{{'PASS' if _passed else 'FAIL'}}\\t{{_ms}}\\n\")"
+            );
+            let _ = writeln!(out, "            if (not _passed) and _batch_ff:");
+            let _ = writeln!(out, "                break");
+            let _ = writeln!(out, "        sys.exit(0)");
+            let _ = writeln!(out, "    sys.exit(_ril_main())");
         } else {
-            let _ = writeln!(
-                out,
-                "    return _run_sync(_rt, _fn_{}, _UNIT, [], True)",
-                program.entry.0
-            );
+            let _ = writeln!(out, "def _ril_main() -> int:");
+            if features.contains(RuntimeFeatures::ASYNC) {
+                let _ = writeln!(
+                    out,
+                    "    return asyncio.run(_run_async(_rt, _fn_{}, _UNIT, [], True))",
+                    program.entry.0
+                );
+            } else {
+                let _ = writeln!(
+                    out,
+                    "    return _run_sync(_rt, _fn_{}, _UNIT, [], True)",
+                    program.entry.0
+                );
+            }
+            out.push('\n');
+            let _ = writeln!(out, "if __name__ == '__main__':");
+            let _ = writeln!(out, "    sys.exit(_ril_main())");
         }
-        out.push('\n');
-        let _ = writeln!(out, "if __name__ == '__main__':");
-        let _ = writeln!(out, "    sys.exit(_ril_main())");
     } else {
         for (idx, exp) in program.exports.iter().enumerate() {
             emit_export_wrapper(&mut out, idx, exp);

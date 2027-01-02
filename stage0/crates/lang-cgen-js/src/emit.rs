@@ -161,13 +161,48 @@ pub(crate) fn emit_program(
 
     // 6. Emit executable entry point OR library exports.
     if options.is_executable {
-        w.line(&format!(
-            "const $mainRes = await runAsync($rt, $fn_{}, $UNIT, [], $rt.activeFiber);",
-            program.entry.0
-        ));
-        w.line("const $exitCode = $ops.finish($rt, $mainRes);");
-        if program.target != CompileTarget::JsBrowser {
-            w.line("if (typeof process !== \"undefined\" && $exitCode !== 0) process.exitCode = $exitCode;");
+        if options.test_batch && program.target != CompileTarget::JsBrowser {
+            w.line("if (typeof process !== \"undefined\" && process.env[\"__TEST_BATCH\"]) {");
+            w.line("  const { appendFileSync: $append } = await import(\"node:fs\");");
+            w.line("  const $batchOut = process.env[\"__TEST_BATCH_OUT\"];");
+            w.line("  const $failFast = process.env[\"__TEST_FAIL_FAST\"] === \"1\";");
+            w.line("  for (const $rawIdx of process.env[\"__TEST_BATCH\"].split(\",\")) {");
+            w.line("    if (!$rawIdx) continue;");
+            w.line("    process.env[\"__TEST_INDEX\"] = $rawIdx;");
+            w.line("    const $batchRt = createRuntime({ tagNames: $TAG_NAMES, recordShapes: $RECORD_SHAPES, host: $createHost() });");
+            w.line("    const $t0 = Date.now();");
+            w.line("    let $passed = false;");
+            w.line("    try {");
+            w.line(&format!(
+                "      const $res = await runAsync($batchRt, $fn_{}, $UNIT, [], $batchRt.activeFiber);",
+                program.entry.0
+            ));
+            w.line("      $passed = $ops.finish($batchRt, $res) === 0;");
+            w.line("    } catch (_err) {");
+            w.line("      $passed = false;");
+            w.line("    }");
+            w.line("    const $ms = Date.now() - $t0;");
+            w.line("    $append($batchOut, `${$rawIdx}\\t${$passed ? \"PASS\" : \"FAIL\"}\\t${$ms}\\n`);");
+            w.line("    if (!$passed && $failFast) break;");
+            w.line("  }");
+            w.line("  process.exit(0);");
+            w.line("} else {");
+            w.line(&format!(
+                "  const $mainRes = await runAsync($rt, $fn_{}, $UNIT, [], $rt.activeFiber);",
+                program.entry.0
+            ));
+            w.line("  const $exitCode = $ops.finish($rt, $mainRes);");
+            w.line("  if (typeof process !== \"undefined\" && $exitCode !== 0) process.exitCode = $exitCode;");
+            w.line("}");
+        } else {
+            w.line(&format!(
+                "const $mainRes = await runAsync($rt, $fn_{}, $UNIT, [], $rt.activeFiber);",
+                program.entry.0
+            ));
+            w.line("const $exitCode = $ops.finish($rt, $mainRes);");
+            if program.target != CompileTarget::JsBrowser {
+                w.line("if (typeof process !== \"undefined\" && $exitCode !== 0) process.exitCode = $exitCode;");
+            }
         }
     } else {
         for (idx, exp) in program.exports.iter().enumerate() {

@@ -885,12 +885,13 @@ pub(super) fn analyze_partial_isolated(
     prior_error_spans: &[Span],
 ) -> (Analysis, Vec<Diagnostic>) {
     let (tainted_defs, tainted_stmt_spans) = compute_tainted_defs(program, prior_error_spans);
+    let reachable = program.hir.reachable_stdlib_defs();
     analyze_with_mode_inner(
         program,
         imports,
         mode,
         no,
-        true,
+        Some(&reachable),
         &tainted_defs,
         &tainted_stmt_spans,
         prior_error_spans,
@@ -913,12 +914,13 @@ pub(super) fn analyze_with_mode_and_no(
 ) -> (Analysis, Vec<Diagnostic>) {
     let empty_defs = BTreeSet::new();
     let empty_spans = BTreeSet::new();
+    let reachable = program.hir.reachable_stdlib_defs();
     analyze_with_mode_inner(
         program,
         imports,
         mode,
         no,
-        true,
+        Some(&reachable),
         &empty_defs,
         &empty_spans,
         &[],
@@ -936,7 +938,26 @@ pub(super) fn analyze_stdlib_full(
         imports,
         super::AnalysisMode::Check,
         lang_source::target::NoProfile::NONE,
-        false,
+        None,
+        &empty_defs,
+        &empty_spans,
+        &[],
+    )
+}
+
+pub(super) fn analyze_stdlib_subset(
+    program: &TypedProgram,
+    imports: &super::ImportedAccess,
+    reachable_stdlib: &std::collections::HashSet<DefinitionId>,
+) -> (Analysis, Vec<Diagnostic>) {
+    let empty_defs = BTreeSet::new();
+    let empty_spans = BTreeSet::new();
+    analyze_with_mode_inner(
+        program,
+        imports,
+        super::AnalysisMode::Check,
+        lang_source::target::NoProfile::NONE,
+        Some(reachable_stdlib),
         &empty_defs,
         &empty_spans,
         &[],
@@ -952,12 +973,13 @@ fn analyze_with_mode_impl(
 ) -> (Analysis, Vec<Diagnostic>) {
     let empty_defs = BTreeSet::new();
     let empty_spans = BTreeSet::new();
+    let reachable = prune_unreachable_stdlib.then(|| program.hir.reachable_stdlib_defs());
     analyze_with_mode_inner(
         program,
         imports,
         mode,
         lang_source::target::NoProfile::NONE,
-        prune_unreachable_stdlib,
+        reachable.as_ref(),
         &empty_defs,
         &empty_spans,
         &[],
@@ -970,17 +992,16 @@ fn analyze_with_mode_inner(
     imports: &super::ImportedAccess,
     mode: super::AnalysisMode,
     no: lang_source::target::NoProfile,
-    prune_unreachable_stdlib: bool,
+    reachable_stdlib: Option<&std::collections::HashSet<DefinitionId>>,
     tainted_defs: &BTreeSet<DefinitionId>,
     tainted_stmt_spans: &BTreeSet<Span>,
     prior_error_spans: &[Span],
 ) -> (Analysis, Vec<Diagnostic>) {
-    let reachable_stdlib = prune_unreachable_stdlib.then(|| program.hir.reachable_stdlib_defs());
     let mut analyzer = storage::solve_recursive_storage(
         program,
         imports,
         no,
-        reachable_stdlib.as_ref(),
+        reachable_stdlib,
         tainted_defs,
         tainted_stmt_spans,
         prior_error_spans,
@@ -995,12 +1016,8 @@ fn analyze_with_mode_inner(
     if analyzer.rules.iter().any(|r| {
         r.conclusion.guarded() && !matches!(r.conclusion.obligation, Obligation::Invoke(_))
     }) {
-        analyzer.effect_plan = crate::behavior::EffectPlan::collect(
-            program,
-            &analysis,
-            imports,
-            reachable_stdlib.as_ref(),
-        );
+        analyzer.effect_plan =
+            crate::behavior::EffectPlan::collect(program, &analysis, imports, reachable_stdlib);
     }
     let effect_conditions = analyzer.solve_effect_conditions(&mut analysis);
     analyzer.effect_plan = Default::default();
@@ -1396,13 +1413,8 @@ fn analyze_with_mode_inner(
     analyzer.restrict_mode_domains(&facts, &mut domains, &mut analysis);
     analysis.closure_captures = std::mem::take(&mut analyzer.closure_captures);
     analysis.hole_contexts = std::mem::take(&mut analyzer.hole_contexts);
-    let (behavior, lowering_plan) = crate::behavior::analyze_with_plan(
-        program,
-        &analysis,
-        imports,
-        no,
-        prune_unreachable_stdlib,
-    );
+    let (behavior, lowering_plan) =
+        crate::behavior::analyze_with_plan(program, &analysis, imports, no, reachable_stdlib);
     analysis.returned_effects.clear();
     analysis.behavior = behavior;
     analysis.lowering_plan = lowering_plan;

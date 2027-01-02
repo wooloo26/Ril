@@ -20,6 +20,8 @@ pub struct PyEmitOptions {
     pub is_executable: bool,
     /// Output Python file basename (e.g. `main.py`).
     pub output_file_name: String,
+    /// Emit a single-process `__TEST_BATCH` runner entrypoint alongside single-test dispatch.
+    pub test_batch: bool,
 }
 
 impl Default for PyEmitOptions {
@@ -28,6 +30,7 @@ impl Default for PyEmitOptions {
             emit_pyi: true,
             is_executable: true,
             output_file_name: "main.py".to_owned(),
+            test_batch: false,
         }
     }
 }

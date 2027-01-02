@@ -31,9 +31,9 @@ build-release:
     cd stage0 && cargo build --release --locked -p lang-cli --bin ril
     ./target/release/ril build compiler -O 2 --opt-stack-promote -o ./target/release/ril_fmt
 
-# Ensure compiler exists and is fresh when stage0/crates/ or embedded std/*.ril changes.
+# Ensure compiler exists and is fresh when stage0/crates/ or embedded std/src/**/*.ril changes.
 # Prefers `./target/release/ril` when it is already present and up to date with Rust crates
-# (relinking only `lang-hir` if an embedded `std/*.ril` changed) so self-hosted `ril_fmt`
+# (relinking only `lang-hir` if an embedded `std/src/**/*.ril` changed) so self-hosted `ril_fmt`
 # stays fast without triggering an unexpected cold `--release` build in CI.
 _ensure-compiler:
     #!/usr/bin/env bash
@@ -199,10 +199,17 @@ doc-packages: _ensure-compiler
     #!/usr/bin/env bash
     set -euo pipefail
     mkdir -p target/package-docs
+    pids=()
     for manifest in pkgs/*/ril.toml; do
         pkg="${manifest%/*}"
-        just compiler="{{compiler}}" _run-ril doc "$pkg" --expand >"target/package-docs/${pkg##*/}.txt"
+        just compiler="{{compiler}}" _run-ril doc "$pkg" --expand >"target/package-docs/${pkg##*/}.txt" &
+        pids+=($!)
     done
+    status=0
+    for pid in "${pids[@]}"; do
+        wait "$pid" || status=1
+    done
+    exit "$status"
 
 # Lint official packages, check browser and zero-GC boundaries, and test all backends
 test-packages *args: doc-packages
@@ -210,31 +217,94 @@ test-packages *args: doc-packages
     set -euo pipefail
     shopt -s globstar nullglob
     sources=()
-    tests=(std/tests/**/*_test.ril pkgs/*/tests/**/*_test.ril)
+    browser_sources=(std/src/json.ril)
+    tests=(std/src/**/*_test.ril std/tests/**/*_test.ril pkgs/*/tests/**/*_test.ril)
+    for src in std/src/{codec,date,fp,regex}/**/*.ril; do
+        [[ "$src" == *_test.ril ]] || browser_sources+=("$src")
+    done
     for src in pkgs/*/src/**/*.ril; do
         if [[ "$src" == *_test.ril ]]; then
             tests+=("$src")
         else
             sources+=("$src")
+            browser_sources+=("$src")
         fi
     done
     # Thin roots intentionally leave optional submodules out of their import graph.
-    echo "[packages] linting and checking ${#sources[@]} modules for js/browser"
+    echo "[packages] linting ${#sources[@]} package modules and ${#tests[@]} library test modules"
     just compiler="{{compiler}}" _run-ril lint --deny warnings --deny unverified_ffi_contract --deny explicit_panic "${sources[@]}"
-    echo "[packages] linting ${#tests[@]} library test modules"
     just compiler="{{compiler}}" _run-ril lint --deny warnings --deny unnamed_large_bound --deny silent_range_fallback "${tests[@]}"
-    for src in "${sources[@]}"; do
-        just compiler="{{compiler}}" _run-ril check --target js/browser "$src"
+    echo "[packages] checking ${#browser_sources[@]} modules for js/browser and zero-GC boundaries"
+    tmp_logs="$(mktemp -d)"
+    trap 'rm -rf "$tmp_logs"' EXIT
+    check_pids=()
+    max_checks=8
+    idx=0
+    for src in "${browser_sources[@]}"; do
+        log="$tmp_logs/browser_${idx}.log"
+        idx=$((idx + 1))
+        (just compiler="{{compiler}}" _run-ril check --target js/browser "$src" >"$log" 2>&1) &
+        check_pids+=("$!:$log")
+        if [ "${#check_pids[@]}" -ge "$max_checks" ]; then
+            IFS=: read -r pid log <<<"${check_pids[0]}"
+            check_pids=("${check_pids[@]:1}")
+            if ! wait "$pid"; then cat "$log" >&2; exit 1; fi
+        fi
     done
     # Mixed modules exercise their @no(gc) entry points in black-box tests.
-    for src in pkgs/codec/src/{crc,varint}.ril pkgs/crypto/src/crypto.ril; do
-        just compiler="{{compiler}}" _run-ril check --no gc "$src"
+    for src in std/src/codec/{crc,varint}.ril pkgs/crypto/src/crypto.ril; do
+        log="$tmp_logs/nogc_${idx}.log"
+        idx=$((idx + 1))
+        (just compiler="{{compiler}}" _run-ril check --no gc "$src" >"$log" 2>&1) &
+        check_pids+=("$!:$log")
     done
+    for entry in "${check_pids[@]}"; do
+        IFS=: read -r pid log <<<"$entry"
+        if ! wait "$pid"; then cat "$log" >&2; exit 1; fi
+    done
+    targets=(
+        std/src/codec/size_test.ril
+        std/tests/codec_test.ril
+        std/tests/codec_generation_test.ril
+        std/tests/codec_lengths_test.ril
+        std/tests/date_test.ril
+        std/tests/date_cycle_test.ril
+        std/tests/date_limits_test.ril
+        std/tests/fp_test.ril
+        std/tests/fp_validation_test.ril
+        std/tests/json_test.ril
+        std/tests/json_template_test.ril
+        std/tests/regex_test.ril
+    )
     for manifest in pkgs/*/ril.toml; do
-        pkg="${manifest%/*}"
-        echo "[packages] testing $pkg (--backend all)"
-        just compiler="{{compiler}}" _run-ril test "$pkg" --backend all "$@"
+        targets+=("${manifest%/*}")
     done
+    echo "[packages] testing ${#targets[@]} std/package targets (--backend all, 4 parallel)"
+    test_pids=()
+    max_pkg_jobs=4
+    status=0
+    idx=0
+    for target in "${targets[@]}"; do
+        log="$tmp_logs/test_${idx}.log"
+        idx=$((idx + 1))
+        (
+            echo "[packages] testing $target (--backend all)"
+            just compiler="{{compiler}}" _run-ril test "$target" --backend all "$@"
+        ) >"$log" 2>&1 &
+        test_pids+=("$!:$log")
+        if [ "${#test_pids[@]}" -ge "$max_pkg_jobs" ]; then
+            IFS=: read -r pid log <<<"${test_pids[0]}"
+            test_pids=("${test_pids[@]:1}")
+            wait "$pid" || status=1
+            cat "$log"
+        fi
+    done
+    for entry in "${test_pids[@]}"; do
+        IFS=: read -r pid log <<<"$entry"
+        wait "$pid" || status=1
+        cat "$log"
+    done
+    exit "$status"
 
 # Validate SPEC.md, PARADIGMS.md, and README.md snippets (full parse + type + access checking)
 spec-sync:
@@ -401,6 +471,9 @@ vscode-typecheck:
     fi
 
 # --- Composite local CI targets ---
+
+# Ultra-fast inner loop (~20-30s warm): Rust fmt, clippy, compiler build, Ril fmt/lint, and native Ril tests
+check-fast: fmt-rust-check clippy build-compiler fmt-lang-check lint-lang test-lang
 
 # Fast inner-loop local CI (~50s warm): Rust/Ril fmt, clippy, fuzz lockfile check, ril lint, crate unit/integration tests, and native Ril tests
 ci-fast: fmt-rust-check clippy fuzz-check build-compiler fmt-lang-check lint-lang test-unit test-lang
