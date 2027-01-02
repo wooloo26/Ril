@@ -115,16 +115,14 @@ pub ref fn decode_u64_parts(ref src: []U8, offset: U62 = 0) -> !<(U32, U32, U62)
             if byte == 1 {
                 acc = macro(bits { integer or {acc} 0x8000000000000000 })
             }
-            let lo: U32 = macro(bits { integer and {acc} 0xFFFFFFFF })
-            let hi: U32 = macro(bits { integer and (shift_right {acc} 32) 0xFFFFFFFF })
+            let (hi, lo) = macro(bits(acc) { acc -> 32 | 32 })
             return Ok(lo, hi, 10)
         }
         let (continuation, payload) = macro(bits(byte) { byte -> 1 | 7 })
         let shift: 0..=56 = i * 7
         acc = macro(bits { integer or {acc} (shift_left {payload} {shift}) })
         if continuation == 0 {
-            let lo: U32 = macro(bits { integer and {acc} 0xFFFFFFFF })
-            let hi: U32 = macro(bits { integer and (shift_right {acc} 32) 0xFFFFFFFF })
+            let (hi, lo) = macro(bits(acc) { acc -> 32 | 32 })
             return Ok(lo, hi, i + 1)
         }
     }

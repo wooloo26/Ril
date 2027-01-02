@@ -319,16 +319,13 @@ sub Wire {
 
     -- Reassembles a header's argument as a scalar over the full unsigned 64-bit range.
     pub fn head_argument(head: Head) -> U64 {
-        let high: U64 = head.high
-        let low: U64 = head.low
-        macro(bits { integer or (shift_left {high} 32) {low} })
+        macro(bits { {head.high} | {head.low} })
     }
 
     -- Reads the full argument as two words. On truncation the cursor reaches the end of the input.
     pub mut fn read_head_parts(mut r: Reader, ref src: []U8) -> !<Head, WireError> {
         let first = ^read_byte(mut r, ref src)
-        let major: U8 = macro(bits { integer shift_right {first} 5 })
-        let additional: U8 = macro(bits { integer and {first} 0x1F })
+        let (major, additional) = macro(bits(first) { first -> 3 | 5 })
         let p = r._.pos
         let n = len(ref src)
         var high: U32 = 0
@@ -411,74 +408,44 @@ sub Wire {
         }
     }
 
+    -- The ten fraction bits occupy the high end of the 52-bit f64 fraction.
+    macro(bits) fn widened_f16_bits(sign: 0..2, exponent: 0..2048, fraction: 0..1024) -> U64 {
+        sign | exponent | fraction | 0:42
+    }
+
     fn decode_f16_bits(raw: U64) -> f64 {
-        let sign: U64 = macro(bits { integer and (shift_right {raw} 15) 1 })
-        let exp: U64 = macro(bits { integer and (shift_right {raw} 10) 0x1F })
-        let mant: U64 = macro(bits { integer and {raw} 0x3FF })
-        let zero64: U64 = 0
-        let exp31: U64 = 31
-        match {
-            exp == zero64 -> {
-                if mant == zero64 {
-                    Float::from_bits_u64(macro(bits { integer shift_left {sign} 63 }))
-                } else {
-                    var m: U64 = mant
-                    var e: U64 = 1009
-                    per 0..10 {
-                        let bit10: U64 = 0x400
-                        if macro(bits { integer and {m} {bit10} }) != zero64 {
-                            leave
-                        }
-                        m = macro(bits { integer shift_left (and {m} 0x3FF) 1 })
-                        if e > zero64 {
-                            e -= 1
-                        }
+        let (sign, exponent, fraction) = macro(bits(raw) { raw[0..16] -> 1 | 5 | 10 })
+        let bits = match {
+            exponent == 0 && fraction == 0 -> widened_f16_bits(sign, 0, 0)
+            exponent == 0 -> {
+                -- Normalize a subnormal before dropping its leading one.
+                var mantissa: U64 = fraction
+                var biased_exponent: 0..2048 = 1009
+                per 0..10 {
+                    if macro(bits(mantissa) { mantissa[10..11] }) != 0 {
+                        leave
                     }
-                    let frac: U64 = macro(bits { integer shift_left (and {m} 0x3FF) 42 })
-                    Float::from_bits_u64(
-                        macro(bits {
-                        integer or
-                            (shift_left {sign} 63)
-                            (shift_left {e} 52)
-                            {frac}
-                    })
-                    )
+                    mantissa = macro(bits { integer shift_left (and {mantissa} 0x3FF) 1 })
+                    if biased_exponent > 0 {
+                        biased_exponent -= 1
+                    }
                 }
+                let trailing = macro(bits(mantissa) { mantissa[0..10] })
+                widened_f16_bits(sign, biased_exponent, trailing)
             }
-            exp == exp31 -> {
-                let inf_exp: U64 = 0x7FF
-                let frac: U64 = macro(bits { integer shift_left {mant} 42 })
-                Float::from_bits_u64(
-                    macro(bits {
-                    integer or
-                        (shift_left {sign} 63)
-                        (shift_left {inf_exp} 52)
-                        {frac}
-                })
-                )
-            }
-            _ -> {
-                let e64: U64 = macro(bits { integer and {(exp + 1008)} 0x7FF })
-                let frac: U64 = macro(bits { integer shift_left {mant} 42 })
-                Float::from_bits_u64(
-                    macro(bits {
-                    integer or
-                        (shift_left {sign} 63)
-                        (shift_left {e64} 52)
-                        {frac}
-                })
-                )
-            }
+            exponent == 31 -> widened_f16_bits(sign, 0x7FF, fraction)
+            _ -> widened_f16_bits(sign, exponent + 1008, fraction)
         }
+        Float::from_bits_u64(bits)
     }
 
     pkg fn decode_float(ai: U8, arg: U64) -> !<f64, WireError> {
         match ai {
             25 -> Ok(decode_f16_bits(arg))
-            26 ->
-                Ok(Float::to_f64(Float::from_bits_u32(
-                    macro(bits { integer and {arg} 0xFFFFFFFF })
-                )))
+            26 -> {
+                let bits = macro(bits(arg) { arg[0..32] })
+                Ok(Float::to_f64(Float::from_bits_u32(bits)))
+            }
             27 -> Ok(Float::from_bits_u64(arg))
             _ -> Err(WireError::InvalidAdditionalInfo(ai))
         }

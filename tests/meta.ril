@@ -1078,7 +1078,12 @@ meta(Meta::assert(CASES[2].tag == "Rect" && CASES[2].arity == 2))
 
 meta fn static_describe(s: Shape) -> str {
     match s {
-        macro(Macro::each(Meta::sum_cases(<Shape>), \variant -> quote { Shape::[variant.tag](_) -> "{variant.tag}:{variant.arity}" }))
+        macro {
+            let variants = Meta::sum_cases(<Shape>)
+            variants |> Macro::each(\variant -> quote {
+                Shape::[variant.tag](_) -> "{variant.tag}:{variant.arity}"
+            })
+        }
     }
 }
 
@@ -1087,46 +1092,62 @@ meta(Meta::assert(static_describe(Shape::Rect(1.0, 2.0)) == "Rect:2"))
 
 fn describe_shape(s: Shape) -> str {
     match s {
-        macro(Macro::each(Meta::sum_cases(<Shape>), \variant -> {
-            if variant.arity == 0 {
-                quote { Shape::[variant.tag] -> return "{variant.tag}:unit" }
-            } else {
-                quote {
-                    Shape::[variant.tag](payload) ->
-                        meta if variant.arity == 1 {
-                            "{variant.tag}:1"
-                        } else {
-                            let (w, h) = payload
-                            "{variant.tag}:{w}x{h}"
-                        }
+        macro {
+            let variants = Meta::sum_cases(<Shape>)
+            variants |> Macro::each(\variant -> {
+                if variant.arity == 0 {
+                    quote { Shape::[variant.tag] -> return "{variant.tag}:unit" }
+                } else {
+                    quote {
+                        Shape::[variant.tag](payload) ->
+                            meta if variant.arity == 1 {
+                                "{variant.tag}:1"
+                            } else {
+                                let (w, h) = payload
+                                "{variant.tag}:{w}x{h}"
+                            }
+                    }
                 }
-            }
-        }))
+            })
+        }
     }
 }
 
 fn tag_of<T |> Meta::Sum>(val: T) -> str {
     match val {
-        macro(Macro::each(Meta::sum_cases(<T>), \variant -> quote { T::[variant.tag](_) -> "{variant.tag}({variant.arity})" }))
+        macro {
+            let variants = Meta::sum_cases(<T>)
+            variants |> Macro::each(\variant -> quote {
+                T::[variant.tag](_) -> "{variant.tag}({variant.arity})"
+            })
+        }
     }
 }
 
 mut fn push_tag<T |> Meta::Sum>(val: T, mut out: []str) -> () {
     match val {
-        macro(Macro::each(Meta::sum_cases(<T>), \variant -> quote { T::[variant.tag](_) -> Array::push(mut out, variant.tag) }))
+        macro {
+            let variants = Meta::sum_cases(<T>)
+            variants |> Macro::each(\variant -> quote {
+                T::[variant.tag](_) -> Array::push(mut out, variant.tag)
+            })
+        }
     }
 }
 
 fn mixed_manual_and_meta_recur(s: Shape) -> str {
     match s {
         Shape::Origin -> "origin!"
-        macro(Macro::each(Meta::sum_cases(<Shape>), \variant -> {
-            if variant.tag != "Origin" {
-                quote { Shape::[variant.tag](_) -> "other:{variant.tag}" }
-            } else {
-                quote {}
-            }
-        }))
+        macro {
+            let variants = Meta::sum_cases(<Shape>)
+            variants |> Macro::each(\variant -> {
+                if variant.tag != "Origin" {
+                    quote { Shape::[variant.tag](_) -> "other:{variant.tag}" }
+                } else {
+                    quote {}
+                }
+            })
+        }
     }
 }
 
@@ -1838,13 +1859,16 @@ fn finish(t: Ticket) -> int {
 
 fn consume_job(j: Job) -> int {
     match j {
-        macro(Macro::each(Meta::sum_cases(<Job>), \variant -> {
-            if variant.arity == 0 {
-                quote { Job::[variant.tag] -> 0 }
-            } else {
-                quote { Job::[variant.tag](t) -> finish(t) }
-            }
-        }))
+        macro {
+            let variants = Meta::sum_cases(<Job>)
+            variants |> Macro::each(\variant -> {
+                if variant.arity == 0 {
+                    quote { Job::[variant.tag] -> 0 }
+                } else {
+                    quote { Job::[variant.tag](t) -> finish(t) }
+                }
+            })
+        }
     }
 }
 
@@ -1882,39 +1906,45 @@ type sum Cell {
 
 ref fn read_cell(ref c: Cell) -> int {
     match ref c {
-        macro(Macro::each(Meta::sum_cases(<Cell>), \variant -> {
-            if variant.arity == 0 {
-                quote { Cell::[variant.tag] -> 0 }
-            } else {
-                if variant.arity == 1 {
-                    quote { Cell::[variant.tag](b) -> b.n }
+        macro {
+            let variants = Meta::sum_cases(<Cell>)
+            variants |> Macro::each(\variant -> {
+                if variant.arity == 0 {
+                    quote { Cell::[variant.tag] -> 0 }
                 } else {
-                    quote { Cell::[variant.tag]((a, b)) -> a.n + b.n }
+                    if variant.arity == 1 {
+                        quote { Cell::[variant.tag](b) -> b.n }
+                    } else {
+                        quote { Cell::[variant.tag]((a, b)) -> a.n + b.n }
+                    }
                 }
-            }
-        }))
+            })
+        }
     }
 }
 
 fn bump_cell(c: Cell) -> Cell {
     c |> derive(d) {
         match mut d {
-            macro(Macro::each(Meta::sum_cases(<Cell>), \variant -> {
-                if variant.arity == 0 {
-                    quote { Cell::[variant.tag] -> () }
-                } else {
-                    if variant.arity == 1 {
-                        quote { Cell::[variant.tag](b) -> b.n = b.n + 10 }
+            macro {
+                let variants = Meta::sum_cases(<Cell>)
+                variants |> Macro::each(\variant -> {
+                    if variant.arity == 0 {
+                        quote { Cell::[variant.tag] -> () }
                     } else {
-                        quote {
-                            Cell::[variant.tag]((a, b)) -> {
-                                a.n = a.n + 1
-                                b.n = b.n + 2
+                        if variant.arity == 1 {
+                            quote { Cell::[variant.tag](b) -> b.n = b.n + 10 }
+                        } else {
+                            quote {
+                                Cell::[variant.tag]((a, b)) -> {
+                                    a.n = a.n + 1
+                                    b.n = b.n + 2
+                                }
                             }
                         }
                     }
-                }
-            }))
+                })
+            }
         }
     }
 }
@@ -2040,30 +2070,43 @@ type sum QuestState { Locked; Active(int); Completed(str); Failed(str) }
 
 type fn TagOf<S |> Meta::Sum> -> type sum {
     <sum {
-        macro(Macro::each(Meta::sum_tags(<S>), \tag -> quote {
-            quote[Macro::identifier(tag)]
-        }))
+        macro {
+            let tags = Meta::sum_tags(<S>)
+            tags |> Macro::each(\tag -> quote {
+                quote[Macro::identifier(tag)]
+            })
+        }
     }>
 }
 
 type fn LifecycleEvent<S |> Meta::Sum> -> type sum {
     <sum {
         Reset
-        macro(Macro::each(Meta::sum_cases(<S>), \variant -> {
-            let name = Macro::identifier("Enter{variant.tag}")
-            quote { quote[name](S.[variant.tag]) }
-        }))
-        macro(Macro::each(Meta::sum_cases(<S>), \variant -> {
-            let name = Macro::identifier("Exit{variant.tag}")
-            quote { quote[name](S.[variant.tag]) }
-        }))
+        macro {
+            let variants = Meta::sum_cases(<S>)
+            variants |> Macro::each(\variant -> {
+                let name = Macro::identifier("Enter{variant.tag}")
+                quote { quote[name](S.[variant.tag]) }
+            })
+        }
+        macro {
+            let variants = Meta::sum_cases(<S>)
+            variants |> Macro::each(\variant -> {
+                let name = Macro::identifier("Exit{variant.tag}")
+                quote { quote[name](S.[variant.tag]) }
+            })
+        }
     }>
 }
 
 type fn ZeroArgGraph -> type sum {
     <sum {
         Start
-        macro(Macro::each(["Run", "Stop"], \name -> quote { quote[Macro::identifier(name)](int) }))
+        macro {
+            ["Run", "Stop"] |> Macro::each(\name -> quote {
+                quote[Macro::identifier(name)](int)
+            })
+        }
     }>
 }
 
@@ -2275,13 +2318,16 @@ meta fn read_default<T |> Meta::NominalRecord>(target: type<T>, key: str |> Meta
 meta fn describe_static(s: Shape) -> str {
     let sep = ":"
     match s {
-        macro(Macro::each(Meta::sum_cases(<Shape>), \variant -> {
-            if variant.arity == 0 {
-                quote { Shape::[variant.tag] -> "{variant.tag}{sep}unit" }
-            } else {
-                quote { Shape::[variant.tag](_) -> "{variant.tag}{sep}{variant.arity}" }
-            }
-        }))
+        macro {
+            let variants = Meta::sum_cases(<Shape>)
+            variants |> Macro::each(\variant -> {
+                if variant.arity == 0 {
+                    quote { Shape::[variant.tag] -> "{variant.tag}{sep}unit" }
+                } else {
+                    quote { Shape::[variant.tag](_) -> "{variant.tag}{sep}{variant.arity}" }
+                }
+            })
+        }
     }
 }
 

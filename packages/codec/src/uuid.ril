@@ -338,13 +338,20 @@ pub sub Ulid {
     -- Two leading zero bits and 128 value bits occupy 26 five-bit symbols.
     fn digit(id: Ulid, index: 0..26) -> 0..32 {
         if index == 0 {
-            return macro(bits { 0:2 | {get_bit_be(id, 0)} | {get_bit_be(id, 1)} | {get_bit_be(id, 2)} })
+            return macro {
+                bits { 0:2 | {get_bit_be(id, 0)} | {get_bit_be(id, 1)} | {get_bit_be(id, 2)} }
+            }
         }
         let base = index * 5 - 2
-        macro(bits {
-            {get_bit_be(id, base)} | {get_bit_be(id, base + 1)} | {get_bit_be(id, base + 2)} |
-            {get_bit_be(id, base + 3)} | {get_bit_be(id, base + 4)}
-        })
+        macro {
+            bits {
+                {get_bit_be(id, base)} |
+                {get_bit_be(id, base + 1)} |
+                {get_bit_be(id, base + 2)} |
+                {get_bit_be(id, base + 3)} |
+                {get_bit_be(id, base + 4)}
+            }
+        }
     }
 
     -- Formats `id` as 26 uppercase Crockford Base32 ASCII bytes into `dst[offset..offset + 26]`.

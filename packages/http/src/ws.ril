@@ -189,23 +189,27 @@ pub fn encode_frame(frame: Frame, mask_key: ?[4]U8 = None) -> bytes {
     let mut b = Bytes::Builder::with_capacity(plen + 14)
     let final_bit: 0..2 = if frame._.fin { 1 } else { 0 }
     let opcode = opcode_to_u8(frame._.opcode)
-    Bytes::Builder::push_byte(mut b, macro(bits(final_bit, opcode) { final_bit | 0:3 | opcode }))
+    let first_byte = macro(bits(final_bit, opcode) { final_bit | 0:3 | opcode })
+    Bytes::Builder::push_byte(mut b, first_byte)
     let mask_bit: 0..2 = match mask_key {
         Some(_) -> 1
         None -> 0
     }
     match {
         plen < 126 -> {
-            Bytes::Builder::push_byte(mut b, macro(bits(mask_bit, plen) { mask_bit | plen:7 }))
+            let length_byte = macro(bits(mask_bit, plen) { mask_bit | plen:7 })
+            Bytes::Builder::push_byte(mut b, length_byte)
         }
         plen <= 65535 -> {
-            Bytes::Builder::push_byte(mut b, macro(bits(mask_bit) { mask_bit | 126:7 }))
+            let length_byte = macro(bits(mask_bit) { mask_bit | 126:7 })
+            Bytes::Builder::push_byte(mut b, length_byte)
             let (high, low) = macro(bits(plen) { plen:16 -> 8 | 8 })
             Bytes::Builder::push_byte(mut b, high)
             Bytes::Builder::push_byte(mut b, low)
         }
         _ -> {
-            Bytes::Builder::push_byte(mut b, macro(bits(mask_bit) { mask_bit | 127:7 }))
+            let length_byte = macro(bits(mask_bit) { mask_bit | 127:7 })
+            Bytes::Builder::push_byte(mut b, length_byte)
             append_long_word(mut b, plen)
         }
     }
@@ -217,7 +221,8 @@ pub fn encode_frame(frame: Frame, mask_key: ?[4]U8 = None) -> bytes {
                 Bytes::Builder::push_byte(mut b, mk[2])
                 Bytes::Builder::push_byte(mut b, mk[3])
                 per 0..plen as i {
-                    Bytes::Builder::push_byte(mut b, macro(bits { xor {payload[i]} {mk[i % 4]} }))
+                    let masked_byte = macro(bits { xor {payload[i]} {mk[i % 4]} })
+                    Bytes::Builder::push_byte(mut b, masked_byte)
                 }
             } else {
                 Bytes::Builder::push(mut b, payload)
@@ -293,7 +298,8 @@ pub fn parse_frame(
         let start = pos + 4
         let mut out = Bytes::Builder::with_capacity(plen)
         per 0..plen as i {
-            Bytes::Builder::push_byte(mut out, macro(bits { xor {buf[start + i]} {mask[i % 4]} }))
+            let unmasked_byte = macro(bits { xor {buf[start + i]} {mask[i % 4]} })
+            Bytes::Builder::push_byte(mut out, unmasked_byte)
         }
         Bytes::Builder::finish(ref out)
     } else {

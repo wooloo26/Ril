@@ -59,11 +59,12 @@ meta fn keywords() -> []WordEntry {
     ]
 }
 
+meta fn word_variant(entry: WordEntry) -> Macro::Variants {
+    quote { quote[Macro::identifier(entry.tag)] }
+}
+
 pub type sum Kw {
-    macro(Macro::each(keywords(), \entry -> {
-        let name = Macro::identifier(entry.tag)
-        quote { quote[name] }
-    }))
+    macro { keywords() |> Macro::each(word_variant) }
 }
 
 pub type sum KwSemanticRole {
@@ -85,10 +86,7 @@ meta fn primitives() -> []WordEntry {
 }
 
 pub type sum Prim {
-    macro(Macro::each(primitives(), \entry -> {
-        let name = Macro::identifier(entry.tag)
-        quote { quote[name] }
-    }))
+    macro { primitives() |> Macro::each(word_variant) }
 }
 
 meta[Meta::AttributeSpec::(.{ targets: [Meta::AttributeTarget::SumCase], unique: true })]
@@ -243,22 +241,26 @@ pub fn ident_as_word(ident: IdentKind) @no(gc) -> Word {
 
 pub fn kw_parse(word: str) @no(gc) -> ?Kw {
     match word {
-        macro(Macro::each(keywords(), \entry -> {
-            let tag = entry.tag
-            let spelling = entry.spelling
-            quote { spelling -> Some(Kw::[tag]) }
-        }))
+        macro {
+            keywords() |> Macro::each(\entry -> {
+                let tag = entry.tag
+                let spelling = entry.spelling
+                quote { spelling -> Some(Kw::[tag]) }
+            })
+        }
         _ -> None
     }
 }
 
 pub fn kw_as_str(kw: Kw) @no(gc) -> str {
     match kw {
-        macro(Macro::each(keywords(), \entry -> {
-            let tag = entry.tag
-            let spelling = entry.spelling
-            quote { Kw::[tag] -> spelling }
-        }))
+        macro {
+            keywords() |> Macro::each(\entry -> {
+                let tag = entry.tag
+                let spelling = entry.spelling
+                quote { Kw::[tag] -> spelling }
+            })
+        }
     }
 }
 
@@ -281,22 +283,26 @@ pub fn kw_semantic_role(kw: Kw) @no(gc) -> KwSemanticRole {
 
 pub fn prim_parse(word: str) @no(gc) -> ?Prim {
     match word {
-        macro(Macro::each(primitives(), \entry -> {
-            let tag = entry.tag
-            let spelling = entry.spelling
-            quote { spelling -> Some(Prim::[tag]) }
-        }))
+        macro {
+            primitives() |> Macro::each(\entry -> {
+                let tag = entry.tag
+                let spelling = entry.spelling
+                quote { spelling -> Some(Prim::[tag]) }
+            })
+        }
         _ -> None
     }
 }
 
 pub fn prim_as_str(prim: Prim) @no(gc) -> str {
     match prim {
-        macro(Macro::each(primitives(), \entry -> {
-            let tag = entry.tag
-            let spelling = entry.spelling
-            quote { Prim::[tag] -> spelling }
-        }))
+        macro {
+            primitives() |> Macro::each(\entry -> {
+                let tag = entry.tag
+                let spelling = entry.spelling
+                quote { Prim::[tag] -> spelling }
+            })
+        }
     }
 }
 

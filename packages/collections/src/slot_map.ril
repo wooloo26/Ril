@@ -25,15 +25,12 @@ pub fn key_generation(k: Key) -> U32 {
 
 -- Packs `k` into a canonical `U64` (`(generation << 32) | index`) for serialization.
 pub fn key_to_u64(k: Key) -> U64 {
-    let hi: U64 = k._.generation
-    let lo: U64 = k._.index
-    macro(bits { integer or (shift_left {hi} 32) {lo} })
+    macro(bits { {k._.generation} | {k._.index} })
 }
 
 -- Unpacks a `Key` previously serialized with `key_to_u64`.
 pub fn key_from_u64(raw: U64) -> Key {
-    let index: U32 = macro(bits { integer and {raw} 0xFFFFFFFF })
-    let generation: U32 = macro(bits { integer and (shift_right {raw} 32) 0xFFFFFFFF })
+    let (generation, index) = macro(bits(raw) { raw -> 32 | 32 })
     Key::(.{ index, generation })
 }
 

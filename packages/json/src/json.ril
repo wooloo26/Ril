@@ -778,20 +778,23 @@ pub fn to_value<T>(val: T, omit_none: bool = false) -> !<Value, Error> {
         }
         <_::{ .. }> ->
             ^(match val {
-                macro(Macro::each(Meta::sum_cases(<T>), \variant -> quote {
-                    T::[variant.tag](payload) -> {
-                        let wire_tag = meta(attr_rename(
-                            Meta::attributes(<T::[variant.tag]>, <Attr>),
-                            variant.tag,
-                        ))
-                        meta if variant.arity == 0 {
-                            Ok(Value::Str(wire_tag))
-                        } else {
-                            to_value<T.[variant.tag]>(payload, omit_none: omit_none)
-                                |> Result::map(\child -> Value::Object([wire_tag: child]))
+                macro {
+                    let variants = Meta::sum_cases(<T>)
+                    variants |> Macro::each(\variant -> quote {
+                        T::[variant.tag](payload) -> {
+                            let wire_tag = meta(attr_rename(
+                                Meta::attributes(<T::[variant.tag]>, <Attr>),
+                                variant.tag,
+                            ))
+                            meta if variant.arity == 0 {
+                                Ok(Value::Str(wire_tag))
+                            } else {
+                                to_value<T.[variant.tag]>(payload, omit_none: omit_none)
+                                    |> Result::map(\child -> Value::Object([wire_tag: child]))
+                            }
                         }
-                    }
-                }))
+                    })
+                }
             })
         _ -> meta(Meta::compile_error("Json::to_value does not support this type"))
     }

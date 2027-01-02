@@ -29,8 +29,7 @@ mut fn temperature(mut visits: []int, value: f64) -> f64 {
 meta[Case]
 fn json_body_preserves_input_order_and_null() -> () {
     let mut visits: []int = []
-    let value = expect_ok(
-        macro(reading {
+    let result = macro(reading {
         {
             "name": {label(mut visits)},
             -- This is a comment in the domain.
@@ -38,7 +37,7 @@ fn json_body_preserves_input_order_and_null() -> () {
             "extra": null
         }
     })
-    )
+    let value = expect_ok(result)
     assert_eq(ref visits, [1, 2])
     assert_eq(Json::get(value, "sample"), Some(expect_ok(Json::to_value(23.5))))
     assert_eq(Json::get(value, "name"), Some(Json::Value::Str(#"sensor }"#)))
@@ -50,7 +49,11 @@ meta[Case]
 fn json_body_reports_invalid_numbers() -> () {
     let mut visits: []int = []
     let result = macro(reading {
-        { "name": {label(mut visits)}, "sample": {temperature(mut visits, Float::NAN)}, "extra": null }
+        {
+            "name": {label(mut visits)},
+            "sample": {temperature(mut visits, Float::NAN)},
+            "extra": null
+        }
     })
     assert_eq(ref visits, [1, 2])
     assert_eq(expect_err(result), Json::Error::NonFiniteNumber)

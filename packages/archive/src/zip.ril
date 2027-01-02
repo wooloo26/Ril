@@ -50,9 +50,9 @@ fn read_u16_le(data: bytes, off: U62) -> !<U16, Archive::Error> {
     if off > n || n - off < 2 {
         return Err(Archive::Error::CorruptArchive("truncated zip u16"))
     }
-    let b0: U16 = data[off]
-    let b1: U16 = data[off + 1]
-    Ok(macro(bits { integer or {b0} (shift_left {b1} 8) }))
+    let b0 = data[off]
+    let b1 = data[off + 1]
+    Ok(macro(bits(b0, b1) { b1 | b0 }))
 }
 
 fn read_u32_le(data: bytes, off: U62) -> !<U32, Archive::Error> {
@@ -60,27 +60,21 @@ fn read_u32_le(data: bytes, off: U62) -> !<U32, Archive::Error> {
     if off > n || n - off < 4 {
         return Err(Archive::Error::CorruptArchive("truncated zip u32"))
     }
-    let b0: U32 = data[off]
-    let b1: U32 = data[off + 1]
-    let b2: U32 = data[off + 2]
-    let b3: U32 = data[off + 3]
-    Ok(
-        macro(bits { integer or {b0} (shift_left {b1} 8) (shift_left {b2} 16) (shift_left {b3} 24) })
-    )
+    let b0 = data[off]
+    let b1 = data[off + 1]
+    let b2 = data[off + 2]
+    let b3 = data[off + 3]
+    Ok(macro(bits(b0, b1, b2, b3) { b3 | b2 | b1 | b0 }))
 }
 
 mut fn push_u16_le(mut b: Bytes::Builder, v: U16) -> () {
-    let b0: U8 = macro(bits { integer and {v} 0xFF })
-    let b1: U8 = macro(bits { integer and (shift_right {v} 8) 0xFF })
+    let (b1, b0) = macro(bits(v) { v -> 8 | 8 })
     Bytes::Builder::push_byte(mut b, b0)
     Bytes::Builder::push_byte(mut b, b1)
 }
 
 mut fn push_u32_le(mut b: Bytes::Builder, v: U32) -> () {
-    let b0: U8 = macro(bits { integer and {v} 0xFF })
-    let b1: U8 = macro(bits { integer and (shift_right {v} 8) 0xFF })
-    let b2: U8 = macro(bits { integer and (shift_right {v} 16) 0xFF })
-    let b3: U8 = macro(bits { integer and (shift_right {v} 24) 0xFF })
+    let (b3, b2, b1, b0) = macro(bits(v) { v -> 8 | 8 | 8 | 8 })
     Bytes::Builder::push_byte(mut b, b0)
     Bytes::Builder::push_byte(mut b, b1)
     Bytes::Builder::push_byte(mut b, b2)

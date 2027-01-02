@@ -138,15 +138,10 @@ fn encode_write_flags(options: WriteOptions) -> U32 {
     let f_create_new: U32 = if options._.create_new { 8 } else { 0 }
     let f_trunc: U32 = if options._.truncate { 16 } else { 0 }
     let f_append: U32 = if options._.append { 32 } else { 0 }
-    macro(Macro::binary(
-        Macro::BitOr,
-        macro(Macro::binary(
-            Macro::BitOr,
-            macro(Macro::binary(Macro::BitOr, f_write, f_create)),
-            f_create_new,
-        )),
-        macro(Macro::binary(Macro::BitOr, f_trunc, f_append)),
-    ))
+    let creation = macro(Macro::binary(Macro::BitOr, f_create, f_create_new))
+    let write_mode = macro(Macro::binary(Macro::BitOr, f_trunc, f_append))
+    let flags = macro(Macro::binary(Macro::BitOr, f_write, creation))
+    macro(Macro::binary(Macro::BitOr, flags, write_mode))
 }
 
 fn encode_open_flags(options: OpenOptions) -> U32 {
@@ -156,19 +151,11 @@ fn encode_open_flags(options: OpenOptions) -> U32 {
     let f_create_new: U32 = if options._.create_new { 8 } else { 0 }
     let f_trunc: U32 = if options._.truncate { 16 } else { 0 }
     let f_append: U32 = if options._.append { 32 } else { 0 }
-    macro(Macro::binary(
-        Macro::BitOr,
-        macro(Macro::binary(
-            Macro::BitOr,
-            macro(Macro::binary(Macro::BitOr, f_read, f_write)),
-            f_create,
-        )),
-        macro(Macro::binary(
-            Macro::BitOr,
-            macro(Macro::binary(Macro::BitOr, f_create_new, f_trunc)),
-            f_append,
-        )),
-    ))
+    let access = macro(Macro::binary(Macro::BitOr, f_read, f_write))
+    let creation = macro(Macro::binary(Macro::BitOr, f_create, f_create_new))
+    let write_mode = macro(Macro::binary(Macro::BitOr, f_trunc, f_append))
+    let flags = macro(Macro::binary(Macro::BitOr, access, creation))
+    macro(Macro::binary(Macro::BitOr, flags, write_mode))
 }
 
 fn read_bytes_host(path: str) @io @gc -> !<bytes, Error> {
@@ -1325,8 +1312,8 @@ where
 
     ref fn checked_inode(handle: U64, required: U32) @gc &up(ref state) -> !<U62, Error> {
         if !in(handle, ref state._.handles) { return Err(Error::InvalidInput) }
-        if macro(Macro::binary(Macro::BitAnd, state._.handles[handle].flags, required)) !=
-            required {
+        let flags = state._.handles[handle].flags
+        if macro(Macro::binary(Macro::BitAnd, flags, required)) != required {
             return Err(Error::PermissionDenied)
         }
         Ok(state._.handles[handle].inode)
@@ -1356,7 +1343,8 @@ where
         let ino = ^checked_inode(handle, 2)
         if !in(handle, ref state._.handles) { return Err(Error::InvalidInput) }
         if !in(ino, ref state._.inodes) { return Err(Error::NotFound) }
-        let pos = if macro(Macro::binary(Macro::BitAnd, state._.handles[handle].flags, 32)) != 0 {
+        let flags = state._.handles[handle].flags
+        let pos = if macro(Macro::binary(Macro::BitAnd, flags, 32)) != 0 {
             len(state._.inodes[ino].data)
         } else {
             state._.handles[handle].position

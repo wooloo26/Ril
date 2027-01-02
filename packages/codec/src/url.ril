@@ -22,7 +22,7 @@ fn hex_upper(nibble: 0..=15) -> U8 {
     if nibble < 10 { '0' + nibble } else { 'A' + (nibble - 10) }
 }
 
-fn hex_value(b: U8) -> I32 {
+fn hex_value(b: U8) -> -1..=15 {
     match {
         in(b, '0'..='9') -> b - '0'
         in(b, 'A'..='F') -> b - 'A' + 10
@@ -75,9 +75,10 @@ pub mut fn encode_component_into(
                 if out + 3 > dst_len {
                     return Err(Codec::Error::BufferTooSmall)
                 }
+                let (high, low) = macro(bits(b) { b -> 4 | 4 })
                 dst[out] = '%'
-                dst[out + 1] = hex_upper(macro(bits { integer and (shift_right {b} 4) 0x0F }))
-                dst[out + 2] = hex_upper(macro(bits { integer and {b} 0x0F }))
+                dst[out + 1] = hex_upper(high)
+                dst[out + 2] = hex_upper(low)
                 out += 3
             }
         }
@@ -109,7 +110,7 @@ pub mut fn decode_component_into(
                 if hi < 0 || lo < 0 {
                     return Err(Codec::Error::InvalidInput)
                 }
-                dst[out] = macro(bits { integer or (shift_left {hi} 4) {lo} })
+                dst[out] = macro(bits(hi, lo) { hi:4 | lo:4 })
                 out += 1
                 recur(i + 3)
             }

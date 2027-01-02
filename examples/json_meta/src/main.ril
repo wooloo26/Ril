@@ -95,9 +95,12 @@ fn rewrap_nominal<T>(x: T) -> T {
 
 fn describe_mode<T |> Meta::Sum>(m: T) -> str {
     match m {
-        macro(Macro::each(Meta::sum_cases(<T>), \variant -> quote {
-            T::[variant.tag](_) -> "{variant.tag}/{variant.arity}"
-        }))
+        macro {
+            let variants = Meta::sum_cases(<T>)
+            variants |> Macro::each(\variant -> quote {
+                T::[variant.tag](_) -> "{variant.tag}/{variant.arity}"
+            })
+        }
     }
 }
 

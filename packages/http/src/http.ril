@@ -27,19 +27,24 @@ meta fn standard_methods() -> []MethodEntry {
 
 -- HTTP request method.
 pub type sum Method {
-    macro(Macro::each(standard_methods(), \entry -> quote {
-        quote[Macro::identifier(entry.variant)]
-    }))
+    macro {
+        standard_methods() |> Macro::each(\entry -> quote {
+            quote[Macro::identifier(entry.variant)]
+        })
+    }
     Custom(str)
 }
 
 -- Returns the canonical wire token for `method`.
 pub fn method_as_str(method: Method) -> str {
     match method {
-        macro(Macro::each(standard_methods(), \entry -> {
-            let token = entry.token
-            quote { Method::quote[Macro::identifier(entry.variant)] -> token }
-        }))
+        macro {
+            standard_methods() |> Macro::each(\entry -> {
+                let variant = entry.variant
+                let wire_token = entry.token
+                quote { Method::[variant] -> wire_token }
+            })
+        }
         Method::Custom(s) -> s
     }
 }
@@ -50,10 +55,13 @@ pub fn method_from_str(token: str) -> !<Method, Error> {
         return Err(Error::InvalidMethod(token))
     }
     Ok(match token {
-        macro(Macro::each(standard_methods(), \entry -> {
-            let name = entry.token
-            quote { name -> Method::quote[Macro::identifier(entry.variant)] }
-        }))
+        macro {
+            standard_methods() |> Macro::each(\entry -> {
+                let variant = entry.variant
+                let wire_token = entry.token
+                quote { wire_token -> Method::[variant] }
+            })
+        }
         other -> Method::Custom(other)
     })
 }

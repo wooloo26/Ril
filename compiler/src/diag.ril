@@ -60,14 +60,13 @@ pub fn error(code: Code, span: Span, message: str) -> Diagnostic {
     Diagnostic::(.{ code, span, message })
 }
 
-meta fn diagnostic_names() -> Macro::Arms<Code, str> {
-    Meta::sum_tags(<Code>) |> Macro::each(\tag -> quote {
-        Code::[tag] -> tag
-    })
-}
-
 pub fn code_str(code: Code) @no(gc) -> str {
     match code {
-        macro(diagnostic_names())
+        macro {
+            let tags = Meta::sum_tags(<Code>)
+            tags |> Macro::each(\tag -> quote {
+                Code::[tag] -> tag
+            })
+        }
     }
 }

@@ -50,8 +50,9 @@ pub fn file_id_from_path(path: str) -> FileId {
     let mask = 0xFFFF_FFFF_FFFF_FFFF
     let prime = 0x0000_0100_0000_01B3
     let hash = per raw as ch, 0xCBF2_9CE4_8422_2325 as h {
-        let b = if ch == '\\' { '/' } else { ch }
-        macro(bits { integer and {(macro(bits { integer xor {h} {b} }) * prime)} {mask} })
+        let byte = if ch == '\\' { '/' } else { ch }
+        let mixed = macro(bits { integer xor {h} {byte} })
+        macro(bits { integer and {mixed * prime} {mask} })
     }
     if hash == 0 {
         FileId::(1)

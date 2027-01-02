@@ -176,21 +176,9 @@ sub Block {
                 return Err(Compress::WireError::BufferTooSmall)
             }
             let c15: U62 = 15
-            let lit_nib: U8 = if lit_len >= c15 {
-                15
-            } else {
-                macro(bits { integer and {lit_len} 0x0F })
-            }
-            let mat_nib: U8 = if mlen_minus4 >= c15 {
-                15
-            } else {
-                macro(bits {
-                integer and
-                    {mlen_minus4}
-                    0x0F
-            })
-            }
-            dst[dp] = macro(bits { integer or (shift_left {lit_nib} 4) {mat_nib} })
+            let literal_nibble: 0..16 = if lit_len >= c15 { 15 } else { lit_len }
+            let match_nibble: 0..16 = if mlen_minus4 >= c15 { 15 } else { mlen_minus4 }
+            dst[dp] = macro(bits { {literal_nibble} | {match_nibble} })
             dp += 1
 
             if lit_len >= c15 {
