@@ -79,15 +79,15 @@ pkg fn validate(raw: str, strip_comments: bool) -> !<(), str> {
     }
 }
 
-pkg fn run_cli() @Env::Environment @Fs::Read @Io::Output -> int {
-    let [_, path, ..] = Env::args() else {
-        Io::eprintln("Usage: commit_msg <COMMIT_MSG_FILE>")
+pkg fn run_cli(args: []str) @Env::Environment @Fs::Read @Io::Output -> int {
+    let [path, ..] = args else {
+        Io::eprintln("Usage: devtool commit-msg <COMMIT_MSG_FILE>")
         return 2
     }
     let text = match Fs::read_text(path) {
         Ok(s) -> s
         Err(e) -> {
-            Io::eprintln("commit_msg: {Fs::message(e)}")
+            Io::eprintln("commit-msg: {Fs::message(e)}")
             return 2
         }
     }

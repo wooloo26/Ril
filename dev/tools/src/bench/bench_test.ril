@@ -7,9 +7,9 @@ use std/json
 use std/process
 use std/test
 use std/time
-use pkg as Bench
-use pkg/common
-use pkg/compare
+use pkg/bench
+use pkg/bench/common
+use pkg/bench/compare
 
 meta[Test::Case]
 fn test_summarize_samples_and_gc_parse() -> () {

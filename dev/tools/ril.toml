@@ -1,0 +1,6 @@
+[package]
+name = "devtool"
+entry = "src/main.ril"
+
+[dependencies]
+cli = { path = "../../pkgs/cli" }

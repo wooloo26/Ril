@@ -2,8 +2,8 @@
 
 use std/fs
 use std/path
-use pkg/diag
-use pkg/markdown_inline
+use pkg/doc_check/diag
+use pkg/doc_check/markdown_inline
 
 pkg type nom Document(.{
     path: str,

@@ -1,6 +1,6 @@
 -- Minimal TOML parser for `doc/doc_check.toml` (strings, string arrays, and `[table]` sections).
 
-use pkg/markdown_inline
+use pkg/doc_check/markdown_inline
 
 pkg type sum Value {
     Str(str)

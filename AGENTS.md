@@ -7,7 +7,7 @@ Ril is a statically typed, expression-oriented language with static access modes
 ## Repository rules
 
 - **Git workflow**: Work directly on `main` and commit there. Never create or switch branches unless asked.
-- **Commit messages** (`dev/tools/commit_msg`): First non-blank, non-comment line starts with uppercase ASCII `A`–`Z`; **no line** before the Git scissors line may contain a colon `:`.
+- **Commit messages** (`dev/tools`, `just commit-msg`): First non-blank, non-comment line starts with uppercase ASCII `A`–`Z`; **no line** before the Git scissors line may contain a colon `:`.
 - **Pre-1.0 / no legacy compatibility**: Never add backward-compatibility shims, legacy deserialization fallbacks, migration error messages ("has been removed", "formerly", "legacy"), or version-bump ceremonies. State directly what Ril is today.
 
 ## AI quick workflow

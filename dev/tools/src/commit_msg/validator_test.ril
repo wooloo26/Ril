@@ -1,11 +1,10 @@
--- White-box unit and pure effect-mocked CLI tests for `commit_msg`.
+-- White-box unit and pure effect-mocked CLI tests for `commit-msg`.
 
 use std/env
 use std/fs
 use std/io
 use std/test::(Case, assert_contains, assert_eq, expect_err, expect_ok)
-
-use pkg/validator
+use pkg/commit_msg
 
 meta[Case]
 fn accepts_valid_uppercase_message_and_strips_git_comments() -> () {
@@ -20,22 +19,22 @@ fn accepts_valid_uppercase_message_and_strips_git_comments() -> () {
         ],
         "\n",
     )
-    expect_ok(Validator::validate(msg, true))
+    expect_ok(CommitMsg::validate(msg, true))
 }
 
 meta[Case]
 fn rejects_lowercase_colons_and_empty_messages() -> () {
-    let e_lower = expect_err(Validator::validate("add feature", true))
+    let e_lower = expect_err(CommitMsg::validate("add feature", true))
     assert_contains(e_lower, "uppercase")
 
-    let e_colon = expect_err(Validator::validate("Feat: add colon", true))
+    let e_colon = expect_err(CommitMsg::validate("Feat: add colon", true))
     assert_contains(e_colon, "colons")
 
-    let e_empty = expect_err(Validator::validate("# only comment\n   \n", true))
+    let e_empty = expect_err(CommitMsg::validate("# only comment\n   \n", true))
     assert_contains(e_empty, "uppercase")
 
     -- With `strip_comments = false` (e.g. `GIT_EDITOR=:`), `#` is not stripped.
-    let e_raw = expect_err(Validator::validate("# Header", false))
+    let e_raw = expect_err(CommitMsg::validate("# Header", false))
     assert_contains(e_raw, "uppercase")
 }
 
@@ -47,23 +46,23 @@ fn cli_runner_executes_purely_with_memory_fs_and_fake_env() -> () {
     ]
     let empty_env: [str: str] = [:]
 
-    let (ok_code, ok_io) = run_case(["commit_msg", "/tmp/ok.msg"])
+    let (ok_code, ok_io) = run_case(["/tmp/ok.msg"])
     assert_eq(ok_code, 0)
     assert_eq(ok_io._.stderr, "")
 
-    let (bad_code, bad_io) = run_case(["commit_msg", "/tmp/bad.msg"])
+    let (bad_code, bad_io) = run_case(["/tmp/bad.msg"])
     assert_eq(bad_code, 1)
     assert_contains(bad_io._.stderr, "colons")
 
-    let (usage_code, usage_io) = run_case(["commit_msg"])
+    let (usage_code, usage_io) = run_case([])
     assert_eq(usage_code, 2)
     assert_contains(usage_io._.stderr, "Usage")
 where
     fn run_case(args: []str) -> (int, Io::Captured) {
         with Io::capture(bytes"") as ref cap
-        with Env::fake(Env::FakeConfig::(.{ args, vars: empty_env, cwd: "/tmp" }))
+        with Env::fake(Env::FakeConfig::(.{ args: ["devtool"], vars: empty_env, cwd: "/tmp" }))
         with Fs::memory(files) as ref _mem
-        let code = Validator::run_cli()
+        let code = CommitMsg::run_cli(args)
         (code, Io::Capture::finish(ref cap))
     }
 }

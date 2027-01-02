@@ -1,0 +1,62 @@
+-- Unified repository developer CLI (`devtool`):
+-- `commit-msg`, `doc-check`, `spec-audit`, `formal-check`, and `bench`.
+
+use std/env
+use std/fs
+use std/io
+use std/os
+use std/process
+use pkg/bench
+use pkg/bench/compare
+use pkg/commit_msg
+use pkg/doc_check/runner as DocCheck
+use pkg/formal_check/runner as FormalCheck
+use pkg/spec_audit/runner as SpecAudit
+
+fn usage() -> str {
+    "Usage: devtool <commit-msg|doc-check|spec-audit|formal-check|bench> [ARGS...]"
+}
+
+fn run_bench(argv: []str) @io -> int {
+    with Os::host()
+    let td = match Fs::TempDir::create("bench_") {
+        Ok(d) -> d
+        Err(e) -> {
+            Io::eprintln("bench: failed to create temp dir: {Fs::message(e)}")
+            return 2
+        }
+    }
+    defer Fs::TempDir::cleanup(td)
+    let tmp_root = Fs::TempDir::path(ref td)
+    match argv {
+        ["compare", ..sub_argv] -> Compare::run_compare_cli(sub_argv, tmp_root)
+        _ -> Bench::run_bench_cli(argv, tmp_root)
+    }
+}
+
+fn main() @io -> () {
+    with Os::host()
+    let code = match Env::args() {
+        [_, "commit-msg", ..sub_argv] -> CommitMsg::run_cli(sub_argv)
+        [_, "doc-check", ..sub_argv] -> DocCheck::run_cli(sub_argv)
+        [_, "spec-audit", ..sub_argv] -> SpecAudit::run_cli(sub_argv)
+        [_, "formal-check", ..sub_argv] -> FormalCheck::run_cli(sub_argv)
+        [_, "bench", ..sub_argv] -> run_bench(sub_argv)
+        [_, "-h"] | [_, "--help"] | [_, "help"] -> {
+            Io::println(usage())
+            0
+        }
+        [_, cmd, ..] -> {
+            Io::eprintln("devtool: unknown subcommand `{cmd}`")
+            Io::eprintln(usage())
+            2
+        }
+        _ -> {
+            Io::eprintln(usage())
+            2
+        }
+    }
+    if code != 0 {
+        Process::exit(code)
+    }
+}

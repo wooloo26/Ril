@@ -1,7 +1,7 @@
 -- EBNF parser and cross-reference validator (EBNF001-EBNF004).
 
-use pkg/diag
-use pkg/ebnf_lexer
+use pkg/doc_check/diag
+use pkg/doc_check/ebnf_lexer
 
 type nom RefUse(.{
     name: str,

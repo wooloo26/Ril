@@ -1,29 +1,28 @@
--- Lean 4 formal verification and negative-audit runner for `formal/`.
+-- CLI runner for Lean 4 formal verification and negative-audit probes (`dev/formal/`).
 
 use std/env
 use std/fs
 use std/io
 use std/os
-use std/process
 use cli
-use pkg/audit
+use pkg/formal_check/audit
 
-fn main() @io -> () {
+pkg fn run_cli(argv: []str) @io -> int {
     with Os::host()
     let spec = Cli::Spec::(.{
         flags: ["help", "h"],
         options: ["formal-dir"],
     })
-    let parsed = match Cli::parse(Cli::args_tail(Env::args()), spec) {
+    let parsed = match Cli::parse(argv, spec) {
         Ok(p) -> p
         Err(e) -> {
-            Io::eprintln("formal_check: {Cli::message(e)}")
-            Process::exit(2)
+            Io::eprintln("formal-check: {Cli::message(e)}")
+            return 2
         }
     }
     if Cli::is_help(parsed) {
-        Io::println("Usage: formal_check [--formal-dir DIR]")
-        return
+        Io::println("Usage: devtool formal-check [--formal-dir DIR]")
+        return 0
     }
     let cwd = Env::current_dir() |> Result::value_or(".")
     let formal_dir = Cli::option(parsed, "formal-dir") ?? Audit::find_formal_dir(cwd)
@@ -31,17 +30,17 @@ fn main() @io -> () {
     let td = match Fs::TempDir::create("formal_check_") {
         Ok(d) -> d
         Err(e) -> {
-            Io::eprintln("formal_check: failed to create temp dir: {Fs::message(e)}")
-            Process::exit(2)
+            Io::eprintln("formal-check: failed to create temp dir: {Fs::message(e)}")
+            return 2
         }
     }
     defer Fs::TempDir::cleanup(td)
 
     match Audit::run_all(formal_dir, Fs::TempDir::path(ref td)) {
-        Ok() -> ()
+        Ok() -> 0
         Err(msg) -> {
-            Io::eprintln("formal_check: {msg}")
-            Process::exit(1)
+            Io::eprintln("formal-check: {msg}")
+            1
         }
     }
 }

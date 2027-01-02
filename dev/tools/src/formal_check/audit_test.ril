@@ -4,7 +4,7 @@ use std/fs
 use std/io
 use std/process
 use std/test::(Case, assert_contains, assert_eq, expect_err, expect_ok)
-use pkg/audit
+use pkg/formal_check/audit
 
 meta[Case]
 fn extracts_audited_modules_and_verifies_imports() -> () {

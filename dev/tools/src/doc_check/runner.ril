@@ -5,10 +5,10 @@ use std/fs
 use std/io
 use std/path
 use cli
-use pkg/diag
-use pkg/ebnf
-use pkg/markdown
-use pkg/toml
+use pkg/doc_check/diag
+use pkg/doc_check/ebnf
+use pkg/doc_check/markdown
+use pkg/doc_check/toml
 
 fn should_skip_dir(name: str) -> bool {
     String::starts_with(name, ".") || name == "node_modules" || name == "target" ||
@@ -32,7 +32,7 @@ fn find_root(start: str) @Fs::Read -> str {
 }
 
 fn load_doc_check_config(root: str) @Fs::Read -> !<(Set<str>, Set<str>, Set<str>), str> {
-    let cfg_path = Path::join(root, "dev/tools/doc_check/doc_check.toml")
+    let cfg_path = Path::join(root, "dev/tools/doc_check.toml")
     let text = match Fs::read_text(cfg_path) {
         Ok(t) -> t
         Err(e) -> return Err("cannot read {cfg_path}: {Fs::message(e)}")

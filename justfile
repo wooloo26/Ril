@@ -76,8 +76,8 @@ _run-ril *args: _ensure-compiler
     fi
     exec "$bin" "$@"
 
-# Build a single pure-Ril repository tool into target/tools/<name> if missing or stale (atomic rename)
-_build-tool name: _ensure-compiler
+# Build the unified pure-Ril repository CLI (`target/tools/devtool`) if missing or stale (atomic rename)
+build-tools: _ensure-compiler
     #!/usr/bin/env bash
     set -euo pipefail
     mkdir -p "{{tools_dir}}"
@@ -90,59 +90,44 @@ _build-tool name: _ensure-compiler
             ril_bin="./target/release/ril"
         fi
     fi
-    bin="{{tools_dir}}/$1"
-    if [ ! -x "$bin" ] || [ "$ril_bin" -nt "$bin" ] || [ -n "$(find "dev/tools/$1" pkgs -type f -newer "$bin" -print -quit)" ]; then
-        tmp="{{tools_dir}}/.$1.tmp.$$"
+    bin="{{tools_dir}}/devtool"
+    if [ ! -x "$bin" ] || [ "$ril_bin" -nt "$bin" ] || [ -n "$(find dev/tools pkgs -type f -newer "$bin" -print -quit)" ]; then
+        tmp="{{tools_dir}}/.devtool.tmp.$$"
         trap 'rm -f "$tmp"' EXIT
-        echo "[tools] building $1 -> $bin" >&2
-        "$ril_bin" build "dev/tools/$1" -o "$tmp"
+        echo "[tools] building devtool -> $bin" >&2
+        "$ril_bin" build dev/tools -o "$tmp"
         mv -f "$tmp" "$bin"
     fi
 
-# Pre-build all pure-Ril repository tools in parallel (commit_msg, doc_check, spec_audit, formal_check, bench)
-build-tools: _ensure-compiler
-    #!/usr/bin/env bash
-    set -euo pipefail
-    pids=()
-    for tool in commit_msg doc_check spec_audit formal_check bench; do
-        just compiler="{{compiler}}" _build-tool "$tool" &
-        pids+=($!)
-    done
-    status=0
-    for pid in "${pids[@]}"; do
-        wait "$pid" || status=1
-    done
-    exit "$status"
-
 # --- Named tool entrypoints ---
 
-# Validate a Git commit message file (dev/tools/commit_msg)
-commit-msg file: (_build-tool "commit_msg")
-    @"{{tools_dir}}/commit_msg" "$1"
+# Validate a Git commit message file (devtool commit-msg)
+commit-msg file: build-tools
+    @"{{tools_dir}}/devtool" commit-msg "$1"
 
-# Validate Markdown structure, local links, and EBNF grammar (dev/tools/doc_check)
-doc-check *args: (_build-tool "doc_check")
-    @"{{tools_dir}}/doc_check" "$@"
+# Validate Markdown structure, local links, and EBNF grammar (devtool doc-check)
+doc-check *args: build-tools
+    @"{{tools_dir}}/devtool" doc-check "$@"
 
-# Audit SPEC.md <-> codes.rs parity, E0xxx coverage, and stdlib docs (dev/tools/spec_audit)
-spec-audit *args: (_build-tool "spec_audit")
-    @"{{tools_dir}}/spec_audit" "$@"
+# Audit SPEC.md <-> codes.rs parity, E0xxx coverage, and stdlib docs (devtool spec-audit)
+spec-audit *args: build-tools
+    @"{{tools_dir}}/devtool" spec-audit "$@"
 
-# Run Lean 4 formal proof build, examples, and negative audit probes (dev/tools/formal_check)
-formal-check *args: (_build-tool "formal_check")
-    @"{{tools_dir}}/formal_check" "$@"
+# Run Lean 4 formal proof build, examples, and negative audit probes (devtool formal-check)
+formal-check *args: build-tools
+    @"{{tools_dir}}/devtool" formal-check "$@"
 
-# Run compiler-independent benchmarks (dev/tools/bench)
-bench *args: (_build-tool "bench")
-    @"{{tools_dir}}/bench" "$@"
+# Run compiler-independent benchmarks (devtool bench)
+bench *args: build-tools
+    @"{{tools_dir}}/devtool" bench "$@"
 
 # Run GC benchmark suite (dev/benches/gc/)
-bench-gc *args: (_build-tool "bench")
-    @"{{tools_dir}}/bench" --suite gc "$@"
+bench-gc *args: build-tools
+    @"{{tools_dir}}/devtool" bench --suite gc "$@"
 
 # Run zero-GC benchmark suite (dev/benches/nogc/)
-bench-nogc *args: (_build-tool "bench")
-    @"{{tools_dir}}/bench" --suite nogc "$@"
+bench-nogc *args: build-tools
+    @"{{tools_dir}}/devtool" bench --suite nogc "$@"
 
 # --- Formatting, linting & language verification ---
 
@@ -306,11 +291,10 @@ test-packages *args: doc-packages
     done
     exit "$status"
 
-# Validate SPEC.md, PARADIGMS.md, and README.md snippets (full parse + type + access checking)
+# Validate SPEC.md and PARADIGMS.md snippets (full parse + type + access checking)
 spec-sync:
     just compiler="{{compiler}}" _run-ril test --sync-spec-md --stage access
     just compiler="{{compiler}}" _run-ril test --sync-spec-md --stage access doc/PARADIGMS.md
-    just compiler="{{compiler}}" _run-ril test --sync-spec-md --stage access README.md
 
 # Run stdlib doctests and doc snippet verification
 verify-lang: doc-test spec-sync

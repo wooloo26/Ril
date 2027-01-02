@@ -1,7 +1,7 @@
 -- E0xxx traceability and bidirectional SPEC <-> codes.rs parity analysis.
 
 use std/fs
-use pkg/spec
+use pkg/spec_audit/spec
 
 pkg type nom TraceReport(.{
     spec_code_count: int,

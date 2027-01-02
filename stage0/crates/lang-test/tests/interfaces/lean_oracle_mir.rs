@@ -670,12 +670,11 @@ fn corpus_mir_programs_agree_with_lean_stack_escape_oracle_batch() {
         }
     }
 
-    // 2. Repository tools loaded as full packages.
-    for tool_rel in ["dev/tools/commit_msg", "dev/tools/doc_check"] {
-        let tool_dir = root.join(tool_rel);
-        if let Ok(pkg) = lang_driver::load_package(&tool_dir, Unit::Bin) {
-            corpus.push((tool_rel.to_owned(), pkg));
-        }
+    // 2. Repository tools loaded as a full package.
+    let tool_rel = "dev/tools";
+    let tool_dir = root.join(tool_rel);
+    if let Ok(pkg) = lang_driver::load_package(&tool_dir, Unit::Bin) {
+        corpus.push((tool_rel.to_owned(), pkg));
     }
 
     // 3. Deterministically sampled passing `@run` cases from `tests/*.ril` across diverse suites.

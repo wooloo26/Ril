@@ -8,7 +8,7 @@ use std/path
 use std/process
 use std/time
 use cli
-use pkg/common
+use pkg/bench/common
 
 type nom ToolAvailability(.{
     has_gcc: bool,

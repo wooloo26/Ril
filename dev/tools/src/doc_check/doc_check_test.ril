@@ -4,12 +4,12 @@ use std/env
 use std/fs
 use std/io
 use std/test::(Case, assert_contains, assert_eq, expect_err, expect_some)
-use pkg/diag
-use pkg/ebnf
-use pkg/markdown
-use pkg/markdown_inline
-use pkg/runner
-use pkg/toml
+use pkg/doc_check/diag
+use pkg/doc_check/ebnf
+use pkg/doc_check/markdown
+use pkg/doc_check/markdown_inline
+use pkg/doc_check/runner
+use pkg/doc_check/toml
 
 meta[Case]
 fn markdown_parses_headings_anchors_and_code_blocks() -> () {
@@ -142,7 +142,7 @@ fn toml_tables_arrays_and_errors() -> !<(), str> {
     let exts = expect_some(Toml::get_table(dc, "externals"))
     assert_eq(Map::keys(exts), ["EOF"])
 
-    let _ = expect_err(Toml::parse("bad = [\"a\", \"b\""))
+    expect_err(Toml::parse("bad = [\"a\", \"b\""))
     Ok()
 }
 
@@ -171,7 +171,7 @@ fn runner_cli_validates_in_memory_repo_without_io() -> () {
         "\n",
     )
     let ok_files: [str: bytes] = [
-        "/repo/dev/tools/doc_check/doc_check.toml": String::encode_utf8(cfg),
+        "/repo/dev/tools/doc_check.toml": String::encode_utf8(cfg),
         "/repo/doc/SPEC.md": String::encode_utf8(ok_spec),
     ]
     let (ok_code, ok_out) = {
@@ -187,7 +187,7 @@ fn runner_cli_validates_in_memory_repo_without_io() -> () {
 
     let bad_spec = "# Spec\n\n[broken](missing.md)\n\n```ebnf\nProgram ::= Missing\n```\n"
     let bad_files: [str: bytes] = [
-        "/repo/dev/tools/doc_check/doc_check.toml": String::encode_utf8(cfg),
+        "/repo/dev/tools/doc_check.toml": String::encode_utf8(cfg),
         "/repo/doc/SPEC.md": String::encode_utf8(bad_spec),
     ]
     let (bad_code, bad_out) = {

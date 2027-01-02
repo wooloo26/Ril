@@ -4,9 +4,9 @@ use std/fs
 use std/io
 use std/test::(Case, assert_contains, assert_eq)
 use std/time
-use pkg/coverage
-use pkg/runner
-use pkg/spec
+use pkg/spec_audit/coverage
+use pkg/spec_audit/runner
+use pkg/spec_audit/spec
 
 meta[Case]
 fn extracts_diagnostic_codes_from_spec_and_rust() -> () {

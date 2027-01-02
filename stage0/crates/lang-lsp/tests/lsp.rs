@@ -164,7 +164,7 @@ fn lsp_real_workspace_cross_file_and_stdlib_definition() -> Result<(), String> {
         .join("../../..")
         .canonicalize()
         .map_err(|e| e.to_string())?;
-    let main_path = repo_root.join("dev/tools/doc_check/src/runner.ril");
+    let main_path = repo_root.join("dev/tools/src/doc_check/runner.ril");
     let main_text = std::fs::read_to_string(&main_path).map_err(|e| e.to_string())?;
     let root_uri = format!("file://{}", repo_root.display());
     let main_uri = format!("file://{}", main_path.display());
@@ -177,7 +177,7 @@ fn lsp_real_workspace_cross_file_and_stdlib_definition() -> Result<(), String> {
             }
         }
         Err(format!(
-            "needle {needle:?} not found in dev/tools/doc_check/src/runner.ril"
+            "needle {needle:?} not found in dev/tools/src/doc_check/runner.ril"
         ))
     };
     let (sq_line, sq_col) = locate("Toml::parse")?;
@@ -256,14 +256,14 @@ fn lsp_real_workspace_cross_file_and_stdlib_definition() -> Result<(), String> {
         "expected zero compiler errors on example: {compiler_errors:?}"
     );
 
-    // 2. Cross-file Go-To-Definition jumps to dev/tools/doc_check/src/toml.ril
+    // 2. Cross-file Go-To-Definition jumps to dev/tools/src/doc_check/toml.ril
     let math_uri = frames
         .get(2)
         .and_then(|v| v.pointer("/result/uri"))
         .and_then(Value::as_str)
         .ok_or("missing cross-file definition uri")?;
     assert!(
-        math_uri.ends_with("dev/tools/doc_check/src/toml.ril"),
+        math_uri.ends_with("dev/tools/src/doc_check/toml.ril"),
         "expected definition in toml.ril, got {math_uri}"
     );
 

@@ -480,12 +480,12 @@ fn cli_lint_config_targets_cli_order_and_missing_path_errors() {
     );
     let fix_ok = Command::new(ril_bin())
         .args(["fix", "--check"])
-        .arg(repo_root.join("dev/tools/commit_msg"))
+        .arg(repo_root.join("dev/tools"))
         .output()
         .unwrap();
     assert!(
         fix_ok.status.success(),
-        "ril fix --check dev/tools/commit_msg failed:\n{}",
+        "ril fix --check dev/tools failed:\n{}",
         String::from_utf8_lossy(&fix_ok.stderr)
     );
 }
