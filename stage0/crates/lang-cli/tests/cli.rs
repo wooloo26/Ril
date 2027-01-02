@@ -469,14 +469,14 @@ fn cli_lint_config_targets_cli_order_and_missing_path_errors() {
     );
     let inspect_std = Command::new(ril_bin())
         .args(["inspect", "--symbols-only"])
-        .arg(repo_root.join("std/array.ril"))
+        .arg(repo_root.join("std/src/array.ril"))
         .output()
         .unwrap();
     assert!(inspect_std.status.success());
     let inspect_json = String::from_utf8_lossy(&inspect_std.stdout);
     assert!(
         inspect_json.contains("\"Array::map\"") || inspect_json.contains("\"map\""),
-        "expected std/array.ril symbols in ril inspect output, got: {inspect_json}"
+        "expected std/src/array.ril symbols in ril inspect output, got: {inspect_json}"
     );
     let fix_ok = Command::new(ril_bin())
         .args(["fix", "--check"])

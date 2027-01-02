@@ -330,15 +330,23 @@ impl Compiler {
         no_filter: lang_source::target::NoProfile,
         symbol_filters: &[String],
     ) -> Result<inspect::StdlibInspectReport, String> {
-        let mut all_specs = lang_hir::stdlib_module_specs();
+        let all_specs: Vec<(&'static str, &'static str)> =
+            lang_hir::stdlib_module_specs().collect();
         let selected: Vec<(&'static str, &'static str)> = match module {
             Some(stem) => {
-                let Some(spec) = all_specs.find(|&(s, _)| s == stem) else {
+                if !all_specs.iter().any(|&(s, _)| s == stem) {
                     return Err(format!("unknown standard library module `std/{stem}`"));
-                };
-                vec![spec]
+                }
+                let child_prefix = format!("{stem}/");
+                all_specs
+                    .into_iter()
+                    .filter(|&(s, _)| s == stem || s.starts_with(&child_prefix))
+                    .collect()
             }
-            None => all_specs.filter(|&(s, _)| s != "prelude").collect(),
+            None => all_specs
+                .into_iter()
+                .filter(|&(s, _)| s != "prelude")
+                .collect(),
         };
         let mut src = String::new();
         for (idx, &(stem, _)) in selected.iter().enumerate() {

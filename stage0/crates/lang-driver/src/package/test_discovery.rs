@@ -93,6 +93,11 @@ fn discover_package_test_targets(
             .to_owned()
     });
     if manifest.is_stdlib {
+        let mut internal_files = Vec::new();
+        let src_dir = dir.join("src");
+        if src_dir.is_dir() {
+            collect_test_ril_files(&src_dir, true, false, &mut internal_files);
+        }
         let tests_dir = dir.join("tests");
         if tests_dir.is_dir() {
             let mut std_files = Vec::new();
@@ -109,19 +114,18 @@ fn discover_package_test_targets(
             }
             let internal_dir = tests_dir.join("internal");
             if internal_dir.is_dir() {
-                let mut internal_files = Vec::new();
                 collect_test_ril_files(&internal_dir, true, false, &mut internal_files);
-                if !internal_files.is_empty() {
-                    out.push(TestTarget {
-                        name: format!("{pkg_name} (internal)"),
-                        kind: TestTargetKind::StdlibInternal,
-                        manifest_dir: Some(dir.to_path_buf()),
-                        package_name: Some(pkg_name),
-                        files: internal_files,
-                        test_config: manifest.test.clone(),
-                    });
-                }
             }
+        }
+        if !internal_files.is_empty() {
+            out.push(TestTarget {
+                name: format!("{pkg_name} (internal)"),
+                kind: TestTargetKind::StdlibInternal,
+                manifest_dir: Some(dir.to_path_buf()),
+                package_name: Some(pkg_name),
+                files: internal_files,
+                test_config: manifest.test.clone(),
+            });
         }
         return Ok(());
     }
@@ -236,7 +240,10 @@ pub fn discover_test_targets(path: &Path) -> Result<Vec<TestTarget>, String> {
         let manifest_info = canon.parent().and_then(find_package_manifest);
         let (kind, manifest_dir, package_name, test_config) = match manifest_info {
             Some((dir, manifest)) => {
-                let kind = if manifest.is_stdlib && canon.starts_with(dir.join("tests/internal")) {
+                let kind = if manifest.is_stdlib
+                    && (canon.starts_with(dir.join("tests/internal"))
+                        || canon.starts_with(dir.join("src")))
+                {
                     TestTargetKind::StdlibInternal
                 } else if manifest.is_stdlib && canon.starts_with(dir.join("tests")) {
                     TestTargetKind::Stdlib
@@ -443,11 +450,10 @@ pub fn load_test_target(target: &TestTarget) -> Result<LoadedTestTarget, String>
                 .manifest_dir
                 .as_ref()
                 .ok_or("stdlib internal target missing manifest_dir")?;
-            let internal_dir = dir.join("tests").join("internal");
             mounts.insert(
                 "std".to_owned(),
                 MountInfo {
-                    source_root: internal_dir.clone(),
+                    source_root: dir.join("src"),
                     package_root: root_pkg_dir.clone(),
                     package_name: None,
                     resource_roots: root_resource_roots.clone(),
@@ -455,7 +461,7 @@ pub fn load_test_target(target: &TestTarget) -> Result<LoadedTestTarget, String>
                 },
             );
             queue_stdlib_overlays(dir, &mut pending);
-            (internal_dir, "std", PathBuf::from("std/tests_internal"))
+            (dir.clone(), "std", PathBuf::from("std/tests_internal"))
         }
         TestTargetKind::Standalone => {
             let first = target.files.first().ok_or("missing test file")?;

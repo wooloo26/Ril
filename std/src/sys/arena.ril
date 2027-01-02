@@ -1,0 +1,71 @@
+-- Manual zero-GC bump arena boundaries and dual-region switching.
+
+use std/core::AllocError
+
+-- Scoped linear token representing the enclosing parent allocation region inside `Sys::Arena` scopes.
+meta[Meta::NonPortable]
+pub linear type(pkg) nom RegionToken(I64)
+
+-- Must-consume handle to a manually managed bump arena; release with `Sys::Arena::free`.
+meta[Meta::NonPortable]
+pub linear type(pkg) nom Arena(I64)
+
+fn new_raw(size: U62) @alloc -> I64
+fn used_raw(handle: I64) -> Nat
+fn cap_raw(handle: I64) -> Nat
+fn free_raw(handle: I64) -> ()
+
+-- Allocates a zero-GC bump arena with `size` bytes of backing storage.
+pub fn create(size: U62) @alloc -> !<Arena, AllocError> {
+    if size == 0 {
+        return Err(AllocError::ZeroLength)
+    }
+    let h = new_raw(size)
+    if h == 0 {
+        return Err(AllocError::OutOfMemory)
+    }
+    Ok(Arena::(h))
+}
+
+-- Returns the number of bytes currently used in `arena`.
+pub ref fn used(ref arena: Arena) -> Nat {
+    used_raw(arena._)
+}
+
+-- Returns the total byte capacity of `arena`.
+pub ref fn capacity(ref arena: Arena) -> Nat {
+    cap_raw(arena._)
+}
+
+-- Consumes and frees `arena`, returning its backing memory to the host allocator.
+pub fn free(arena: Arena) -> () {
+    let Arena::(h) = arena
+    free_raw(h)
+}
+
+-- Runs `action` with `backing` installed as a fixed-capacity zero-malloc bump arena.
+-- lint: allow(explicit_forbid_alloc_gc) -- discharges inner gc/alloc into fixed caller buffer
+pub mut fn fixed<T, @E>(
+    mut backing: [n]U8,
+    action: linear fn(ref RegionToken) @E @no(ctl) &.. -> via T,
+) @E @no(alloc, ctl) -> new !<T, AllocError>
+
+-- Runs `action` with `arena` installed as the active reusable bump frame, rewinding in O(1) on exit.
+-- lint: allow(explicit_forbid_alloc_gc) -- discharges inner gc into reusable bump arena
+pub mut fn frame<T, @E>(
+    mut arena: Arena,
+    action: linear fn(ref RegionToken) @E @no(ctl) &.. -> via T,
+) @E @alloc @no(gc, ctl) -> new !<T, AllocError>
+
+-- Runs `action` inside a temporary bump arena of `size` bytes, freeing it on exit or unwind.
+-- lint: allow(explicit_forbid_alloc_gc) -- discharges inner gc into temporary bump arena
+pub fn scoped<T, @E>(
+    size: Nat,
+    action: fn(ref RegionToken) @E @no(ctl) &.. -> via T,
+) @E @alloc @no(gc, ctl) -> new !<T, AllocError>
+
+-- Temporarily switches the active allocation region inside `action` to `token`.
+pub ref fn in_region<T, @E>(
+    ref token: RegionToken,
+    action: linear fn() @E @no(ctl) &.. -> via T,
+) @E @no(ctl) -> via(action) T

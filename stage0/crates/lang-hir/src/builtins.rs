@@ -163,7 +163,7 @@ pub const PRIMITIVE_TYPES: &[PrimitiveTypeSpec] = {
         ptype("Ffi", "Symbol", FfiSymbol, None),
         ptype("Sys", "Layout", SysLayout, None),
         ptype("Sys", "Interrupt", SysInterrupt, None),
-        ptype("Sys", "RegionToken", SysRegionToken, None),
+        ptype("Sys::Arena", "RegionToken", SysRegionToken, None),
         ptype("Sys::Atomic", "Atomic", SysAtomicCell, None),
         ptype("Sys::Static", "CriticalCell", SysStaticCriticalCell, None),
         ptype("Sys::Static::IrqRing", "IrqRing", SysStaticIrqRing, None),
@@ -2525,6 +2525,24 @@ pub fn stdlib_module_specs() -> impl Iterator<Item = (&'static str, &'static str
         })
 }
 
+/// Returns `(stem, module_name, virtual_path)` triples for all built-in standard library files
+/// (e.g., `("prelude", "Prelude", "std/prelude.ril")`, `("fs", "Fs", "std/fs/fs.ril")`).
+pub fn stdlib_file_specs() -> impl Iterator<Item = (&'static str, &'static str, &'static str)> {
+    STD_SOURCES
+        .iter()
+        .filter_map(|&(module_name, import_key, virtual_path, _)| {
+            Some((import_key.strip_prefix("std/")?, module_name, virtual_path))
+        })
+}
+
+/// Returns the canonical virtual path (`std/.../*.ril`) of built-in standard library module `stem`.
+pub fn stdlib_virtual_path(stem: &str) -> Option<&'static str> {
+    STD_SOURCES
+        .iter()
+        .find(|&&(_, import_key, _, _)| import_key.strip_prefix("std/") == Some(stem))
+        .map(|&(_, _, virtual_path, _)| virtual_path)
+}
+
 /// Returns the compile-time embedded source text of built-in standard library module `stem`.
 pub fn stdlib_source(stem: &str) -> Option<&'static str> {
     STD_SOURCES
@@ -2533,21 +2551,28 @@ pub fn stdlib_source(stem: &str) -> Option<&'static str> {
         .map(|&(_, _, _, text)| text)
 }
 
-pub(super) fn module(path: &Path) -> Option<&'static str> {
+fn normalized_std_path(path: &Path) -> Option<std::borrow::Cow<'_, str>> {
     let raw = path.to_str()?;
-    let stem = raw.strip_prefix("std/")?.strip_suffix(".ril")?;
+    if raw.contains('\\') {
+        Some(std::borrow::Cow::Owned(raw.replace('\\', "/")))
+    } else {
+        Some(std::borrow::Cow::Borrowed(raw))
+    }
+}
+
+pub(super) fn module(path: &Path) -> Option<&'static str> {
+    let norm = normalized_std_path(path)?;
     STD_SOURCES
         .iter()
-        .find(|&&(_, import_key, _, _)| import_key.strip_prefix("std/") == Some(stem))
+        .find(|&&(_, _, virtual_path, _)| virtual_path == norm.as_ref())
         .map(|&(module_name, _, _, _)| module_name)
 }
 
 pub(super) fn std_import_key(path: &Path) -> Option<&'static str> {
-    let raw = path.to_str()?;
-    let stem = raw.strip_prefix("std/")?.strip_suffix(".ril")?;
+    let norm = normalized_std_path(path)?;
     STD_SOURCES
         .iter()
-        .find(|&&(_, import_key, _, _)| import_key.strip_prefix("std/") == Some(stem))
+        .find(|&&(_, _, virtual_path, _)| virtual_path == norm.as_ref())
         .map(|&(_, import_key, _, _)| import_key)
 }
 
@@ -2640,21 +2665,26 @@ fn find_registered_module_items<'a>(
     library: &'a crate::Library,
     module_name: &str,
 ) -> Option<(&'a File, &'a [StmtId])> {
-    let mut parts = module_name.split("::");
-    let root_module = parts.next()?;
-    let registered = registered_module_file(library, root_module)?;
-    let mut items = registered.ast.items.as_slice();
-    for sub in parts {
-        items = items
-            .iter()
-            .find_map(|&item| match &registered.ast.stmt(item).value.kind {
-                StmtKind::Sub {
-                    name: sname, items, ..
-                } if sname.value == sub => Some(items.as_slice()),
-                _ => None,
-            })?;
+    let segments: Vec<&str> = module_name.split("::").collect();
+    for split in (1..=segments.len()).rev() {
+        let candidate = segments.get(..split)?.join("::");
+        if let Some(registered) = registered_module_file(library, &candidate) {
+            let mut items = registered.ast.items.as_slice();
+            for &sub in segments.get(split..)? {
+                items =
+                    items
+                        .iter()
+                        .find_map(|&item| match &registered.ast.stmt(item).value.kind {
+                            StmtKind::Sub {
+                                name: sname, items, ..
+                            } if sname.value == sub => Some(items.as_slice()),
+                            _ => None,
+                        })?;
+            }
+            return Some((registered, items));
+        }
     }
-    Some((registered, items))
+    None
 }
 
 pub(super) fn sub_module(parent: &'static str, sub: &str) -> Option<&'static str> {

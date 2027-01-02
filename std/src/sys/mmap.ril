@@ -1,0 +1,77 @@
+-- Zero-allocation memory-mapped file and device regions.
+
+use std/core::I32_MIN
+use std/fd
+use std/platform
+
+-- Must-consume handle to a memory-mapped region; unmap with `Sys::Mmap::unmap`.
+pub linear type(sub) nom Mmap(I64)
+
+fn map_raw(fd: I32, offset: U64, length: Positive, writable: bool) @io -> I64
+fn unmap_raw(id: I64) @io -> I32
+fn len_raw(id: I64) -> U62
+mut fn write_from_raw(
+    mut m: Mmap,
+    off: U62,
+    ref src: []U8,
+    count: U62,
+) @io -> Fd::RawIoResult
+mut fn read_into_raw(
+    id: I64,
+    off: U62,
+    mut dst: [n]U8,
+    count: U62,
+) @io -> Fd::RawIoResult
+
+-- Maps `length` bytes starting at `offset` from `fd` (`MAP_SHARED`).
+meta[Platform::NATIVE_SYS]
+pub ref fn map(
+    ref fd: Fd,
+    offset: U64,
+    length: Positive,
+    writable: bool = false,
+) @io -> !<Mmap, Fd::Error> {
+    let raw = map_raw(Fd::raw(ref fd), offset, length, writable)
+    match {
+        raw > 0 -> Ok(Mmap::(raw))
+        in(raw, I32_MIN..=-1) -> Err(Fd::decode_error(raw))
+        _ -> Err(Fd::Error::InvalidInput)
+    }
+}
+
+-- Unmaps and consumes `m`.
+meta[Platform::NATIVE_SYS]
+pub fn unmap(m: Mmap) @io -> () {
+    let Mmap::(id) = m
+    let _ = unmap_raw(id)
+}
+
+-- Returns the byte length of `m`.
+meta[Platform::NATIVE_SYS]
+pub ref fn len(ref m: Mmap) -> U62 {
+    len_raw(m._)
+}
+
+-- Copies `count` volatile bytes from `m[offset..]` into `dst[0..count]`.
+meta[Platform::NATIVE_SYS]
+pub mut fn read_into(
+    ref m: Mmap,
+    offset: U62,
+    mut dst: [n]U8,
+    count: U62,
+) @io -> !<U62, Fd::Error> {
+    let raw = read_into_raw(m._, offset, mut dst, count)
+    if raw >= 0 { Ok(raw) } else { Err(Fd::decode_error(raw)) }
+}
+
+-- Copies `count` volatile bytes from `src[0..count]` into writable mapping `m[offset..]`.
+meta[Platform::NATIVE_SYS]
+pub mut fn write_from(
+    mut m: Mmap,
+    offset: U62,
+    ref src: []U8,
+    count: U62,
+) @io -> !<U62, Fd::Error> {
+    let raw = write_from_raw(mut m, offset, ref src, count)
+    if raw >= 0 { Ok(raw) } else { Err(Fd::decode_error(raw)) }
+}

@@ -27,7 +27,7 @@ pub use builtins::{
     BehaviorFlags, MirIntrinsicFlags, PRIMITIVE_FNS, PRIMITIVE_TYPES, PrimitiveSpec,
     PrimitiveTypeSpec, primitive_spec_by_intrinsic,
 };
-pub use builtins::{stdlib_module_specs, stdlib_source};
+pub use builtins::{stdlib_file_specs, stdlib_module_specs, stdlib_source, stdlib_virtual_path};
 pub use collect::{module_key, module_key_with_packages};
 pub use effects::StackfulCtlReason;
 pub use resources::{

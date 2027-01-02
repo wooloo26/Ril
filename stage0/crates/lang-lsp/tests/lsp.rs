@@ -267,15 +267,15 @@ fn lsp_real_workspace_cross_file_and_stdlib_definition() -> Result<(), String> {
         "expected definition in toml.ril, got {math_uri}"
     );
 
-    // 3. Stdlib Go-To-Definition jumps directly into std/array.ril!
+    // 3. Stdlib Go-To-Definition jumps directly into std/src/array.ril!
     let std_uri = frames
         .get(3)
         .and_then(|v| v.pointer("/result/uri"))
         .and_then(Value::as_str)
         .ok_or("missing stdlib definition uri")?;
     assert!(
-        std_uri.ends_with("std/array.ril"),
-        "expected definition in std/array.ril, got {std_uri}"
+        std_uri.ends_with("std/src/array.ril"),
+        "expected definition in std/src/array.ril, got {std_uri}"
     );
 
     // 4. Hover on Array::extend displays its signature from std/array.ril
@@ -390,12 +390,12 @@ fn lsp_prelude_definitions_jump_to_std_prelude_ril() -> Result<(), String> {
     );
 
     for (idx, label, expected_suffix) in [
-        (2, "Option", "std/core.ril"),
-        (3, "Result", "std/core.ril"),
-        (4, "Panic::Report", "std/core.ril"),
-        (5, "len", "std/core.ril"),
-        (6, "Composite", "std/meta.ril"),
-        (7, "NonEmpty", "std/core.ril"),
+        (2, "Option", "std/src/core.ril"),
+        (3, "Result", "std/src/core.ril"),
+        (4, "Panic::Report", "std/src/core.ril"),
+        (5, "len", "std/src/core.ril"),
+        (6, "Composite", "std/src/meta.ril"),
+        (7, "NonEmpty", "std/src/core.ril"),
     ] {
         let uri = frames
             .get(idx)
@@ -426,13 +426,15 @@ fn lsp_stdlib_bodyless_primitives_have_zero_diagnostics() -> Result<(), String> 
         "params": { "rootUri": root_uri }
     })));
     let std_files = [
-        "std/prelude.ril",
-        "std/array.ril",
-        "std/string.ril",
-        "std/io.ril",
-        "std/fs.ril",
-        "std/os.ril",
-        "std/core.ril",
+        "std/src/prelude.ril",
+        "std/src/array.ril",
+        "std/src/string.ril",
+        "std/src/io.ril",
+        "std/src/fs/fs.ril",
+        "std/src/net/net.ril",
+        "std/src/sys/sys.ril",
+        "std/src/os.ril",
+        "std/src/core.ril",
     ];
     for rel in std_files {
         let path = repo_root.join(rel);

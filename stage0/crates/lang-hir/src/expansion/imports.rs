@@ -585,11 +585,29 @@ impl File {
     /// shape bounds. Ordinary library imports do not require a probe.
     pub fn imports_structural_helpers(&self) -> bool {
         self.ast.statements().any(|item| {
-            let StmtKind::Import(import) = &item.value.kind else {return false};
-            let Some([root, module])=import.file.as_deref() else {return false};
-            root.value=="std" && builtins::stdlib_modules().iter().any(|library| {
-                library.file.path.file_stem().and_then(|stem|stem.to_str())==Some(module.value.as_str()) &&
-                library.file.ast.statements().any(|statement|matches!(&statement.value.kind,StmtKind::Macro(definition) if definition.generics.iter().any(|param| !param.bound.is_empty())))
+            let StmtKind::Import(import) = &item.value.kind else {
+                return false;
+            };
+            let Some(parts) = import.file.as_deref() else {
+                return false;
+            };
+            if parts.len() < 2 || parts.first().is_none_or(|root| root.value != "std") {
+                return false;
+            }
+            let import_key = parts
+                .iter()
+                .map(|part| part.value.as_str())
+                .collect::<Vec<_>>()
+                .join("/");
+            builtins::stdlib_modules().iter().any(|library| {
+                library.import_key == import_key
+                    && library.file.ast.statements().any(|statement| {
+                        matches!(
+                            &statement.value.kind,
+                            StmtKind::Macro(definition)
+                                if definition.generics.iter().any(|param| !param.bound.is_empty())
+                        )
+                    })
             })
         })
     }

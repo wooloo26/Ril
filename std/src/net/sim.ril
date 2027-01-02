@@ -1,0 +1,521 @@
+-- Pure state-machine core for the deterministic virtual network simulator (`Net::simulate`).
+
+use std/core::U16_MAX
+use std/net/types::(
+    Error,
+    Shutdown,
+    SocketAddress,
+    TcpListener,
+    TcpReader,
+    TcpStream,
+    TcpWriter,
+    UdpPacket,
+    UdpSocket,
+    UnixListener,
+    UnixStream,
+    address_key,
+    checked_u62,
+    checked_u64,
+)
+
+-- Deterministic simulation policy. Search each candidate at most once and
+-- wrap at the end of the U16 port space, independently of host settings.
+pkg meta let FIRST_AUTO_PORT: int = 40000
+
+type sum SimProtocol {
+    Tcp
+    Udp
+}
+
+pkg type State = .{
+    var next_id: Nat,
+    var next_port: FIRST_AUTO_PORT..=U16_MAX,
+    var udp_sent_count: int,
+    mut tcp_listeners: [str: U64],
+    mut tcp_clients: [str: U64],
+    mut tcp_listener_addrs: [U64: SocketAddress],
+    mut tcp_accept_queues: [U64: [](U64, SocketAddress)],
+    mut tcp_peers: [U64: U64],
+    mut tcp_rx: [U64: bytes],
+    mut tcp_stream_local_addrs: [U64: SocketAddress],
+    mut tcp_stream_peer_addrs: [U64: SocketAddress],
+    -- `0` = Whole, `1` = Split(reader+writer), `2` = Split(reader only), `3` = Split(writer only)
+    mut tcp_split_state: [U64: int],
+    mut tcp_write_closed: [U64: bool],
+    mut tcp_read_closed: [U64: bool],
+    mut udp_by_addr: [str: U64],
+    mut udp_addrs: [U64: SocketAddress],
+    mut udp_queues: [U64: []UdpPacket],
+    mut unix_listeners: [str: U64],
+    mut unix_listener_paths: [U64: str],
+    mut unix_accept_queues: [U64: []U64],
+    mut unix_peers: [U64: U64],
+    mut unix_rx: [U64: bytes],
+}
+
+pkg fn empty_state() @gc -> new State {
+    State.{
+        var next_id: 1,
+        var next_port: FIRST_AUTO_PORT,
+        var udp_sent_count: 0,
+        mut tcp_listeners: [:],
+        mut tcp_clients: [:],
+        mut tcp_listener_addrs: [:],
+        mut tcp_accept_queues: [:],
+        mut tcp_peers: [:],
+        mut tcp_rx: [:],
+        mut tcp_stream_local_addrs: [:],
+        mut tcp_stream_peer_addrs: [:],
+        mut tcp_split_state: [:],
+        mut tcp_write_closed: [:],
+        mut tcp_read_closed: [:],
+        mut udp_by_addr: [:],
+        mut udp_addrs: [:],
+        mut udp_queues: [:],
+        mut unix_listeners: [:],
+        mut unix_listener_paths: [:],
+        mut unix_accept_queues: [:],
+        mut unix_peers: [:],
+        mut unix_rx: [:],
+    }
+}
+
+-- Keep the counter exact. Apply the same handle-width check as the host
+-- before publishing a socket, so an exhausted counter never reuses a live ID.
+mut fn alloc_id(mut st: State) @gc -> !<U64, Error> {
+    let id = ^checked_u64(st.next_id)
+    st.next_id += 1
+    Ok(id)
+}
+
+ref fn in_use(ref s: State, addr: SocketAddress, protocol: SimProtocol) @gc -> bool {
+    let key = address_key(addr)
+    match protocol {
+        SimProtocol::Tcp -> in(key, ref s.tcp_listeners) || in(key, ref s.tcp_clients)
+        SimProtocol::Udp -> in(key, ref s.udp_by_addr)
+    }
+}
+
+mut fn bind_address(mut s: State, req: SocketAddress, protocol: SimProtocol)
+    @gc -> !<SocketAddress, Error> {
+    if req._.port != 0 {
+        if in_use(ref s, req, protocol) { return Err(Error::AddressInUse) }
+        return Ok(req)
+    }
+    per FIRST_AUTO_PORT..=U16_MAX {
+        let port = s.next_port
+        s.next_port = if port == U16_MAX { FIRST_AUTO_PORT } else { port + 1 }
+        let candidate = SocketAddress::(.{ host: req._.host, port })
+        if !in_use(ref s, candidate, protocol) { return Ok(candidate) }
+    }
+    Err(Error::AddressNotAvailable)
+}
+
+pkg mut fn tcp_listen(mut s: State, address: SocketAddress) @gc -> !<TcpListener, Error> {
+    let bound = ^bind_address(mut s, address, SimProtocol::Tcp)
+    let lid = ^alloc_id(mut s)
+    s.tcp_listeners[address_key(bound)] = lid
+    s.tcp_listener_addrs[lid] = bound
+    s.tcp_accept_queues[lid] = []
+    Ok(TcpListener::(lid))
+}
+
+pkg mut fn tcp_connect(mut s: State, address: SocketAddress) @gc -> !<TcpStream, Error> {
+    let Some(lid) = s.tcp_listeners?[address_key(address)] else {
+        return Err(Error::ConnectionRefused)
+    }
+    let Some(laddr) = s.tcp_listener_addrs?[lid] else { return Err(Error::Closed) }
+    let local = SocketAddress::(.{ host: "127.0.0.1", port: 0 })
+    let caddr = ^bind_address(mut s, local, SimProtocol::Tcp)
+    let cid = ^alloc_id(mut s)
+    let sid = ^alloc_id(mut s)
+    s.tcp_clients[address_key(caddr)] = cid
+    s.tcp_peers[cid] = sid
+    s.tcp_peers[sid] = cid
+    s.tcp_rx[cid] = bytes""
+    s.tcp_rx[sid] = bytes""
+    s.tcp_stream_local_addrs[cid] = caddr
+    s.tcp_stream_peer_addrs[cid] = laddr
+    s.tcp_stream_local_addrs[sid] = laddr
+    s.tcp_stream_peer_addrs[sid] = caddr
+    s.tcp_split_state[cid] = 0
+    s.tcp_split_state[sid] = 0
+    s.tcp_write_closed[cid] = false
+    s.tcp_write_closed[sid] = false
+    s.tcp_read_closed[cid] = false
+    s.tcp_read_closed[sid] = false
+    let next_q = {
+        let mut q = match s.tcp_accept_queues?[lid] {
+            Some(existing) -> clone(existing)
+            None -> []
+        }
+        Array::push(mut q, (sid, caddr))
+        q
+    }
+    s.tcp_accept_queues[lid] = next_q
+    Ok(TcpStream::(cid))
+}
+
+pkg mut fn tcp_accept_step(mut s: State, lid: U64) @gc -> ?!<(TcpStream, SocketAddress), Error> {
+    match s.tcp_accept_queues?[lid] {
+        None -> Some(Err(Error::Closed))
+        Some(existing) ->
+            if len(existing) == 0 {
+                None
+            } else {
+                let first = existing[0]
+                let rest = existing[1..]
+                s.tcp_accept_queues[lid] = rest
+                let (sid, peer_addr) = first
+                Some(Ok(TcpStream::(sid), peer_addr))
+            }
+    }
+}
+
+pkg mut fn udp_bind(mut s: State, address: SocketAddress) @gc -> !<UdpSocket, Error> {
+    let bound = ^bind_address(mut s, address, SimProtocol::Udp)
+    let sid = ^alloc_id(mut s)
+    s.udp_by_addr[address_key(bound)] = sid
+    s.udp_addrs[sid] = bound
+    s.udp_queues[sid] = []
+    Ok(UdpSocket::(sid))
+}
+
+pkg mut fn udp_send(
+    mut s: State,
+    sid: U64,
+    data: bytes,
+    address: SocketAddress,
+    drop_udp_every: Nat,
+) @gc -> !<U62, Error> {
+    s.udp_sent_count += 1
+    let dropped = drop_udp_every > 0 && s.udp_sent_count % drop_udp_every == 0
+    if dropped {
+        return checked_u62(len(data))
+    }
+    match s.udp_addrs?[sid] {
+        None -> Err(Error::Closed)
+        Some(from_addr) -> {
+            let key = address_key(address)
+            match s.udp_by_addr?[key] {
+                None -> checked_u62(len(data))
+                Some(dst_id) -> {
+                    let next_q = {
+                        let mut q = match s.udp_queues?[dst_id] {
+                            Some(existing) -> clone(existing)
+                            None -> []
+                        }
+                        Array::push(mut q, UdpPacket::(.{ data, from: from_addr }))
+                        q
+                    }
+                    s.udp_queues[dst_id] = next_q
+                    checked_u62(len(data))
+                }
+            }
+        }
+    }
+}
+
+pkg mut fn udp_recv(mut s: State, sid: U64, max_bytes: Nat) @gc -> !<UdpPacket, Error> {
+    match s.udp_queues?[sid] {
+        None -> Err(Error::Closed)
+        Some(existing) -> {
+            if len(existing) == 0 {
+                Err(Error::WouldBlock)
+            } else {
+                let pkt = existing[0]
+                s.udp_queues[sid] = existing[1..]
+                let d = pkt._.data
+                let take = if max_bytes < len(d) { max_bytes } else { len(d) }
+                Ok(UdpPacket::(.{ data: d[..take], from: pkt._.from }))
+            }
+        }
+    }
+}
+
+pkg mut fn udp_close(mut s: State, sock: UdpSocket) @gc -> () {
+    let UdpSocket::(id) = sock
+    if let Some(bound) = Map::remove(mut s.udp_addrs, id) {
+        let _ = Map::remove(mut s.udp_by_addr, address_key(bound))
+    }
+    let _ = Map::remove(mut s.udp_queues, id)
+}
+
+pkg mut fn unix_listen(mut s: State, path: str) @gc -> !<UnixListener, Error> {
+    if in(path, ref s.unix_listeners) { return Err(Error::AddressInUse) }
+    let lid = ^alloc_id(mut s)
+    s.unix_listeners[path] = lid
+    s.unix_listener_paths[lid] = path
+    s.unix_accept_queues[lid] = []
+    Ok(UnixListener::(lid))
+}
+
+pkg mut fn unix_connect(mut s: State, path: str) @gc -> !<UnixStream, Error> {
+    let Some(lid) = s.unix_listeners?[path] else { return Err(Error::NotFound) }
+    let cid = ^alloc_id(mut s)
+    let sid = ^alloc_id(mut s)
+    s.unix_peers[cid] = sid
+    s.unix_peers[sid] = cid
+    s.unix_rx[cid] = bytes""
+    s.unix_rx[sid] = bytes""
+    let next_q = {
+        let mut q = match s.unix_accept_queues?[lid] {
+            Some(existing) -> clone(existing)
+            None -> []
+        }
+        Array::push(mut q, sid)
+        q
+    }
+    s.unix_accept_queues[lid] = next_q
+    Ok(UnixStream::(cid))
+}
+
+pkg mut fn unix_accept(mut s: State, lid: U64) @gc -> !<UnixStream, Error> {
+    match s.unix_accept_queues?[lid] {
+        None -> Err(Error::Closed)
+        Some(existing) -> {
+            if len(existing) == 0 {
+                Err(Error::WouldBlock)
+            } else {
+                let sid = existing[0]
+                s.unix_accept_queues[lid] = existing[1..]
+                Ok(UnixStream::(sid))
+            }
+        }
+    }
+}
+
+pkg mut fn unix_write(mut s: State, sid: U64, data: bytes) @gc -> !<U62, Error> {
+    match s.unix_peers?[sid] {
+        None -> Err(Error::Closed)
+        Some(peer_id) -> {
+            match s.unix_rx?[peer_id] {
+                None -> Err(Error::BrokenPipe)
+                Some(prev) -> {
+                    s.unix_rx[peer_id] = Bytes::concat_all([prev, data])
+                    checked_u62(len(data))
+                }
+            }
+        }
+    }
+}
+
+pkg mut fn unix_read(mut s: State, sid: U64, max_bytes: Nat) @gc -> !<bytes, Error> {
+    match s.unix_rx?[sid] {
+        None -> Err(Error::Closed)
+        Some(buf) -> {
+            let n = len(buf)
+            let take = if max_bytes < n { max_bytes } else { n }
+            let chunk = buf[..take]
+            s.unix_rx[sid] = buf[take..n]
+            Ok(chunk)
+        }
+    }
+}
+
+pkg mut fn unix_close_stream(mut s: State, stream: UnixStream) @gc -> () {
+    let UnixStream::(id) = stream
+    let _ = Map::remove(mut s.unix_rx, id)
+    let _ = Map::remove(mut s.unix_peers, id)
+}
+
+pkg mut fn unix_close_listener(mut s: State, listener: UnixListener) @gc -> () {
+    let UnixListener::(id) = listener
+    if let Some(p) = Map::remove(mut s.unix_listener_paths, id) {
+        let _ = Map::remove(mut s.unix_listeners, p)
+    }
+    let _ = Map::remove(mut s.unix_accept_queues, id)
+}
+
+ref fn tcp_reader_open(ref s: State, sid: U64) @gc -> bool {
+    match s.tcp_split_state?[sid] {
+        Some(st) -> st == 0 || st == 1 || st == 2
+        None -> false
+    }
+}
+
+ref fn tcp_writer_open(ref s: State, sid: U64) @gc -> bool {
+    match s.tcp_split_state?[sid] {
+        Some(st) -> st == 0 || st == 1 || st == 3
+        None -> false
+    }
+}
+
+pkg mut fn tcp_close_full(mut s: State, id: U64) @gc -> () {
+    s.tcp_write_closed[id] = true
+    s.tcp_read_closed[id] = true
+    let _ = Map::remove(mut s.tcp_rx, id)
+    let _ = Map::remove(mut s.tcp_peers, id)
+    let _ = Map::remove(mut s.tcp_split_state, id)
+    if let Some(local) = Map::remove(mut s.tcp_stream_local_addrs, id) {
+        let key = address_key(local)
+        if s.tcp_clients?[key] == Some(id) {
+            let _ = Map::remove(mut s.tcp_clients, key)
+        }
+    }
+    let _ = Map::remove(mut s.tcp_stream_peer_addrs, id)
+}
+
+pkg mut fn tcp_split(mut s: State, stream: TcpStream) @gc -> (TcpReader, TcpWriter) {
+    let TcpStream::(id) = stream
+    if s.tcp_split_state?[id] == Some(0) {
+        s.tcp_split_state[id] = 1
+    }
+    (TcpReader::(id), TcpWriter::(id))
+}
+
+pkg mut fn tcp_reunite(
+    mut s: State,
+    reader: TcpReader,
+    writer: TcpWriter,
+) @gc -> !<TcpStream, (TcpReader, TcpWriter)> {
+    let TcpReader::(rid) = reader
+    let TcpWriter::(wid) = writer
+    if rid == wid && s.tcp_split_state?[rid] == Some(1) {
+        s.tcp_split_state[rid] = 0
+        Ok(TcpStream::(rid))
+    } else {
+        Err(TcpReader::(rid), TcpWriter::(wid))
+    }
+}
+
+pkg mut fn tcp_shutdown(mut s: State, sid: U64, how: Shutdown) @gc -> !<(), Error> {
+    match s.tcp_split_state?[sid] {
+        None -> Err(Error::Closed)
+        Some(_) -> {
+            match how {
+                Shutdown::Read -> {
+                    s.tcp_read_closed[sid] = true
+                }
+                Shutdown::Write -> {
+                    s.tcp_write_closed[sid] = true
+                }
+                Shutdown::Both -> {
+                    s.tcp_read_closed[sid] = true
+                    s.tcp_write_closed[sid] = true
+                }
+            }
+            Ok()
+        }
+    }
+}
+
+pkg mut fn tcp_shutdown_writer(mut s: State, sid: U64) @gc -> !<(), Error> {
+    if tcp_writer_open(ref s, sid) {
+        s.tcp_write_closed[sid] = true
+        Ok()
+    } else {
+        Err(Error::Closed)
+    }
+}
+
+pkg mut fn tcp_close_reader(mut s: State, reader: TcpReader) @gc -> () {
+    let TcpReader::(id) = reader
+    match s.tcp_split_state?[id] {
+        Some(1) -> {
+            s.tcp_split_state[id] = 3
+            s.tcp_read_closed[id] = true
+        }
+        Some(_) -> tcp_close_full(mut s, id)
+        None -> ()
+    }
+}
+
+pkg mut fn tcp_close_writer(mut s: State, writer: TcpWriter) @gc -> () {
+    let TcpWriter::(id) = writer
+    match s.tcp_split_state?[id] {
+        Some(1) -> {
+            s.tcp_split_state[id] = 2
+            s.tcp_write_closed[id] = true
+        }
+        Some(_) -> tcp_close_full(mut s, id)
+        None -> ()
+    }
+}
+
+pkg mut fn tcp_close_listener(mut s: State, listener: TcpListener) @gc -> () {
+    let TcpListener::(id) = listener
+    if let Some(bound) = Map::remove(mut s.tcp_listener_addrs, id) {
+        let _ = Map::remove(mut s.tcp_listeners, address_key(bound))
+    }
+    let _ = Map::remove(mut s.tcp_accept_queues, id)
+}
+
+pkg mut fn tcp_write_bytes(mut s: State, sid: U64, data: bytes) @gc -> !<U62, Error> {
+    if !tcp_writer_open(ref s, sid) {
+        return Err(Error::Closed)
+    }
+    if s.tcp_write_closed?[sid] == Some(true) {
+        return Err(Error::BrokenPipe)
+    }
+    match s.tcp_peers?[sid] {
+        None -> Err(Error::Closed)
+        Some(peer_id) -> {
+            if s.tcp_read_closed?[peer_id] == Some(true) {
+                return Err(Error::BrokenPipe)
+            }
+            match s.tcp_rx?[peer_id] {
+                None -> Err(Error::BrokenPipe)
+                Some(prev) -> {
+                    s.tcp_rx[peer_id] = Bytes::concat_all([prev, data])
+                    checked_u62(len(data))
+                }
+            }
+        }
+    }
+}
+
+pkg mut fn tcp_write_slice(
+    mut s: State,
+    sid: U64,
+    data: bytes,
+    offset: U62,
+    count: U62,
+) @gc -> !<U62, Error> {
+    let total = len(data)
+    if offset > total || count > total - offset {
+        return Err(Error::InvalidInput)
+    }
+    if count == 0 {
+        if !tcp_writer_open(ref s, sid) {
+            return Err(Error::Closed)
+        }
+        return Ok(0)
+    }
+    tcp_write_bytes(mut s, sid, data[offset..(offset + count)])
+}
+
+pkg mut fn tcp_read_step(
+    mut s: State,
+    sid: U64,
+    max_bytes: Nat,
+) @gc -> ?!<bytes, Error> {
+    if !tcp_reader_open(ref s, sid) {
+        return Some(Err(Error::Closed))
+    }
+    match s.tcp_rx?[sid] {
+        None -> Some(Err(Error::Closed))
+        Some(buf) -> {
+            if max_bytes == 0 {
+                return Some(Ok(bytes""))
+            }
+            let n = len(buf)
+            if n > 0 {
+                let take = if max_bytes < n { max_bytes } else { n }
+                let chunk = buf[..take]
+                let rem = buf[take..n]
+                s.tcp_rx[sid] = rem
+                return Some(Ok(chunk))
+            }
+            if s.tcp_read_closed?[sid] == Some(true) {
+                return Some(Ok(bytes""))
+            }
+            let peer_closed = match s.tcp_peers?[sid] {
+                None -> true
+                Some(peer_id) ->
+                    s.tcp_write_closed?[peer_id] == Some(true) || s.tcp_rx?[peer_id] == None
+            }
+            if peer_closed { Some(Ok(bytes"")) } else { None }
+        }
+    }
+}

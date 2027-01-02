@@ -171,10 +171,12 @@ pub(crate) fn build_package_with_override(
     if let Some(fs_path) = uri_to_fs_path(uri)
         && fs_path.is_file()
     {
-        // Live stdlib source editing: mount as `std/<stem>.ril` so bodyless primitives
-        // and compiler-known opaque types validate cleanly without false E0902 errors.
-        if let Some((std_dir, stem)) = detect_stdlib_file(&fs_path) {
-            let entry_logical = PathBuf::from(format!("std/{stem}.ril"));
+        // Live stdlib source editing: mount at its canonical virtual path (`std/.../*.ril`) so
+        // bodyless primitives and compiler-known opaque types validate cleanly without false E0902.
+        if let Some((std_dir, stem)) = detect_stdlib_file(&fs_path)
+            && let Some(entry_vpath) = lang_hir::stdlib_virtual_path(stem)
+        {
+            let entry_logical = PathBuf::from(entry_vpath);
             let mut pkg = VirtualPackage::new(Unit::Lib);
             pkg.entry = entry_logical.clone();
             pkg.insert(entry_logical.clone(), text.as_bytes().to_vec());
@@ -182,12 +184,14 @@ pub(crate) fn build_package_with_override(
             let mut logical_to_uri = BTreeMap::new();
             logical_to_uri.insert(entry_logical.clone(), uri.to_owned());
 
-            for (other_stem, _) in lang_hir::stdlib_module_specs() {
-                let logical = PathBuf::from(format!("std/{other_stem}.ril"));
+            let src_dir = std_dir.join("src");
+            for (_, _, vpath) in lang_hir::stdlib_file_specs() {
+                let logical = PathBuf::from(vpath);
                 if logical == entry_logical {
                     continue;
                 }
-                let disk = std_dir.join(format!("{other_stem}.ril"));
+                let rel = vpath.strip_prefix("std/").unwrap_or(vpath);
+                let disk = src_dir.join(rel);
                 if disk.is_file() {
                     let canonical = disk.canonicalize().unwrap_or(disk);
                     let disk_uri = fs_path_to_uri(&canonical);
@@ -348,18 +352,20 @@ pub(crate) fn resolve_std_uri(
     std_rel: &Path,
     active_uri: &str,
 ) -> Option<String> {
-    let mut candidates = Vec::new();
+    let mut std_dirs = Vec::new();
     if let Some(root) = workspace_root {
-        candidates.push(root.join("std").join(std_rel));
+        std_dirs.push(root.join("std"));
     }
     if let Some(fs_path) = uri_to_fs_path(active_uri) {
         for ancestor in fs_path.ancestors() {
-            candidates.push(ancestor.join("std").join(std_rel));
+            std_dirs.push(ancestor.join("std"));
         }
     }
-    candidates
+    std_dirs
         .into_iter()
-        .find(|p| p.is_file() && p.parent().is_some_and(is_stdlib_dir))
+        .filter(|dir| is_stdlib_dir(dir))
+        .map(|dir| dir.join("src").join(std_rel))
+        .find(|p| p.is_file())
         .map(|p| fs_path_to_uri(&p.canonicalize().unwrap_or(p)))
 }
 

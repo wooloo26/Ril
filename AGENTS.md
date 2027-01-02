@@ -12,7 +12,7 @@ Ril is a statically typed, expression-oriented language with static access modes
 
 ## AI quick workflow
 
-- **API lookup**: After editing the compiler or embedded standard library, use `just _run-ril` to select a fresh binary. Run `ril doc std`, `ril doc std/<mod> --signatures-only`, `ril doc std --search <q>`, or `ril doc std/<mod> --no gc` instead of reading `std/*.ril` files directly.
+- **API lookup**: After editing the compiler or embedded standard library, use `just _run-ril` to select a fresh binary. Run `ril doc std`, `ril doc std/<mod> --signatures-only`, `ril doc std --search <q>`, or `ril doc std/<mod> --no gc` instead of reading `std/src/` files directly.
 - **Fast edit-check loop**: Run `ril check --with-lint <target>` (batched multi-stage errors + lints + fix hints in one command) and `ril fix <target>` (auto-fixes call modes, `fn` prefixes, imports, and safe lints, and prints remaining errors). Use `...` expression holes to verify signatures and scopes before filling complex bodies.
 - **Range proofs**: Preserve the documented input domain. Derive bounds from lengths, widths or validated types. For a failed proof, isolate the missing fact and test the boundary. Never invent a cap, fallback, assertion or panic to satisfy the checker. Propagate real failures with `!<T, Error>` and test the error path. See [library bounds](std/README.md#bounds-and-allocation).
 - **Verification gates**: `just ci-fast` (fast inner loop), `just doc-check`, `just verify-lang` (doctests, doc snippet sync), `just test-suites`, `just runtime-checks`, and `just formal-verify` (when changing access/Horn semantics).

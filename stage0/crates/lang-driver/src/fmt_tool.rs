@@ -77,9 +77,10 @@ fn scan_std_imports(name: &Path, bytes: &[u8], out: &mut Vec<String>) {
     };
     for parts in scan_use_imports(&source, &tokens) {
         if parts.first().map(String::as_str) == Some("std")
-            && let Some(stem) = parts.get(1)
+            && let Some(tail) = parts.get(1..)
+            && !tail.is_empty()
         {
-            out.push(stem.clone());
+            out.push(tail.join("/"));
         }
     }
 }
@@ -98,13 +99,10 @@ fn collect_transitive_embedded_std(pkg: &VirtualPackage) -> BTreeMap<String, &'s
         let Some(text) = lang_hir::stdlib_source(&stem) else {
             continue;
         };
+        let vpath = lang_hir::stdlib_virtual_path(&stem).unwrap_or("std/prelude.ril");
         visited.insert(stem.clone(), text);
         let mut next = Vec::new();
-        scan_std_imports(
-            Path::new(&format!("std/{stem}.ril")),
-            text.as_bytes(),
-            &mut next,
-        );
+        scan_std_imports(Path::new(vpath), text.as_bytes(), &mut next);
         for dep in next {
             if queued.insert(dep.clone()) {
                 work.push(dep);

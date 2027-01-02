@@ -68,10 +68,10 @@ pub(crate) fn run(args: InspectArgs) -> Result<ExitCode, String> {
     let path_str = args.path.to_string_lossy().replace('\\', "/");
     let stdlib_target = if path_str == "std" {
         Some(None)
-    } else if let Some(stem) = path_str.strip_prefix("std/")
+    } else if !args.path.exists()
+        && let Some(stem) = path_str.strip_prefix("std/")
         && !stem.is_empty()
         && !stem.ends_with(".ril")
-        && !stem.contains('/')
     {
         Some(Some(stem.to_owned()))
     } else {

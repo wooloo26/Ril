@@ -1,0 +1,185 @@
+-- Manual memory, flat layouts, memory maps, atomics, and hardware access.
+
+use std/bits
+use std/core::(I64_MAX, I64_MIN, U32_MAX, U62_MAX)
+pub use std/core::(AllocError, alloc_error_message)
+use std/endian
+use std/platform
+pub use std/sys/arena
+pub use std/sys/arena::(Arena, RegionToken)
+pub use std/sys/atomic
+pub use std/sys/atomic::Atomic
+pub use std/sys/buffer
+pub use std/sys/buffer::Buffer
+pub use std/sys/mmap
+pub use std/sys/mmap::Mmap
+pub use std/sys/mmio
+pub use std/sys/static
+
+-- Power-of-two byte alignment between `1` and `4096`.
+pub type fn PowerOfTwo<n: int> -> bool {
+    in(n, 1..=4096) && macro(bits { int: {n} and {(n - 1)} }) == 0
+}
+
+-- Memory layout attribute configuring C-ABI field order (`c`), packing (`packed`), and minimum alignment (`align`).
+meta[Meta::AttributeSpec::(.{ targets: [Meta::AttributeTarget::TypeDecl], unique: true })]
+pub type nom Layout(.{
+    c: bool = false,
+    packed: bool = false,
+    align |> PowerOfTwo = 1,
+})
+
+-- Marks a zero-argument, non-generic, `@no(Effect::Unbounded)` module function as an exported bare-metal interrupt handler.
+meta[Meta::AttributeSpec::(.{ targets: [Meta::AttributeTarget::Fn], unique: true })]
+pub type nom Interrupt(str)
+
+-- Terminates the process immediately with exit status `code` without running `defer` cleanups or touching the GC runtime.
+meta[Platform::NATIVE_SYS]
+pub fn exit_immediate(code: I32) @io -> never
+
+meta fn stride_of<T |> Meta::Flat>() -> Nat {
+    let align = Meta::align_of(<T>)
+    ((Meta::size_of(<T>) + align - 1) / align) * align
+}
+
+meta fn flat_align<T |> Meta::Flat>() -> 1..=U62_MAX {
+    let a = Meta::align_of(<T>)
+    if a > U62_MAX { Meta::compile_error("flat alignment exceeds the buffer index range") }
+    a
+}
+
+meta fn flat_size<T |> Meta::Flat>() -> U62 {
+    let s = Meta::size_of(<T>)
+    if s > U62_MAX { Meta::compile_error("flat size exceeds the buffer index range") }
+    s
+}
+
+fn signed_word(value: I64) -> U64 {
+    if value >= 0 { return value }
+    let magnitude: U64 = if value == I64_MIN { I64_MAX + 1 } else { -value }
+    Bits::wrapping_sub_u64(0, magnitude)
+}
+
+mut fn put_byte(mut dst: [k]U8, offset: U62, value: U8) -> () {
+    if offset < len(ref dst) { dst[offset] = value }
+}
+
+mut fn put_u16(mut dst: [k]U8, offset: U62, value: U16) -> () {
+    if offset <= len(ref dst) - 2 { Endian::write_u16_le(mut dst, offset, value) }
+}
+
+mut fn put_u32(mut dst: [k]U8, offset: U62, value: U32) -> () {
+    if offset <= len(ref dst) - 4 { Endian::write_u32_le(mut dst, offset, value) }
+}
+
+mut fn put_u64(mut dst: [k]U8, offset: U62, value: U64) -> () {
+    if offset <= len(ref dst) - 8 { Endian::write_u64_le(mut dst, offset, value) }
+}
+
+mut fn write_scalar<T |> Meta::Flat>(
+    val: T,
+    mut dst: [k]U8,
+    offset: U62,
+) -> () {
+    meta match <T> {
+        <bool> -> put_byte(mut dst, offset, if val { 1 } else { 0 })
+        <U8> -> put_byte(mut dst, offset, val)
+        <I8> -> put_byte(mut dst, offset, if val < 0 { val + 256 } else { val })
+        <U16> -> put_u16(mut dst, offset, val)
+        <I16> -> put_u16(mut dst, offset, if val < 0 { val + 65536 } else { val })
+        <U32> -> put_u32(mut dst, offset, val)
+        <I32> -> put_u32(mut dst, offset, if val < 0 { val + (U32_MAX + 1) } else { val })
+        <U62> -> put_u64(mut dst, offset, val)
+        <U64> -> put_u64(mut dst, offset, val)
+        <I64> -> put_u64(mut dst, offset, signed_word(val))
+        <f32> -> put_u32(mut dst, offset, Float::to_bits_u32(val))
+        <f64> -> put_u64(mut dst, offset, Float::to_bits_u64(val))
+        _ -> meta(Meta::compile_error("Sys::write_flat does not support this flat type"))
+    }
+}
+
+mut fn write_inner<T |> Meta::Flat>(
+    val: T,
+    mut dst: [k]U8,
+    offset: U62,
+) -> () {
+    let total = len(ref dst)
+    meta match <T> {
+        <()> -> ()
+        <_::(.{ .. })> ->
+            meta per Meta::fields(<T>) as f {
+                let foff = meta(Meta::offset_of(<T>, f.key))
+                if in(foff, 0..=total) && offset <= total - foff {
+                    write_inner<T._.[f.key]>(val._.[f.key], mut dst, offset + foff)
+                }
+            }
+        <.{ .. }> ->
+            meta per Meta::fields(<T>) as f {
+                let foff = meta(Meta::offset_of(<T>, f.key))
+                if in(foff, 0..=total) && offset <= total - foff {
+                    write_inner<T.[f.key]>(val.[f.key], mut dst, offset + foff)
+                }
+            }
+        <_::(let Payload)> -> {
+            write_inner<Payload>(val._, mut dst, offset)
+        }
+        <[]let Elem> -> {
+            let stride = meta(stride_of<Elem>())
+            let n = len(val)
+            if stride > 0 && offset <= total {
+                let _ = per 0..n as i, offset as cur {
+                    write_inner(val[i], mut dst, cur)
+                    if stride <= total - cur {
+                        cur + stride
+                    } else {
+                        leave cur
+                    }
+                }
+            }
+        }
+        <(..)> -> {
+            var field_off: U62 = 0
+            meta per 0..Meta::tuple_arity(<T>) as i {
+                let align: 1..=U62_MAX = meta(flat_align<T.[i]>())
+                let elem_sz: U62 = meta(flat_size<T.[i]>())
+                let rem = field_off % align
+                let pad = if rem == 0 { 0 } else { align - rem }
+                if in(pad, 0..=U62_MAX - field_off) {
+                    let aligned: U62 = field_off + pad
+                    if in(aligned, 0..=total) && offset <= total - aligned {
+                        write_inner<T.[i]>(val.[i], mut dst, offset + aligned)
+                    }
+                    if in(elem_sz, 0..=U62_MAX - aligned) {
+                        field_off = aligned + elem_sz
+                    }
+                }
+            }
+            let _ = field_off
+        }
+        _ -> write_scalar(val, mut dst, offset)
+    }
+}
+
+-- Serializes flat value `value` into `dst[offset..]` in little-endian layout order, zeroing all padding bytes.
+pub mut fn write_flat<T |> Meta::Flat>(
+    value: T,
+    mut dst: [n]U8,
+    offset: U62 = 0,
+) -> !<U62, Bytes::WriteError> {
+    let total = len(ref dst)
+    let sz = meta(Meta::size_of(<T>))
+    if sz < 0 || offset > total || sz > total - offset {
+        return Err(Bytes::WriteError::BufferTooSmall)
+    }
+    loop sz as rem, offset as pos
+    where 0 <= rem && in(pos, 0..=total) && rem <= total - pos {
+        if rem == 0 {
+            ()
+        } else {
+            dst[pos] = 0
+            recur(rem - 1, pos + 1)
+        }
+    }
+    write_inner(value, mut dst, offset)
+    Ok(sz)
+}

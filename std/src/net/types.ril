@@ -1,0 +1,125 @@
+-- Shared networking errors, socket addresses, linear handles, and configuration types.
+
+use std/core::(U16_MAX, U62_MAX, U64_MAX)
+
+-- Zero-GC networking error sum type.
+pub type sum Error {
+    ConnectionRefused
+    ConnectionReset
+    BrokenPipe
+    AddressInUse
+    AddressNotAvailable
+    NotFound
+    TimedOut
+    PermissionDenied
+    InvalidInput
+    InvalidAddress
+    Closed
+    WouldBlock
+    UnexpectedEof
+    Unsupported
+    IoFailed(I32)
+}
+
+-- Returns a human-readable diagnostic message for `error`.
+pub fn message(error: Error) @gc -> str {
+    match error {
+        Error::ConnectionRefused -> "connection refused"
+        Error::ConnectionReset -> "connection reset"
+        Error::BrokenPipe -> "broken pipe"
+        Error::AddressInUse -> "address already in use"
+        Error::AddressNotAvailable -> "address not available"
+        Error::NotFound -> "host or resource not found"
+        Error::TimedOut -> "operation timed out"
+        Error::PermissionDenied -> "permission denied"
+        Error::InvalidInput -> "invalid input"
+        Error::InvalidAddress -> "invalid network address"
+        Error::Closed -> "socket handle closed"
+        Error::WouldBlock -> "operation would block"
+        Error::UnexpectedEof -> "unexpected end of stream"
+        Error::Unsupported -> "networking operation unsupported on this target"
+        Error::IoFailed(code) -> "network I/O error ({code})"
+    }
+}
+
+-- Host/IP and TCP/UDP port address.
+pub type nom SocketAddress(.{ host: str, port: U16 })
+
+-- Received UDP datagram payload paired with the sender's address.
+pub type nom UdpPacket(.{ data: bytes, from: SocketAddress })
+
+-- Must-consume TCP stream handle; close with `Net::Tcp::close_stream` or split via `Net::Tcp::split`.
+pub linear type(pkg) nom TcpStream(U64)
+
+-- Must-consume read half of a split TCP stream; close with `Net::Tcp::close_reader` or recombine via `Net::Tcp::reunite`.
+pub linear type(pkg) nom TcpReader(U64)
+
+-- Must-consume write half of a split TCP stream; close with `Net::Tcp::close_writer` or recombine via `Net::Tcp::reunite`.
+pub linear type(pkg) nom TcpWriter(U64)
+
+-- Shutdown direction passed to `Net::Tcp::shutdown`.
+pub type sum Shutdown {
+    Read
+    Write
+    Both
+}
+
+-- Must-consume TCP listener handle; close with `Net::Tcp::close_listener`.
+pub linear type(pkg) nom TcpListener(U64)
+
+-- Must-consume UDP socket handle; close with `Net::Udp::close_socket`.
+pub linear type(pkg) nom UdpSocket(U64)
+
+-- Must-consume Unix domain stream socket handle; close with `Net::Unix::close_stream`.
+pub linear type(pkg) nom UnixStream(U64)
+
+-- Must-consume Unix domain listener handle; close with `Net::Unix::close_listener`.
+pub linear type(pkg) nom UnixListener(U64)
+
+-- TCP stream socket options applied via `Net::Tcp::set_options`.
+pub type nom TcpOptions(.{
+    no_delay: bool = false,
+    send_buffer_bytes: ?U32 = None,
+    receive_buffer_bytes: ?U32 = None,
+    keep_alive_ms: ?U32 = None,
+})
+
+-- TCP listener socket options applied prior to binding via `Net::Tcp::listen`.
+pub type nom TcpListenOptions(.{
+    reuse_address: bool = true,
+})
+
+-- Configuration for the deterministic virtual network simulator (`Net::simulate`).
+pub type nom SimulationConfig(.{
+    dns: [str: []str] = [:],
+    latency_ms: U62 = 0,
+    drop_udp_every: Nat = 0,
+})
+
+pkg fn checked_u64(raw: int) -> !<U64, Error> {
+    if in(raw, 0..=U64_MAX) {
+        Ok(raw)
+    } else {
+        Err(Error::InvalidInput)
+    }
+}
+
+pkg fn checked_u62(raw: int) -> !<U62, Error> {
+    if in(raw, 0..=U62_MAX) {
+        Ok(raw)
+    } else {
+        Err(Error::InvalidInput)
+    }
+}
+
+pkg fn make_socket_address(hostname: str, raw_port: int) @gc -> !<SocketAddress, Error> {
+    if in(raw_port, 0..=U16_MAX) {
+        Ok(SocketAddress::(.{ host: hostname, port: raw_port }))
+    } else {
+        Err(Error::InvalidAddress)
+    }
+}
+
+pkg fn address_key(address: SocketAddress) @gc -> str {
+    "{address._.host}:{address._.port}"
+}

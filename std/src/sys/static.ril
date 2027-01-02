@@ -1,0 +1,60 @@
+-- Controlled `.bss` static storage slots and IRQ-safe byte rings.
+
+use std/core::Sync
+use std/platform
+
+-- Handle to a statically allocated critical-section cell holding flat value `T`.
+meta[Meta::Owns<T>]
+pub type(pkg) nom CriticalCell<T |> Meta::Flat>(I64)
+
+-- Declares a `.bss` static critical-section cell initialized to compile-time constant `init`.
+meta[Platform::NATIVE_SYS]
+meta[Meta::StaticInit]
+pub fn critical_cell<T |> Meta::Flat>(meta init: T) -> CriticalCell<T>
+
+-- Runs `body` inside an IRQ-masked or mutex-guarded critical section with exclusive `mut` access.
+meta[Platform::NATIVE_SYS]
+pub fn lock<T |> Meta::FlatRecord, R, @E>(
+    cell: CriticalCell<T>,
+    body: linear fn(mut T) @E @no(Effect::Suspend, panic) &.. -> via R,
+) @Sync @E @no(Effect::Suspend) -> via(body) R
+
+-- Atomically snapshots the value stored in `cell`.
+meta[Platform::NATIVE_SYS]
+pub fn get<T |> Meta::Flat>(cell: CriticalCell<T>) @Sync @no(Effect::Suspend) -> T
+
+-- Atomically replaces the value stored in `cell`.
+meta[Platform::NATIVE_SYS]
+pub fn set<T |> Meta::Flat>(cell: CriticalCell<T>, value: T) @Sync @no(Effect::Suspend) -> ()
+
+-- Statically allocated IRQ-safe byte ring buffer.
+meta[Platform::NATIVE_SYS]
+pub sub IrqRing {
+    use std/core::(Sync, U8_MAX)
+
+    -- Handle to a statically allocated IRQ-safe byte ring buffer.
+    pub type(pkg) nom IrqRing(I64)
+
+    -- The static ring API limits one interrupt buffer to 64 KiB.
+    pub meta let MAX_CAPACITY: int = 64 * 1024
+
+    -- Declares a `.bss` static IRQ-safe byte ring buffer of `capacity` bytes.
+    meta[Meta::StaticInit]
+    pub fn create_u8(meta capacity: 1..=MAX_CAPACITY) -> IrqRing
+
+    -- Pushes `byte` into `ring`, returning `false` if full.
+    pub fn push(ring: IrqRing, byte: U8) @Sync @no(Effect::Suspend) -> bool
+
+    fn pop_raw(ring: IrqRing) @Sync @no(Effect::Suspend) -> -1..=U8_MAX
+
+    -- Pops the oldest byte from `ring`, or `None` if empty.
+    pub fn pop(ring: IrqRing) @Sync @no(Effect::Suspend) -> ?U8 {
+        let raw = pop_raw(ring)
+        if raw >= 0 { Some(raw) } else { None }
+    }
+
+    -- Returns the number of buffered bytes currently in `ring`.
+    pub fn len(ring: IrqRing) @Sync @no(Effect::Suspend) -> U62
+}
+
+pub use IrqRing::IrqRing

@@ -200,13 +200,18 @@ impl File {
                 .any(|statement| match &statement.value.kind {
                     StmtKind::Macro(definition) => parameter(self, definition).is_some(),
                     StmtKind::Import(import) => {
-                        let Some([root, module]) = import.file.as_deref() else {
+                        let Some(parts) = import.file.as_deref() else {
                             return false;
                         };
-                        root.value == "std"
-                            && layout_providers().values().any(|path| {
-                                path.strip_prefix("std/") == Some(module.value.as_str())
-                            })
+                        if parts.len() < 2 || parts.first().is_none_or(|root| root.value != "std") {
+                            return false;
+                        }
+                        let import_key = parts
+                            .iter()
+                            .map(|part| part.value.as_str())
+                            .collect::<Vec<_>>()
+                            .join("/");
+                        layout_providers().values().any(|&path| path == import_key)
                     }
                     _ => false,
                 })

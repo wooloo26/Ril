@@ -1,0 +1,151 @@
+-- Manual zero-GC heap buffer operations.
+
+use std/core::AllocError
+pub use std/core::Buffer
+
+meta fn is_pure_tag_sum<T>() -> bool {
+    match <T> {
+        <_::{ .. }> ->
+            per Meta::sum_cases(<T>) as c {
+                if c.arity != 0 {
+                    leave false
+                }
+            } else {
+                true
+            }
+        _ -> false
+    }
+}
+
+meta fn is_flat_scalar_ty<T>() -> bool {
+    match <T> {
+        <_::(let Payload)> -> is_flat_scalar_ty<Payload>()
+        _ ->
+            Meta::is_flat(<T>) &&
+                ((Meta::type_kind(<T>) == Meta::TypeKind::Primitive && Meta::size_of(<T>) <= 8) ||
+                    is_pure_tag_sum<T>() ||
+                    <T> == <()>)
+    }
+}
+
+meta fn is_flat_record_field<F>() -> bool {
+    Meta::is_flat<F>(<F>) &&
+        ((Meta::type_kind<F>(<F>) == Meta::TypeKind::Primitive &&
+            (Meta::size_of<F>(<F>) <= 4 || <F> == <f64> || <F> == <U62>)) ||
+            is_pure_tag_sum<F>() ||
+            <F> == <()>)
+}
+
+meta fn is_flat_record_ty<T>() -> bool {
+    match <T> {
+        <.{ .. }> -> {
+            if !Meta::is_flat(<T>) {
+                return false
+            }
+            let n = len(Meta::fields(<T>))
+            if n == 0 || n > 64 {
+                return false
+            }
+            per Meta::fields(<T>) as f {
+                match <T.[f.key]> {
+                    <let F> ->
+                        if !is_flat_record_field<F>() {
+                            leave false
+                        }
+                }
+            } else {
+                true
+            }
+        }
+        <_::(let Payload)> -> is_flat_record_ty<Payload>()
+        _ -> false
+    }
+}
+
+-- Accepts packed flat scalars, pure-tag sums, and flat single-level records supported by `Sys::Buffer<T>`.
+pub type fn Element<T> -> bool { is_flat_scalar_ty<T>() || is_flat_record_ty<T>() }
+
+fn free_raw(handle: I64) -> ()
+fn get_raw<T>(handle: I64, idx: U62) -> T
+fn set_raw<T>(handle: I64, idx: U62, value: T) -> ()
+fn fill_raw<T>(handle: I64, value: T) -> ()
+fn copy_from_raw(
+    dst: I64,
+    dst_offset: U62,
+    src: I64,
+    src_offset: U62,
+    count: U62,
+) -> bool
+fn copy_within_raw(
+    handle: I64,
+    src_offset: U62,
+    dst_offset: U62,
+    count: U62,
+) -> bool
+fn equal_raw(a: I64, b: I64) -> bool
+fn resize_raw<T>(handle: I64, new_len: U62, fill_value: T) @alloc -> bool
+
+-- Allocates a zero-GC heap buffer of `n` elements initialized to `init`.
+pub fn alloc<T |> Element>(
+    n: U62,
+    init: T,
+) @alloc -> !<Buffer<T> |> LenEquals<n>, AllocError>
+
+-- Splits `buf` into disjoint mutable views `[0..mid)` and `[mid..len)` for `body`.
+pub mut fn split_mut<T, R, @E>(
+    mut buf: Buffer<T>,
+    mid |> WithinLen<buf>,
+    body: linear fn(
+        mut Buffer<T> |> LenEquals<mid>,
+        mut Buffer<T> |> LenEquals<{ Len<buf> - mid }>,
+    ) @E @no(ctl) &.. -> via R,
+) @E @no(ctl) -> via(body) R
+where -> Len<buf> == Len<Pre<buf>>
+
+-- Consumes and frees `buf`, returning its backing memory to the host allocator.
+pub fn free<T>(buf: Buffer<T>) -> () {
+    let Buffer::(h) = buf
+    free_raw(h)
+}
+
+-- Overwrites every element of `buf` with `value`.
+pub mut fn fill<T>(mut buf: Buffer<T>, value: T) -> () where -> Len<buf> == Len<Pre<buf>> {
+    fill_raw(buf._, value)
+}
+
+-- Copies `count` elements from `src[src_offset..]` into `dst[dst_offset..]`, returning `false` if out of bounds.
+pub mut fn copy_from<T>(
+    mut dst: Buffer<T>,
+    dst_offset: U62,
+    ref src: Buffer<T>,
+    src_offset: U62,
+    count: U62,
+) -> bool
+where -> Len<dst> == Len<Pre<dst>> {
+    copy_from_raw(dst._, dst_offset, src._, src_offset, count)
+}
+
+-- Moves `count` elements within `buf` from `src_offset` to `dst_offset`, handling overlaps.
+pub mut fn copy_within<T>(
+    mut buf: Buffer<T>,
+    src_offset: U62,
+    dst_offset: U62,
+    count: U62,
+) -> bool
+where -> Len<buf> == Len<Pre<buf>> {
+    copy_within_raw(buf._, src_offset, dst_offset, count)
+}
+
+-- Compares two buffers for element-wise equality, honoring IEEE-754 float semantics.
+pub ref fn equal<T>(ref a: Buffer<T>, ref b: Buffer<T>) -> bool {
+    equal_raw(a._, b._)
+}
+
+-- Resizes `buf` in place to `new_len`, filling newly grown elements with `fill_value`.
+pub mut fn resize<T>(
+    mut buf: Buffer<T>,
+    new_len: U62,
+    fill_value: T,
+) @alloc -> bool {
+    resize_raw(buf._, new_len, fill_value)
+}

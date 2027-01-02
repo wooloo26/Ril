@@ -1,0 +1,554 @@
+-- Scoped inspection handle and in-memory virtual filesystem state returned by `Fs::memory`.
+
+use std/core::U62_MAX
+use std/fs/types::(
+    DirEntry,
+    Error,
+    FileKind,
+    Metadata,
+    OpenOptions,
+    SeekFrom,
+    WriteOptions,
+    encode_open_flags,
+    encode_write_flags,
+)
+use std/path
+
+pkg type Inode = .{
+    var data: bytes,
+    var mode: U32,
+    var modified_ms: int,
+    var linked: bool,
+    var open_count: Nat,
+}
+
+pkg type Handle = .{ inode: U62, var position: U62, flags: U32 }
+
+-- Paths and open handles refer to the same inode even across renames.
+pub type(pkg) nom Memory(.{
+    mut paths: [str: U62],
+    mut inodes: [U62: mut Inode],
+    mut symlinks: [str: str],
+    mut handles: [U64: mut Handle],
+    var next_inode: U62,
+    var next_handle: U64,
+    var clock_ms: int,
+    start_ms: int,
+    step_ms: Nat,
+})
+
+fn dir_prefix(norm: str) @gc -> str {
+    if norm == "/" { "/" } else { "{norm}/" }
+}
+
+ref fn resolve_links(ref symlinks: [str: str], p: str) @gc -> !<str, Error> {
+    per 0..16, Path::normalize(p) as cur {
+        match symlinks?[cur] {
+            None -> return Ok(cur)
+            Some(target) ->
+                if String::starts_with(target, "/") {
+                    Path::normalize(target)
+                } else {
+                    match Path::parent(cur) {
+                        Some(dir) -> Path::normalize(Path::join(dir, target))
+                        None -> Path::normalize(target)
+                    }
+                }
+        }
+    }
+    Err(Error::TooManyLinks)
+}
+
+fn slice_bytes_clamped(data: bytes, start: U62, max_bytes: U62) @gc -> bytes {
+    let total = len(data)
+    if start >= total || max_bytes == 0 {
+        return bytes""
+    }
+    let avail = total - start
+    let take = if max_bytes < avail { max_bytes } else { avail }
+    data[start..start + take]
+}
+
+fn overwrite_bytes_at(prev: bytes, offset: U62, patch: bytes) @gc -> bytes {
+    let patch_len = len(patch)
+    if patch_len == 0 {
+        return prev
+    }
+    let prev_len = len(prev)
+    let end = if offset <= U62_MAX - patch_len { offset + patch_len } else { U62_MAX }
+    let out_len = if end > prev_len { end } else { prev_len }
+    let mut buf: []U8 = [per 0..out_len -> 0]
+    if prev_len > 0 && prev_len <= out_len {
+        Bytes::copy_slice(mut buf, 0, prev, 0, prev_len)
+    }
+    if offset <= out_len && patch_len <= out_len - offset {
+        Bytes::copy_slice(mut buf, offset, patch, 0, patch_len)
+    }
+    Bytes::from_u8_slice(ref buf)
+}
+
+fn resize_bytes(prev: bytes, new_len: U62) @gc -> bytes {
+    let prev_len = len(prev)
+    if new_len == prev_len {
+        return prev
+    }
+    if new_len == 0 {
+        return bytes""
+    }
+    if new_len < prev_len {
+        return prev[..new_len]
+    }
+    let mut buf: []U8 = [per 0..new_len -> 0]
+    if prev_len > 0 {
+        Bytes::copy_slice(mut buf, 0, prev, 0, prev_len)
+    }
+    Bytes::from_u8_slice(ref buf)
+}
+
+mut fn add_entry(
+    mut seen: Set<str>,
+    mut entries: []DirEntry,
+    prefix: str,
+    path: str,
+    kind: FileKind,
+) @gc -> () {
+    let rel = if prefix == "" { Some(path) } else { String::strip_prefix(path, prefix) }
+    let Some(rest) = rel else { return }
+    if rest == "" { return }
+    let (name, entry_kind) = match String::split_once(rest, "/") {
+        Some(dir_name, _) -> (dir_name, FileKind::Dir)
+        None -> (rest, kind)
+    }
+    if !in(name, seen) {
+        Set::insert(mut seen, name)
+        Array::push(mut entries, DirEntry::(.{ name, kind: entry_kind }))
+    }
+}
+
+pkg fn init(initial: [str: bytes], start_ms: int, step_ms: Nat) @gc -> new Memory {
+    let mut state = Memory::(.{
+        mut paths: [:],
+        mut inodes: [:],
+        mut symlinks: [:],
+        mut handles: [:],
+        var next_inode: 1,
+        var next_handle: 1,
+        var clock_ms: start_ms,
+        start_ms,
+        step_ms,
+    })
+    per initial as (k, v) {
+        let norm = Path::normalize(k)
+        unlink(mut state, norm)
+        let ino = insert_inode(mut state, v)
+        state._.paths[norm] = ino
+    }
+    state
+}
+
+pkg mut fn insert_inode(mut mem: Memory, data: bytes) @gc -> U62 {
+    let id = mem._.next_inode
+    if id < U62_MAX {
+        mem._.next_inode = id + 1
+    }
+    mem._.inodes[id] =
+        Inode.{
+            var data,
+            var mode: 0o644,
+            var modified_ms: mem._.clock_ms,
+            var linked: true,
+            var open_count: 0,
+        }
+    id
+}
+
+mut fn create_inode(mut mem: Memory, data: bytes) @gc -> U62 {
+    mem._.clock_ms += mem._.step_ms
+    insert_inode(mut mem, data)
+}
+
+mut fn store(mut mem: Memory, ino: U62, data: bytes) @gc -> !<(), Error> {
+    if !in(ino, ref mem._.inodes) { return Err(Error::NotFound) }
+    mem._.clock_ms += mem._.step_ms
+    mem._.inodes[ino].data = data
+    mem._.inodes[ino].modified_ms = mem._.clock_ms
+    Ok()
+}
+
+pkg mut fn open(mut mem: Memory, inode: U62, flags: U32) @gc -> !<U64, Error> {
+    if !in(inode, ref mem._.inodes) { return Err(Error::NotFound) }
+    let id = mem._.next_handle
+    if id < U62_MAX {
+        mem._.next_handle = id + 1
+    }
+    let position: U62 = if macro(bits { int: {flags} and 32 }) != 0 {
+        len(mem._.inodes[inode].data)
+    } else {
+        0
+    }
+    mem._.inodes[inode].open_count += 1
+    mem._.handles[id] = Handle.{ inode, var position, flags }
+    Ok(id)
+}
+
+mut fn collect(mut mem: Memory, id: U62) @gc -> () {
+    if in(id, ref mem._.inodes) && !mem._.inodes[id].linked && mem._.inodes[id].open_count == 0 {
+        let _ = Map::remove(mut mem._.inodes, id)
+    }
+}
+
+pkg mut fn unlink(mut mem: Memory, path: str) @gc -> bool {
+    let Some(id) = Map::remove(mut mem._.paths, path) else { return false }
+    if in(id, ref mem._.inodes) {
+        mem._.inodes[id].linked = false
+        collect(mut mem, id)
+    }
+    true
+}
+
+pkg mut fn close(mut mem: Memory, handle: U64) @gc -> () {
+    let Some(slot) = Map::remove(mut mem._.handles, handle) else { return }
+    let id = slot.inode
+    if in(id, ref mem._.inodes) {
+        let count = mem._.inodes[id].open_count
+        if count > 0 {
+            mem._.inodes[id].open_count = count - 1
+        }
+        collect(mut mem, id)
+    }
+}
+
+pkg ref fn inode_metadata(ref mem: Memory, id: U62) @gc -> !<Metadata, Error> {
+    if !in(id, ref mem._.inodes) { return Err(Error::NotFound) }
+    let ref inode = mem._.inodes[id]
+    Ok(Metadata::(.{
+        kind: FileKind::File,
+        size: len(inode.data),
+        read_only: macro(bits { int: {inode.mode} and 0o222 }) == 0,
+        modified_ms: inode.modified_ms,
+    }))
+}
+
+ref fn dir_exists(ref mem: Memory, norm: str) @gc -> bool {
+    let prefix = dir_prefix(norm)
+    per ref mem._.paths as (k, _) {
+        if String::starts_with(k, prefix) {
+            return true
+        }
+    }
+    per ref mem._.symlinks as (k, _) {
+        if String::starts_with(k, prefix) {
+            return true
+        }
+    }
+    false
+}
+
+ref fn path_metadata(ref mem: Memory, norm: str) @gc -> !<Metadata, Error> {
+    if let Some(ino) = mem._.paths?[norm] { return inode_metadata(ref mem, ino) }
+    if !dir_exists(ref mem, norm) { return Err(Error::NotFound) }
+    Ok(Metadata::(.{
+        kind: FileKind::Dir,
+        size: 0,
+        read_only: false,
+        modified_ms: mem._.start_ms,
+    }))
+}
+
+ref fn checked_inode(ref mem: Memory, handle: U64, required: U32) @gc -> !<U62, Error> {
+    if !in(handle, ref mem._.handles) { return Err(Error::InvalidInput) }
+    let flags = mem._.handles[handle].flags
+    if macro(bits { int: {flags} and {required} }) != required {
+        return Err(Error::PermissionDenied)
+    }
+    Ok(mem._.handles[handle].inode)
+}
+
+pkg ref fn canonicalize(ref mem: Memory, p: str) @gc -> !<str, Error> {
+    resolve_links(ref mem._.symlinks, p)
+}
+
+pkg ref fn read_link(ref mem: Memory, p: str) @gc -> !<str, Error> {
+    match mem._.symlinks?[Path::normalize(p)] {
+        Some(target) -> Ok(target)
+        None -> Err(Error::InvalidInput)
+    }
+}
+
+pkg ref fn read_bytes(ref mem: Memory, p: str) @gc -> !<bytes, Error> {
+    let resolved = ^resolve_links(ref mem._.symlinks, p)
+    let Some(ino) = mem._.paths?[resolved] else { return Err(Error::NotFound) }
+    if !in(ino, ref mem._.inodes) { return Err(Error::NotFound) }
+    Ok(mem._.inodes[ino].data)
+}
+
+pkg ref fn read_dir(ref mem: Memory, p: str) @gc -> new !<[]DirEntry, Error> {
+    let norm = ^resolve_links(ref mem._.symlinks, p)
+    let prefix = match norm {
+        "." | "" -> ""
+        _ -> dir_prefix(norm)
+    }
+    let mut seen: Set<str> = Set::create<str>()
+    let mut entries: []DirEntry = []
+    per ref mem._.paths as (k, _) {
+        add_entry(mut seen, mut entries, prefix, k, FileKind::File)
+    }
+    per ref mem._.symlinks as (k, _) {
+        add_entry(mut seen, mut entries, prefix, k, FileKind::Symlink)
+    }
+    Ok(entries)
+}
+
+pkg ref fn metadata(ref mem: Memory, p: str) @gc -> !<Metadata, Error> {
+    let resolved = ^resolve_links(ref mem._.symlinks, p)
+    path_metadata(ref mem, resolved)
+}
+
+pkg ref fn symlink_metadata(ref mem: Memory, p: str) @gc -> !<Metadata, Error> {
+    let norm = Path::normalize(p)
+    match mem._.symlinks?[norm] {
+        Some(target) ->
+            Ok(Metadata::(.{
+                kind: FileKind::Symlink,
+                size: len(String::encode_utf8(target)),
+                read_only: false,
+                modified_ms: mem._.start_ms,
+            }))
+        None -> path_metadata(ref mem, norm)
+    }
+}
+
+pkg mut fn open_flags(mut mem: Memory, p: str, flags: U32) @gc -> !<U64, Error> {
+    let create = macro(bits { int: {flags} and 4 }) != 0
+    let create_new = macro(bits { int: {flags} and 8 }) != 0
+    let truncate = macro(bits { int: {flags} and 16 }) != 0
+    let norm = Path::normalize(p)
+    if create_new {
+        if mem._.paths?[norm] != None || mem._.symlinks?[norm] != None {
+            return Err(Error::AlreadyExists)
+        }
+        let ino = create_inode(mut mem, bytes"")
+        mem._.paths[norm] = ino
+        return open(mut mem, ino, flags)
+    }
+    let resolved = ^resolve_links(ref mem._.symlinks, p)
+    let ino = match mem._.paths?[resolved] {
+        Some(existing) -> {
+            if truncate {
+                ^store(mut mem, existing, bytes"")
+            }
+            existing
+        }
+        None -> {
+            if !create {
+                return Err(Error::NotFound)
+            }
+            let fresh = create_inode(mut mem, bytes"")
+            mem._.paths[resolved] = fresh
+            fresh
+        }
+    }
+    open(mut mem, ino, flags)
+}
+
+pkg mut fn open_read(mut mem: Memory, p: str) @gc -> !<U64, Error> {
+    open_flags(mut mem, p, 1)
+}
+
+pkg mut fn open_write(mut mem: Memory, p: str, options: WriteOptions) @gc -> !<U64, Error> {
+    open_flags(mut mem, p, encode_write_flags(options))
+}
+
+pkg mut fn open_read_write(mut mem: Memory, p: str, options: OpenOptions) @gc -> !<U64, Error> {
+    open_flags(mut mem, p, encode_open_flags(options))
+}
+
+pkg ref fn read_bytes_at(
+    ref mem: Memory,
+    handle: U64,
+    file_offset: U62,
+    max_bytes: U62,
+) @gc -> !<bytes, Error> {
+    let ino = ^checked_inode(ref mem, handle, 1)
+    if !in(ino, ref mem._.inodes) { return Err(Error::NotFound) }
+    Ok(slice_bytes_clamped(mem._.inodes[ino].data, file_offset, max_bytes))
+}
+
+pkg mut fn read_chunk(mut mem: Memory, handle: U64, max_bytes: U62) @gc -> !<bytes, Error> {
+    if !in(handle, ref mem._.handles) { return Err(Error::InvalidInput) }
+    let pos = mem._.handles[handle].position
+    let chunk = ^read_bytes_at(ref mem, handle, pos, max_bytes)
+    if pos <= U62_MAX - len(chunk) && in(handle, ref mem._.handles) {
+        mem._.handles[handle].position = pos + len(chunk)
+    }
+    Ok(chunk)
+}
+
+pkg mut fn write_bytes_at(
+    mut mem: Memory,
+    handle: U64,
+    file_offset: U62,
+    patch: bytes,
+) @gc -> !<U62, Error> {
+    let ino = ^checked_inode(ref mem, handle, 2)
+    if !in(ino, ref mem._.inodes) { return Err(Error::NotFound) }
+    if len(patch) == 0 { return Ok(0) }
+    let next = overwrite_bytes_at(mem._.inodes[ino].data, file_offset, patch)
+    ^store(mut mem, ino, next)
+    Ok(len(patch))
+}
+
+pkg mut fn write_chunk(mut mem: Memory, handle: U64, patch: bytes) @gc -> !<U62, Error> {
+    let ino = ^checked_inode(ref mem, handle, 2)
+    if !in(handle, ref mem._.handles) { return Err(Error::InvalidInput) }
+    if !in(ino, ref mem._.inodes) { return Err(Error::NotFound) }
+    let flags = mem._.handles[handle].flags
+    let pos = if macro(bits { int: {flags} and 32 }) != 0 {
+        len(mem._.inodes[ino].data)
+    } else {
+        mem._.handles[handle].position
+    }
+    let written = ^write_bytes_at(mut mem, handle, pos, patch)
+    if pos <= U62_MAX - written && in(handle, ref mem._.handles) {
+        mem._.handles[handle].position = pos + written
+    }
+    Ok(written)
+}
+
+pkg mut fn seek(mut mem: Memory, handle: U64, pos: SeekFrom) @gc -> !<U62, Error> {
+    if !in(handle, ref mem._.handles) { return Err(Error::InvalidInput) }
+    let ino = mem._.handles[handle].inode
+    if !in(ino, ref mem._.inodes) { return Err(Error::NotFound) }
+    let target: int = match pos {
+        SeekFrom::Current(delta) -> mem._.handles[handle].position + delta
+        SeekFrom::End(delta) -> len(mem._.inodes[ino].data) + delta
+        SeekFrom::Start(off) -> off
+    }
+    if !in(target, 0..=U62_MAX) { return Err(Error::InvalidInput) }
+    mem._.handles[handle].position = target
+    Ok(target)
+}
+
+pkg mut fn set_len(mut mem: Memory, handle: U64, size: U62) @gc -> !<(), Error> {
+    let ino = ^checked_inode(ref mem, handle, 2)
+    if !in(ino, ref mem._.inodes) { return Err(Error::NotFound) }
+    let next = resize_bytes(mem._.inodes[ino].data, size)
+    store(mut mem, ino, next)
+}
+
+pkg ref fn flush(ref mem: Memory, handle: U64) @gc -> !<(), Error> {
+    if in(handle, ref mem._.handles) { Ok() } else { Err(Error::InvalidInput) }
+}
+
+pkg ref fn handle_metadata(ref mem: Memory, handle: U64) @gc -> !<Metadata, Error> {
+    inode_metadata(ref mem, ^checked_inode(ref mem, handle, 0))
+}
+
+pkg mut fn write_bytes(mut mem: Memory, p: str, data: bytes) @gc -> !<(), Error> {
+    let norm = Path::normalize(p)
+    let _ = Map::remove(mut mem._.symlinks, norm)
+    match mem._.paths?[norm] {
+        Some(existing) -> {
+            ^store(mut mem, existing, data)
+        }
+        None -> {
+            let ino = create_inode(mut mem, data)
+            mem._.paths[norm] = ino
+        }
+    }
+    Ok()
+}
+
+pkg mut fn remove_file(mut mem: Memory, p: str) @gc -> !<(), Error> {
+    let norm = Path::normalize(p)
+    match Map::remove(mut mem._.symlinks, norm) {
+        Some(_) -> Ok()
+        None ->
+            if unlink(mut mem, norm) {
+                Ok()
+            } else {
+                Err(Error::NotFound)
+            }
+    }
+}
+
+pkg mut fn remove_dir_all(mut mem: Memory, p: str) @gc -> !<(), Error> {
+    let norm = Path::normalize(p)
+    let prefix = dir_prefix(norm)
+    let ks = Map::keys(ref mem._.paths)
+    per ks as k {
+        if k == norm || String::starts_with(k, prefix) {
+            let _ = unlink(mut mem, k)
+        }
+    }
+    let lks = Map::keys(ref mem._.symlinks)
+    per lks as k {
+        if k == norm || String::starts_with(k, prefix) {
+            let _ = Map::remove(mut mem._.symlinks, k)
+        }
+    }
+    Ok()
+}
+
+pkg mut fn rename(mut mem: Memory, src: str, dst: str) @gc -> !<(), Error> {
+    let norm_src = Path::normalize(src)
+    let norm_dst = Path::normalize(dst)
+    match Map::remove(mut mem._.symlinks, norm_src) {
+        Some(target) -> {
+            unlink(mut mem, norm_dst)
+            mem._.symlinks[norm_dst] = target
+            Ok()
+        }
+        None -> match Map::remove(mut mem._.paths, norm_src) {
+            Some(ino) -> {
+                if norm_src != norm_dst {
+                    let _ = Map::remove(mut mem._.symlinks, norm_dst)
+                    let _ = unlink(mut mem, norm_dst)
+                }
+                mem._.paths[norm_dst] = ino
+                Ok()
+            }
+            None -> Err(Error::NotFound)
+        }
+    }
+}
+
+pkg mut fn symlink(mut mem: Memory, target: str, link: str) @gc -> !<(), Error> {
+    let norm = Path::normalize(link)
+    if mem._.paths?[norm] != None || mem._.symlinks?[norm] != None {
+        return Err(Error::AlreadyExists)
+    }
+    mem._.symlinks[norm] = target
+    Ok()
+}
+
+pkg ref fn sync(ref mem: Memory, p: str) @gc -> !<(), Error> {
+    let norm = Path::normalize(p)
+    if norm == "." || norm == "/" || mem._.paths?[norm] != None || mem._.symlinks?[norm] != None ||
+        dir_exists(ref mem, norm) {
+        Ok()
+    } else {
+        Err(Error::NotFound)
+    }
+}
+
+pkg mut fn set_mode(mut mem: Memory, p: str, mode: U32) @gc -> !<(), Error> {
+    let resolved = ^resolve_links(ref mem._.symlinks, p)
+    let Some(ino) = mem._.paths?[resolved] else {
+        return Err(Error::NotFound)
+    }
+    if !in(ino, ref mem._.inodes) { return Err(Error::NotFound) }
+    mem._.inodes[ino].mode = mode
+    Ok()
+}
+
+-- Returns an immutable snapshot of all files currently reachable by path in `mem`.
+pub ref fn snapshot(ref mem: Memory) @gc -> new [str: bytes] {
+    let mut out: [str: bytes] = [:]
+    per ref mem._.paths as (p, ino) {
+        if in(ino, ref mem._.inodes) {
+            out[p] = mem._.inodes[ino].data
+        }
+    }
+    out
+}

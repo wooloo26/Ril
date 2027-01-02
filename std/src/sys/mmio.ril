@@ -1,0 +1,24 @@
+-- Volatile memory-mapped peripheral register access with static alignment proofs.
+
+use std/platform
+
+-- Register widths supported by volatile MMIO (`U8`, `U16`, `U32`).
+pub type fn Target<T> -> bool {
+    match <T> {
+        <U8> | <U16> | <U32> -> true
+        _ -> false
+    }
+}
+
+-- Natural alignment predicate for flat type `T`.
+pub type fn Aligned<address: int, T |> Meta::Flat> -> bool {
+    macro(bits { int: {address} and {(Meta::align_of(<T>) - 1)} }) == 0
+}
+
+-- Performs a volatile load of register type `T` from naturally aligned `address`.
+meta[Platform::NATIVE_SYS]
+pub fn read<T |> Target>(address: U64 |> Aligned<T>) @io @no(Effect::Suspend) -> T
+
+-- Performs a volatile store of `value` to naturally aligned `address`.
+meta[Platform::NATIVE_SYS]
+pub fn write<T |> Target>(address: U64 |> Aligned<T>, value: T) @io @no(Effect::Suspend) -> ()

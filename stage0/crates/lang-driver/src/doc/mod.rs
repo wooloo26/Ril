@@ -263,8 +263,35 @@ pub fn build_stdlib_doc(
     };
 
     let mut ast_cache = DocAstCache::default();
+    let parent_reexported_children: BTreeSet<String> = if module.is_none() {
+        let mut hidden = BTreeSet::new();
+        for &(stem, _) in &selected {
+            let mod_name = format!("std/{stem}");
+            let child_prefix = format!("{stem}/");
+            if let Ok(parsed) = ast_cache.load(&mod_name) {
+                let (_, ast) = parsed.as_ref();
+                for &stmt_id in &ast.items {
+                    let node = ast.stmt(stmt_id);
+                    if node.value.visibility == Visibility::Public
+                        && let StmtKind::Import(imp) = &node.value.kind
+                        && let Some(child_stem) = stdlib_import_stem(imp)
+                        && child_stem.starts_with(&child_prefix)
+                    {
+                        hidden.insert(child_stem);
+                    }
+                }
+            }
+        }
+        hidden
+    } else {
+        BTreeSet::new()
+    };
+
     let mut modules = Vec::new();
     for &(stem, pascal) in &selected {
+        if parent_reexported_children.contains(stem) {
+            continue;
+        }
         let mod_name = format!("std/{stem}");
         let parsed = ast_cache.load(&mod_name)?;
         let mut doc_mod = extract_file_doc(
@@ -277,7 +304,8 @@ pub fn build_stdlib_doc(
         );
         let has_filters =
             query.search.is_some() || !query.symbols.is_empty() || allowed_by_no.is_some();
-        if has_filters && doc_mod.items.is_empty() {
+        if (has_filters || (module.is_none() && !query.include_private)) && doc_mod.items.is_empty()
+        {
             continue;
         }
         // Keep module doc concise when querying across all stdlib modules with filters.
@@ -693,9 +721,10 @@ fn render_prelude_overview_block() -> Option<String> {
                 };
                 match &imp.target {
                     ImportTarget::Module(alias) => {
-                        let label = alias
-                            .as_ref()
-                            .map_or_else(|| to_pascal(stem), |a| a.value.clone());
+                        let label = alias.as_ref().map_or_else(
+                            || to_pascal(stem.rsplit('/').next().unwrap_or(&stem)),
+                            |a| a.value.clone(),
+                        );
                         modules.push(label);
                     }
                     ImportTarget::Items(items) => {
@@ -791,10 +820,16 @@ fn reexports_stdlib(ast: &Ast, items: &[StmtId]) -> bool {
     })
 }
 
-fn stdlib_import_stem(imp: &Import) -> Option<&str> {
+fn stdlib_import_stem(imp: &Import) -> Option<String> {
     let file = imp.file.as_ref()?;
-    if file.len() == 2 && file.first()?.value == "std" {
-        Some(file.get(1)?.value.as_str())
+    if file.len() >= 2 && file.first()?.value == "std" {
+        Some(
+            file.iter()
+                .skip(1)
+                .map(|seg| seg.value.as_str())
+                .collect::<Vec<_>>()
+                .join("/"),
+        )
     } else {
         None
     }
@@ -1132,14 +1167,22 @@ fn collect_stmt_docs(
                                 && matches!(&stmt.kind, StmtKind::Sub { name, .. } if name.value == root.value)
                         })
                     });
-                if (local_export || query.expand || allowed_by_no.is_some())
-                    && let Some(key) = ast_cache.import_key(key, imp)
+                let file_key = key.split_once("::").map_or(key, |(f, _)| f);
+                let resolved_key = ast_cache.import_key(key, imp);
+                let child_export = file_key.starts_with("std/")
+                    && resolved_key.as_deref().is_some_and(|imp_key| {
+                        let prefix_dir = format!("{file_key}/");
+                        imp_key.starts_with(&prefix_dir)
+                    });
+                if (local_export || child_export || query.expand || allowed_by_no.is_some())
+                    && let Some(target_key) = resolved_key
                 {
                     let mut visited = BTreeSet::new();
                     expand_import(
-                        &key,
+                        &target_key,
                         imp,
                         prefix,
+                        child_export,
                         query,
                         allowed_by_no,
                         ast_cache,
@@ -1180,6 +1223,7 @@ fn expand_import(
     key: &str,
     imp: &Import,
     prefix: &str,
+    inline_module: bool,
     query: &DocQuery,
     allowed_by_no: Option<&AllowedFunctions>,
     ast_cache: &mut DocAstCache,
@@ -1193,6 +1237,38 @@ fn expand_import(
     }
     match &imp.target {
         ImportTarget::Module(alias) => {
+            if inline_module {
+                let Ok(parsed) = ast_cache.load(key) else {
+                    return;
+                };
+                let (src, ast) = parsed.as_ref();
+                let Some((items, _)) = doc_scope(ast, src.text(), key) else {
+                    return;
+                };
+                if !ast_cache.expanding.insert(key.to_owned()) {
+                    return;
+                }
+                let alias_name = alias.as_ref().map_or_else(
+                    || to_pascal(key.rsplit('/').next().unwrap_or(key)),
+                    |a| a.value.clone(),
+                );
+                let child_prefix = format!("{prefix}::{alias_name}");
+                collect_stmt_docs(
+                    ast,
+                    src.text(),
+                    items,
+                    key,
+                    &child_prefix,
+                    false,
+                    query,
+                    allowed_by_no,
+                    ast_cache,
+                    seen_qualified,
+                    out,
+                );
+                ast_cache.expanding.remove(key);
+                return;
+            }
             if allowed_by_no.is_some() {
                 return;
             }

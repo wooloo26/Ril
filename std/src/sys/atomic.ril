@@ -1,0 +1,179 @@
+-- Hardware atomic memory cells and fences with compile-time ordering validation.
+
+use std/core::(AllocError, Sync)
+
+-- Memory ordering constraint validated at compile time.
+pub type sum Order {
+    Relaxed
+    Acquire
+    Release
+    AcqRel
+    SeqCst
+}
+
+-- Element types supported by `Sys::Atomic<T>`.
+pub type fn Target<T> -> bool {
+    match <T> {
+        <bool> | <U8> | <U32> | <I32> | <U64> | <I64> -> true
+        _ -> false
+    }
+}
+
+-- Integer element types supporting atomic fetch-add and fetch-sub.
+pub type fn IntTarget<T> -> bool {
+    match <T> {
+        <U8> | <U32> | <I32> | <U64> | <I64> -> true
+        _ -> false
+    }
+}
+
+-- Must-consume portable hardware atomic cell handle; release heap cells with `Sys::Atomic::free`.
+pub linear type(pkg) nom Atomic<T |> Target>(I64)
+
+meta fn load_order_code(o: Order) -> 0..=4 {
+    match o {
+        Order::Relaxed -> 0
+        Order::Acquire -> 1
+        Order::SeqCst -> 4
+        Order::Release | Order::AcqRel ->
+            Meta::compile_error("Atomic load ordering cannot be Release or AcqRel")
+    }
+}
+
+meta fn store_order_code(o: Order) -> 0..=4 {
+    match o {
+        Order::Relaxed -> 0
+        Order::Release -> 2
+        Order::SeqCst -> 4
+        Order::Acquire | Order::AcqRel ->
+            Meta::compile_error("Atomic store ordering cannot be Acquire or AcqRel")
+    }
+}
+
+meta fn rmw_order_code(o: Order) -> 0..=4 {
+    match o {
+        Order::Relaxed -> 0
+        Order::Acquire -> 1
+        Order::Release -> 2
+        Order::AcqRel -> 3
+        Order::SeqCst -> 4
+    }
+}
+
+meta fn fence_order_code(o: Order) -> 0..=4 {
+    match o {
+        Order::Acquire -> 1
+        Order::Release -> 2
+        Order::AcqRel -> 3
+        Order::SeqCst -> 4
+        Order::Relaxed -> Meta::compile_error("Atomic fence ordering cannot be Relaxed")
+    }
+}
+
+fn alloc_raw<T |> Target>(init: T) @alloc -> I64
+fn free_raw(handle: I64) @Sync -> ()
+fn load_raw<T |> Target>(handle: I64, order: 0..=4) @Sync -> T
+fn store_raw<T |> Target>(handle: I64, value: T, order: 0..=4) @Sync -> ()
+fn swap_raw<T |> Target>(handle: I64, value: T, order: 0..=4) @Sync -> T
+fn fetch_add_raw<T |> IntTarget>(handle: I64, delta: T, order: 0..=4) @Sync -> T
+fn fetch_sub_raw<T |> IntTarget>(handle: I64, delta: T, order: 0..=4) @Sync -> T
+fn cas_raw<T |> Target>(
+    handle: I64,
+    expected: T,
+    desired: T,
+    succ: 0..=4,
+    fail: 0..=4,
+) @Sync -> new !<T, T>
+fn fence_raw(order: 0..=4) @Sync -> ()
+
+-- Declares an immortal `.bss` static atomic cell initialized to compile-time constant `init`.
+meta[Meta::StaticInit]
+pub fn static_cell<T |> Target>(meta init: T) -> Atomic<T>
+
+-- Runs `action` with a zero-allocation stack-resident `ref Atomic<T>` initialized to `init`.
+pub fn scoped<T |> Target, R, @E>(
+    init: T,
+    action: linear fn(ref Atomic<T>) @E @no(ctl) &.. -> via R,
+) @E @no(ctl) -> via(action) R
+
+-- Allocates a heap-backed `Atomic<T>` initialized to `init`.
+pub fn create<T |> Target>(init: T) @alloc @no(Effect::Suspend) -> !<Atomic<T>, AllocError> {
+    let h = alloc_raw<T>(init)
+    if h == 0 {
+        Err(AllocError::OutOfMemory)
+    } else {
+        Ok(Atomic::(h))
+    }
+}
+
+-- Consumes and frees a heap-backed `Atomic<T>`.
+pub fn free<T |> Target>(a: Atomic<T>) @Sync @no(Effect::Suspend) -> () {
+    let Atomic::(h) = a
+    free_raw(h)
+}
+
+-- Atomically loads the current value from `a`.
+pub ref fn load<T |> Target>(
+    ref a: Atomic<T>,
+    meta order: Order = Order::SeqCst,
+) @Sync @no(Effect::Suspend) -> T {
+    load_raw<T>(a._, meta(load_order_code(order)))
+}
+
+-- Atomically stores `value` into `a`.
+pub ref fn store<T |> Target>(
+    ref a: Atomic<T>,
+    value: T,
+    meta order: Order = Order::SeqCst,
+) @Sync @no(Effect::Suspend) -> () {
+    store_raw<T>(a._, value, meta(store_order_code(order)))
+}
+
+-- Atomically replaces `a` with `value` and returns the previous value.
+pub ref fn swap<T |> Target>(
+    ref a: Atomic<T>,
+    value: T,
+    meta order: Order = Order::SeqCst,
+) @Sync @no(Effect::Suspend) -> T {
+    swap_raw<T>(a._, value, meta(rmw_order_code(order)))
+}
+
+-- Atomically adds `delta` to `a` (wrapping at element width) and returns the previous value.
+pub ref fn fetch_add<T |> IntTarget>(
+    ref a: Atomic<T>,
+    delta: T,
+    meta order: Order = Order::SeqCst,
+) @Sync @no(Effect::Suspend) -> T {
+    fetch_add_raw<T>(a._, delta, meta(rmw_order_code(order)))
+}
+
+-- Atomically subtracts `delta` from `a` (wrapping at element width) and returns the previous value.
+pub ref fn fetch_sub<T |> IntTarget>(
+    ref a: Atomic<T>,
+    delta: T,
+    meta order: Order = Order::SeqCst,
+) @Sync @no(Effect::Suspend) -> T {
+    fetch_sub_raw<T>(a._, delta, meta(rmw_order_code(order)))
+}
+
+-- Atomically compares `a` against `expected` and swaps in `desired`, returning `Ok(expected)` or `Err(actual)`.
+pub ref fn compare_exchange<T |> Target>(
+    ref a: Atomic<T>,
+    expected: T,
+    desired: T,
+    meta success: Order = Order::SeqCst,
+    meta failure: Order = Order::SeqCst,
+) @Sync @no(Effect::Suspend) -> new !<T, T> {
+    cas_raw<T>(
+        a._,
+        expected,
+        desired,
+        meta(rmw_order_code(success)),
+        meta(load_order_code(failure)),
+    )
+}
+
+-- Emits a hardware memory fence with ordering `order`.
+pub fn fence(meta order: Order = Order::SeqCst) @Sync @no(Effect::Suspend) -> () {
+    fence_raw(meta(fence_order_code(order)))
+}

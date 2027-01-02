@@ -4,6 +4,8 @@ Embedded standard library modules shipped inside the `ril` binary. Use [doc/PARA
 
 ## Module boundaries
 
+`std/` uses the same package layout as ordinary Ril packages (`ril.toml`, `src/`, `tests/`), with flat modules (`src/array.ril`) and multi-file directory modules (`src/fs/fs.ril` + subfiles) auto-embedded into the compiler at build time.
+
 Keep `std` acyclic and free of external C library link dependencies. It provides language primitives, core values and collections, host capabilities, concurrency, testing, and general-purpose pure-Ril foundations. Keep `std/core` import-free. Put heavy protocols, C FFI wrappers, and domain-specific formats in [pkgs](../pkgs/README.md).
 
 Use a `sub` for operations sharing a representation or contract. Keep optional dependencies in separate modules or subfiles. Update primitive bindings when adding compiler-coupled symbols.

@@ -403,15 +403,16 @@ fn non_canonical_fallible_type_ignores_shadowed_option() -> Result<(), String> {
 
 #[test]
 fn all_stdlib_modules_pass_default_lints() -> Result<(), String> {
-    let std_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../std");
+    let std_src_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../std/src");
     let mut sources = lang_source::span::SourceMap::default();
     let mut hir_files = Vec::new();
     let mut targets = std::collections::BTreeSet::new();
     let mut entry = None;
-    for (stem, _) in lang_hir::stdlib_module_specs() {
-        let disk = std_dir.join(format!("{stem}.ril"));
+    for (stem, _, vpath) in lang_hir::stdlib_file_specs() {
+        let rel = vpath.strip_prefix("std/").unwrap_or(vpath);
+        let disk = std_src_dir.join(rel);
         let bytes = std::fs::read(&disk).map_err(|e| format!("{}: {e}", disk.display()))?;
-        let logical = PathBuf::from(format!("std/{stem}.ril"));
+        let logical = PathBuf::from(vpath);
         let id = FileId::from_path(&logical);
         if stem == "prelude" {
             entry = Some(id);

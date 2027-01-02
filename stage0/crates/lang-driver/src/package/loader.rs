@@ -271,9 +271,9 @@ pub(super) fn check_manifest_cycles(
 }
 
 /// Reports whether `dir` is a Ril standard-library package directory
-/// (contains `prelude.ril` and a `ril.toml` declaring `stdlib = true` under `[package]`).
+/// (contains `src/prelude.ril` and a `ril.toml` declaring `stdlib = true` under `[package]`).
 pub fn is_stdlib_dir(dir: &Path) -> bool {
-    if !dir.join("prelude.ril").is_file() {
+    if !dir.join("src").join("prelude.ril").is_file() {
         return false;
     }
     fs::read_to_string(dir.join("ril.toml"))
@@ -282,13 +282,23 @@ pub fn is_stdlib_dir(dir: &Path) -> bool {
         .is_some_and(|m| m.is_stdlib)
 }
 
-/// Detects whether `fs_path` is a Ril standard-library module file (`<std_dir>/<stem>.ril`),
+/// Detects whether `fs_path` is a Ril standard-library module file under `<std_dir>/src/...`,
 /// returning `(std_dir, stem)`.
 pub fn detect_stdlib_file(fs_path: &Path) -> Option<(PathBuf, &'static str)> {
-    let stem_raw = fs_path.file_name()?.to_str()?.strip_suffix(".ril")?;
-    let (stem, _) = lang_hir::stdlib_module_specs().find(|&(s, _)| s == stem_raw)?;
-    let parent = fs_path.parent()?;
-    is_stdlib_dir(parent).then(|| (parent.to_path_buf(), stem))
+    if fs_path.extension().and_then(std::ffi::OsStr::to_str) != Some("ril") {
+        return None;
+    }
+    for ancestor in fs_path.ancestors().skip(1) {
+        if is_stdlib_dir(ancestor) {
+            let rel = fs_path.strip_prefix(ancestor.join("src")).ok()?;
+            let rel_str = rel.to_string_lossy().replace('\\', "/");
+            let expected_vpath = format!("std/{rel_str}");
+            let (stem, _, _) =
+                lang_hir::stdlib_file_specs().find(|&(_, _, vp)| vp == expected_vpath)?;
+            return Some((ancestor.to_path_buf(), stem));
+        }
+    }
+    None
 }
 
 pub(super) fn load_stdlib_package(
@@ -297,9 +307,13 @@ pub(super) fn load_stdlib_package(
 ) -> Result<(VirtualPackage, BTreeMap<PathBuf, PathBuf>), String> {
     let mut package = VirtualPackage::new(Unit::Lib);
     let mut disk_paths = BTreeMap::new();
+    let src_dir = std_dir.join("src");
     if let Some(stem) = single_stem {
-        let logical = PathBuf::from(format!("std/{stem}.ril"));
-        let disk = std_dir.join(format!("{stem}.ril"));
+        let vpath = lang_hir::stdlib_virtual_path(stem)
+            .ok_or_else(|| format!("unknown standard library module `std/{stem}`"))?;
+        let rel = vpath.strip_prefix("std/").unwrap_or(vpath);
+        let logical = PathBuf::from(vpath);
+        let disk = src_dir.join(rel);
         let data = fs::read(&disk).map_err(|err| format!("{}: {err}", disk.display()))?;
         package.entry = logical.clone();
         package.insert(logical.clone(), data);
@@ -307,10 +321,11 @@ pub(super) fn load_stdlib_package(
         return Ok((package, disk_paths));
     }
     package.entry = PathBuf::from("std/prelude.ril");
-    for (stem, _) in lang_hir::stdlib_module_specs() {
-        let disk = std_dir.join(format!("{stem}.ril"));
+    for (_, _, vpath) in lang_hir::stdlib_file_specs() {
+        let rel = vpath.strip_prefix("std/").unwrap_or(vpath);
+        let disk = src_dir.join(rel);
         let data = fs::read(&disk).map_err(|err| format!("{}: {err}", disk.display()))?;
-        let logical = PathBuf::from(format!("std/{stem}.ril"));
+        let logical = PathBuf::from(vpath);
         package.insert(logical.clone(), data);
         disk_paths.insert(logical, disk);
     }
@@ -498,13 +513,8 @@ pub fn load_package_with_paths(
     {
         return load_stdlib_package(parent, None);
     }
-    if entry.extension().is_some_and(|ext| ext == "ril")
-        && let Some(parent) = entry.parent()
-        && is_stdlib_dir(parent)
-        && let Some(stem) = entry.file_stem().and_then(std::ffi::OsStr::to_str)
-        && lang_hir::stdlib_module_specs().any(|(s, _)| s == stem)
-    {
-        return load_stdlib_package(parent, Some(stem));
+    if let Some((std_dir, stem)) = detect_stdlib_file(&entry) {
+        return load_stdlib_package(&std_dir, Some(stem));
     }
     let mut manifest_info: Option<(PathBuf, PackageManifest)> = None;
     if entry.is_dir() {
@@ -552,7 +562,9 @@ pub fn load_package_with_paths(
         .as_ref()
         .is_some_and(|(dir, _)| entry.starts_with(dir.join("tests")));
     let in_stdlib_internal = manifest_info.as_ref().is_some_and(|(dir, m)| {
-        m.is_stdlib && entry.starts_with(dir.join("tests").join("internal"))
+        m.is_stdlib
+            && (entry.starts_with(dir.join("tests").join("internal"))
+                || (entry_is_test && entry.starts_with(dir.join("src"))))
     });
 
     let package_dir: PathBuf = entry
@@ -707,7 +719,7 @@ pub fn load_package_with_paths(
             manifest,
             entry_is_test,
         )?;
-        if manifest.is_stdlib && in_manifest_tests {
+        if manifest.is_stdlib && (in_manifest_tests || in_stdlib_internal) {
             queue_stdlib_overlays(manifest_dir, &mut pending);
         }
     }
@@ -728,10 +740,12 @@ pub fn load_package_with_paths(
 }
 
 pub(super) fn queue_stdlib_overlays(std_dir: &Path, pending: &mut Vec<(PathBuf, PathBuf)>) {
-    for (stem, _) in lang_hir::stdlib_module_specs() {
-        let on_disk = std_dir.join(format!("{stem}.ril"));
+    let src_dir = std_dir.join("src");
+    for (_, _, vpath) in lang_hir::stdlib_file_specs() {
+        let rel = vpath.strip_prefix("std/").unwrap_or(vpath);
+        let on_disk = src_dir.join(rel);
         if on_disk.is_file() {
-            let logical = PathBuf::from(format!("std/{stem}.ril"));
+            let logical = PathBuf::from(vpath);
             pending.push((logical, on_disk));
         }
     }

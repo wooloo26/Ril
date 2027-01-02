@@ -72,10 +72,10 @@ pub(crate) fn run(args: DocArgs) -> Result<ExitCode, String> {
     let raw_target = args.target.to_string_lossy().replace('\\', "/");
     let stdlib_target = if raw_target == "std" {
         Some(None)
-    } else if let Some(stem) = raw_target.strip_prefix("std/")
+    } else if !args.target.exists()
+        && let Some(stem) = raw_target.strip_prefix("std/")
         && !stem.is_empty()
         && !stem.ends_with(".ril")
-        && !stem.contains('/')
     {
         Some(Some(stem.to_owned()))
     } else {

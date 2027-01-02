@@ -1,0 +1,103 @@
+-- Shared filesystem error, metadata, and file-open option types.
+
+-- Error returned by filesystem operations.
+pub type sum Error {
+    NotFound
+    PermissionDenied
+    AlreadyExists
+    NotADirectory
+    IsADirectory
+    DirectoryNotEmpty
+    InvalidInput
+    InvalidUtf8
+    TooManyLinks
+    Unsupported
+    Other(str)
+}
+
+-- Returns a human-readable message for `error`.
+pub fn message(error: Error) -> str {
+    match error {
+        Error::NotFound -> "not found"
+        Error::PermissionDenied -> "permission denied"
+        Error::AlreadyExists -> "already exists"
+        Error::NotADirectory -> "not a directory"
+        Error::IsADirectory -> "is a directory"
+        Error::DirectoryNotEmpty -> "directory not empty"
+        Error::InvalidInput -> "invalid input"
+        Error::InvalidUtf8 -> "invalid UTF-8"
+        Error::TooManyLinks -> "too many symlink levels"
+        Error::Unsupported -> "unsupported"
+        Error::Other(detail) -> detail
+    }
+}
+
+-- Coarse filesystem entry kind.
+pub type sum FileKind {
+    File
+    Dir
+    Symlink
+    Other
+}
+
+-- Directory entry returned by `Fs::read_dir`.
+pub type nom DirEntry(.{ name: str, kind: FileKind })
+
+-- File metadata returned by `Fs::metadata` and `Fs::symlink_metadata`.
+pub type nom Metadata(.{
+    kind: FileKind,
+    size: int,
+    read_only: bool,
+    modified_ms: int,
+})
+
+-- Options for opening a write-only or create-new `Fs::File` under `@Fs::Write`.
+pub type nom WriteOptions(.{
+    create: bool = true,
+    create_new: bool = false,
+    truncate: bool = true,
+    append: bool = false,
+})
+
+-- Options for opening a read/write `Fs::File` under `@Fs::FileSystem`.
+pub type nom OpenOptions(.{
+    read: bool = true,
+    write: bool = false,
+    create: bool = false,
+    create_new: bool = false,
+    truncate: bool = false,
+    append: bool = false,
+})
+
+-- Seek anchor for `Fs::ReadFile::seek` and `Fs::File::seek`.
+pub type sum SeekFrom {
+    Start(U62)
+    Current(I64)
+    End(I64)
+}
+
+pkg fn encode_write_flags(options: WriteOptions) -> U32 {
+    let f_write: U32 = 2
+    let f_create: U32 = if options._.create { 4 } else { 0 }
+    let f_create_new: U32 = if options._.create_new { 8 } else { 0 }
+    let f_trunc: U32 = if options._.truncate { 16 } else { 0 }
+    let f_append: U32 = if options._.append { 32 } else { 0 }
+    let creation = macro(bits { int: {f_create} or {f_create_new} })
+    let write_mode = macro(bits { int: {f_trunc} or {f_append} })
+    let flags = macro(bits { int: {f_write} or {creation} })
+    macro(bits { int: {flags} or {write_mode} })
+}
+
+pkg fn encode_open_flags(options: OpenOptions) -> U32 {
+    let f_read: U32 = if options._.read { 1 } else { 0 }
+    let f_write: U32 = if options._.write { 2 } else { 0 }
+    let f_create: U32 = if options._.create { 4 } else { 0 }
+    let f_create_new: U32 = if options._.create_new { 8 } else { 0 }
+    let f_trunc: U32 = if options._.truncate { 16 } else { 0 }
+    let f_append: U32 = if options._.append { 32 } else { 0 }
+    let access = macro(bits { int: {f_read} or {f_write} })
+    let creation = macro(bits { int: {f_create} or {f_create_new} })
+    let write_mode = macro(bits { int: {f_trunc} or {f_append} })
+    let flags = macro(bits { int: {access} or {creation} })
+    macro(bits { int: {flags} or {write_mode} })
+}
