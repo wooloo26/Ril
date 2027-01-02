@@ -1,15 +1,14 @@
 -- Plans fixed-width layouts and arbitrary-precision integer operations. The host binds each input once.
 -- A plan describes integer operations and carries no executable code or unchecked proofs.
 
--- A single grouped token. Input numbers refer to the current call's input table.
+-- Input slots refer to the current call. Inputs uses a half-open range of adjacent
+-- slots. SeparatedInputs keeps the word between consecutive slots in the same range.
 pub type sum Token {
     Word(str)
     Number(int)
-    Input(
-        int
-        -- A half-open run of adjacent strict inputs in written order.
-    )
+    Input(int)
     Inputs(int, int)
+    SeparatedInputs(str, int, int)
     Parentheses([]Token)
     Brackets([]Token)
 }
@@ -232,7 +231,7 @@ meta fn atom(token: Token, hint: ?int, inputs: Inputs) -> !<Layout, LayoutError>
     }
 }
 
-meta fn operand(nodes: []Token, position: int, inputs: Inputs) -> !<(Layout, int), LayoutError> {
+meta fn read_field(nodes: []Token, position: int, inputs: Inputs) -> !<(Layout, int), LayoutError> {
     let first = nodes?[position] ?? Meta::compile_error("missing operand")
     var next = position + 1
     let hint: ?int = if nodes?[next] == Some(Token::Word(":")) {
@@ -268,19 +267,25 @@ meta fn fit(layout: Layout, width: int) -> Expression {
     scalar(layout)
 }
 
-meta fn combine(operator: Operator, operands: []Layout) -> Layout {
-    let [first, second, ..remaining] = operands else {
-        Meta::compile_error("expected at least two operands")
-    }
-    let width = per operands as layout, 0 as found {
+-- Determine the common width before grouping the chain. An unsized literal
+-- may inherit its width from an operand on either side of the midpoint.
+meta ref fn combine(operator: Operator, ref operands: []Layout) -> Layout {
+    let width = per ref operands as layout, 0 as found {
         if found == 0 { total_width(layout) } else { found }
     }
     if width == 0 { Meta::compile_error("at least one operand needs a width") }
-    let start = Expression::Binary(operator, fit(first, width), fit(second, width))
-    let combined = per remaining as layout, start as previous {
-        Expression::Binary(operator, previous, fit(layout, width))
-    }
-    [segment(combined, width)]
+    [segment(combine_fields(operator, ref operands, width), width)]
+}
+
+meta ref fn combine_fields(operator: Operator, ref operands: []Layout, width: int) -> Expression {
+    if let [single] = operands { return fit(single, width) }
+    if len(ref operands) < 2 { Meta::compile_error("missing field operand") }
+    let middle = (len(ref operands) + 1) / 2
+    Expression::Binary(
+        operator,
+        combine_fields(operator, operands[..middle], width),
+        combine_fields(operator, operands[middle..], width),
+    )
 }
 
 -- Trim discarded bits before shifting. Even a full-width U64 stays within the result domain.
@@ -297,54 +302,86 @@ meta fn shifted(layout: Layout, left: bool, count: int) -> Layout {
     }
 }
 
-meta fn term(nodes: []Token, inputs: Inputs) -> !<Layout, LayoutError> {
-    Ok(match nodes {
-        [Token::Word("and"), ..rest] -> combine(Operator::And, ^parse_operands(rest, inputs))
-        [Token::Word("or"), ..rest] -> combine(Operator::Or, ^parse_operands(rest, inputs))
-        [Token::Word("xor"), ..rest] -> combine(Operator::Xor, ^parse_operands(rest, inputs))
-        [Token::Word("not"), ..rest] -> {
-            let (layout, next) = ^operand(rest, 0, inputs)
-            if next != len(rest) { Meta::compile_error("not takes one operand") }
-            let width = layout_width(layout)
-            let mask = Expression::Constant(power_of_two(width) - 1)
-            [segment(Expression::Binary(Operator::Xor, scalar(layout), mask), width)]
-        }
-        [Token::Word(name), ..rest] if name == "shift_left" || name == "shift_right" -> {
-            let (layout, next) = ^operand(rest, 0, inputs)
-            let Some(Token::Number(count)) = rest?[next] else {
-                Meta::compile_error("expected a static shift count")
-            }
-            if next + 1 != len(rest) { Meta::compile_error("extra shift operand") }
-            shifted(layout, name == "shift_left", count)
-        }
-        _ -> {
-            let (layout, next) = ^operand(nodes, 0, inputs)
-            if next != len(nodes) { Meta::compile_error("expected | or a prefix operation") }
-            layout
-        }
-    })
+-- Each group has one binary operator. Only an associative operation
+-- can repeat without parentheses.
+meta fn operation(token: Token) -> Operator {
+    match token {
+        Token::Word("and") -> Operator::And
+        Token::Word("or") -> Operator::Or
+        Token::Word("xor") -> Operator::Xor
+        Token::Word("shift_left") -> Operator::ShiftLeft
+        Token::Word("shift_right") -> Operator::ShiftRight
+        _ -> Meta::compile_error("expected a bit operation between operands")
+    }
 }
 
-meta fn parse_operands(nodes: []Token, inputs: Inputs) -> !<[]Layout, LayoutError> {
-    let mut layouts: []Layout = []
-    var position = 0
+meta fn is_shift(operator: Operator) -> bool {
+    operator == Operator::ShiftLeft || operator == Operator::ShiftRight
+}
+
+meta fn check_chain(operator: Operator, token: Token) -> () {
+    if operation(token) != operator || is_shift(operator) {
+        Meta::compile_error("use parentheses to group mixed bit operations or repeated shifts")
+    }
+}
+
+-- Width and slice suffixes belong to the field being complemented.
+meta fn operand(nodes: []Token, position: int, inputs: Inputs) -> !<(Layout, int), LayoutError> {
+    if nodes?[position] != Some(Token::Word("not")) { return read_field(nodes, position, inputs) }
+    let (layout, next) = ^read_field(nodes, position + 1, inputs)
+    let width = layout_width(layout)
+    let mask = Expression::Constant(power_of_two(width) - 1)
+    Ok([segment(Expression::Binary(Operator::Xor, scalar(layout), mask), width)], next)
+}
+
+meta fn term(nodes: []Token, inputs: Inputs) -> !<Layout, LayoutError> {
+    let (first, start) = ^operand(nodes, 0, inputs)
+    let Some(token) = nodes?[start] else { return Ok(first) }
+    let operator = operation(token)
+    if is_shift(operator) {
+        let Some(Token::Number(count)) = nodes?[start + 1] else {
+            Meta::compile_error("expected a static shift count")
+        }
+        if let Some(extra) = nodes?[start + 2] { check_chain(operator, extra) }
+        return Ok(shifted(first, operator == Operator::ShiftLeft, count))
+    }
+    let mut layouts = [first]
+    var position = start + 1
     per nodes {
-        if position == len(nodes) { leave }
         let (layout, next) = ^operand(nodes, position, inputs)
         Array::push(mut layouts, layout)
-        position = next
+        let Some(separator) = nodes?[next] else { leave }
+        check_chain(operator, separator)
+        position = next + 1
     }
-    Ok(layouts)
+    Ok(combine(operator, ref layouts))
 }
 
 -- Custom token consumers can inspect each source slot or process runs directly.
 pub meta fn individual_inputs(nodes: []Token) -> []Token {
+    per nodes as token {
+        match token {
+            Token::Inputs(..) | Token::SeparatedInputs(..) -> return expand_inputs(nodes)
+            _ -> ()
+        }
+    }
+    nodes
+}
+
+meta fn expand_inputs(nodes: []Token) -> []Token {
     let mut result: []Token = []
     per nodes as token {
         match token {
             Token::Inputs(first, end) -> {
                 if !in(first, 0..end) { Meta::compile_error("invalid input range") }
                 per first..end as slot {
+                    Array::push(mut result, Token::Input(slot))
+                }
+            }
+            Token::SeparatedInputs(word, first, end) -> {
+                if !in(first, 0..end) { Meta::compile_error("invalid input range") }
+                per first..end as slot {
+                    if slot > first { Array::push(mut result, Token::Word(word)) }
                     Array::push(mut result, Token::Input(slot))
                 }
             }
@@ -421,10 +458,7 @@ pub meta fn plan(view: View) -> Plan {
 pub type sum IntegerExpression {
     Constant(int)
     Input(int)
-    Complement(
-        IntegerExpression
-        -- Combine adjacent input slots with an associative operator.
-    )
+    Complement(IntegerExpression)
     ReduceInputs(Operator, int, int)
     Binary(Operator, IntegerExpression, IntegerExpression)
 }
@@ -464,59 +498,65 @@ meta fn integer_operand(token: Token, inputs: IntegerInputs) -> IntegerExpressio
         }
         Token::Parentheses(items) -> integer_expression(items, inputs)
         Token::Brackets(_) -> Meta::compile_error("an integer does not have a field width")
-        Token::Inputs(..) -> Meta::compile_error("expected one integer operand")
+        Token::Inputs(..) | Token::SeparatedInputs(..) ->
+            Meta::compile_error("expected one integer operand")
     }
 }
 
 -- Balance associative operations while keeping their leaves in source order.
-meta fn combine_integers(operator: Operator, nodes: []Token, inputs: IntegerInputs)
+meta ref fn combine_integers(operator: Operator, ref values: []IntegerExpression)
     -> IntegerExpression {
-    if let [single] = nodes { return integer_operand(single, inputs) }
-    if len(nodes) < 2 { Meta::compile_error("missing integer operand") }
-    let middle = (len(nodes) + 1) / 2
+    if let [single] = values { return single }
+    if len(ref values) < 2 { Meta::compile_error("missing integer operand") }
+    let middle = (len(ref values) + 1) / 2
     IntegerExpression::Binary(
         operator,
-        combine_integers(operator, nodes[..middle], inputs),
-        combine_integers(operator, nodes[middle..], inputs),
+        combine_integers(operator, values[..middle]),
+        combine_integers(operator, values[middle..]),
     )
 }
 
-meta fn integer_expression(nodes: []Token, inputs: IntegerInputs) -> IntegerExpression {
-    if let [Token::Word(name), ..rest] = nodes && (name == "and" || name == "or" || name == "xor") {
-        let operator = match name {
-            "and" -> Operator::And
-            "or" -> Operator::Or
-            _ -> Operator::Xor
-        }
-        if let [Token::Inputs(first, end)] = rest {
-            if first < 0 || end - first < 2 || end > inputs.count {
-                Meta::compile_error("invalid integer input range")
-            }
-            return IntegerExpression::ReduceInputs(operator, first, end)
-        }
-        let operands = individual_inputs(rest)
-        if len(operands) < 2 { Meta::compile_error("expected at least two integer operands") }
-        return combine_integers(operator, operands, inputs)
+meta fn integer_argument(nodes: []Token, position: int, inputs: IntegerInputs)
+    -> (IntegerExpression, int) {
+    let token = nodes?[position] ?? Meta::compile_error("missing integer operand")
+    if token == Token::Word("not") {
+        let value = nodes?[position + 1] ?? Meta::compile_error("expected an operand after not")
+        return (IntegerExpression::Complement(integer_operand(value, inputs)), position + 2)
     }
-    match individual_inputs(nodes) {
-        [Token::Word("not"), value] -> IntegerExpression::Complement(integer_operand(value, inputs))
-        [Token::Word(name), left, count] if name == "shift_left" || name == "shift_right" ->
-            IntegerExpression::Binary(
-                if name == "shift_left" { Operator::ShiftLeft } else { Operator::ShiftRight },
-                integer_operand(left, inputs),
-                integer_operand(count, inputs),
-            )
-        [Token::Word(name), ..] if name == "not" || name == "shift_left" || name == "shift_right" ->
-            Meta::compile_error("wrong operand count for {name}")
-        [single] -> integer_operand(single, inputs)
-        _ -> Meta::compile_error("expected an integer expression")
-    }
+    (integer_operand(token, inputs), position + 1)
 }
 
--- Select the unbounded grammar before applying any unsigned layout requirements.
+meta fn integer_expression(tokens: []Token, inputs: IntegerInputs) -> IntegerExpression {
+    if let [Token::SeparatedInputs(word, first, end)] = tokens {
+        let operator = operation(Token::Word(word))
+        if is_shift(operator) { Meta::compile_error("use parentheses to group repeated shifts") }
+        if first < 0 || end - first < 2 || end > inputs.count {
+            Meta::compile_error("invalid integer input range")
+        }
+        return IntegerExpression::ReduceInputs(operator, first, end)
+    }
+    let nodes = individual_inputs(tokens)
+    let (first, start) = integer_argument(nodes, 0, inputs)
+    let Some(token) = nodes?[start] else { return first }
+    let operator = operation(token)
+    let (second, next) = integer_argument(nodes, start + 1, inputs)
+    if next == len(nodes) { return IntegerExpression::Binary(operator, first, second) }
+    let mut values = [first, second]
+    var position = next
+    per nodes {
+        let Some(separator) = nodes?[position] else { leave }
+        check_chain(operator, separator)
+        let (value, end) = integer_argument(nodes, position + 1, inputs)
+        Array::push(mut values, value)
+        position = end
+    }
+    combine_integers(operator, ref values)
+}
+
+-- The int: marker selects arbitrary precision before any unsigned width checks.
 pub meta fn compute(view: View) -> Computation {
     match view.nodes {
-        [Token::Word("integer"), ..nodes] -> {
+        [Token::Word("int"), Token::Word(":"), ..nodes] -> {
             let names: [str: int] = match view.inputs {
                 [.{ name: Some(_), .. }, ..] -> bind_inputs(view.inputs).names
                 _ -> [:]

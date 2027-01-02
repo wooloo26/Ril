@@ -1020,11 +1020,11 @@ fn angle_alternatives_require_two_complete_parses() -> () {
         "a<b> > 1",
         "a<b>>=1",
         "a<b && c> -d",
-        "f<{{ macro(bits {{ integer shift_right 16 1 }}) }}>(x)",
+        "f<{{ macro(bits {{ int: 16 shift_right 1 }}) }}>(x)",
         "n >= 0 && n <= size",
         "!^ready()",
         "value |> ^mut ^update",
-        "macro(bits {{ integer xor {{value}} {{^read()}} }})",
+        "macro(bits {{ int: {{value}} xor {{^read()}} }})",
         "xs?[0] ?? 0",
     ]
     per accepted as text {
@@ -1050,7 +1050,7 @@ fn bit_expressions_are_scoped_to_a_macro_body() -> () {
         "fn read(values: []int, size: Nat) -> int where Len<values>>size {{ values[size] }}",
         "type Nested = Box<Box<int>>",
         "fn call() -> () {{ forward(^mut value) }}",
-        "fn grouped() -> int {{ macro(bits {{ integer not {{value}} }}) }}",
+        "fn grouped() -> int {{ macro(bits {{ int: not {{value}} }}) }}",
     ]
     per accepted as text {
         let _ = parse_ok(183, text, FileKind::Module)

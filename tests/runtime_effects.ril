@@ -7,7 +7,7 @@ use std/test::assert
 -- @case static_proofs_and_proved_stdlib_runtime run-pass backend=both
 linear type nom Token(int)
 fn drop_tok(t: Token) -> int { t._ }
-fn div_shift(a: int, d |> NonZero, k |> 0..=65536) -> int { macro(bits { integer shift_left {(a / d)} {k} }) }
+fn div_shift(a: int, d |> NonZero, k |> 0..=65536) -> int { macro(bits { int: {a / d} shift_left {k} }) }
 fn lower_bound(xs: []int, target: int) -> int |> WithinLen<xs> {
     loop 0..len(xs) as lo..hi
     where

@@ -35,7 +35,7 @@ macro(bits) fn word_bytes(word: U32) -> (U8, U8, U8, U8) {
 -- Private RFC 3174 SHA-1 implementation solely for RFC 6455 `Sec-WebSocket-Accept`.
 fn sha1_digest(data: bytes) -> bytes {
     let n = len(data)
-    let rem = macro(bits { integer and {(n + 9)} 63 })
+    let rem = macro(bits { int: {(n + 9)} and 63 })
     let pad_zeros = if rem == 0 { 0 } else { 64 - rem }
     let total = n + 1 + pad_zeros + 8
     let mut padded = Bytes::Builder::with_capacity(total)
@@ -63,7 +63,7 @@ fn sha1_digest(data: bytes) -> bytes {
             Array::push(mut w, Endian::read_u32_be(msg, off))
         }
         per 16..80 as i {
-            let x = macro(bits { integer xor {w[i - 3]} {w[i - 8]} {w[i - 14]} {w[i - 16]} })
+            let x = macro(bits { int: {w[i - 3]} xor {w[i - 8]} xor {w[i - 14]} xor {w[i - 16]} })
             Array::push(mut w, Bits::rotate_left_u32(x, 1))
         }
         var a = h0
@@ -73,10 +73,10 @@ fn sha1_digest(data: bytes) -> bytes {
         var e = h4
         per 0..80 as i {
             let f: U32 = match {
-                i < 20 -> macro(bits { integer or (and {b} {c}) (and (xor {b} 0xFFFFFFFF) {d}) })
-                i < 40 -> macro(bits { integer xor {b} {c} {d} })
-                i < 60 -> macro(bits { integer or (and {b} {c}) (and {b} {d}) (and {c} {d}) })
-                _ -> macro(bits { integer xor {b} {c} {d} })
+                i < 20 -> macro(bits { int: ({b} and {c}) or (({b} xor 0xFFFFFFFF) and {d}) })
+                i < 40 -> macro(bits { int: {b} xor {c} xor {d} })
+                i < 60 -> macro(bits { int: ({b} and {c}) or ({b} and {d}) or ({c} and {d}) })
+                _ -> macro(bits { int: {b} xor {c} xor {d} })
             }
             let k: U32 = match {
                 i < 20 -> 0x5A827999
@@ -221,7 +221,7 @@ pub fn encode_frame(frame: Frame, mask_key: ?[4]U8 = None) -> bytes {
                 Bytes::Builder::push_byte(mut b, mk[2])
                 Bytes::Builder::push_byte(mut b, mk[3])
                 per 0..plen as i {
-                    let masked_byte = macro(bits { xor {payload[i]} {mk[i % 4]} })
+                    let masked_byte = macro(bits { {payload[i]} xor {mk[i % 4]} })
                     Bytes::Builder::push_byte(mut b, masked_byte)
                 }
             } else {
@@ -298,7 +298,7 @@ pub fn parse_frame(
         let start = pos + 4
         let mut out = Bytes::Builder::with_capacity(plen)
         per 0..plen as i {
-            let unmasked_byte = macro(bits { xor {buf[start + i]} {mask[i % 4]} })
+            let unmasked_byte = macro(bits { {buf[start + i]} xor {mask[i % 4]} })
             Bytes::Builder::push_byte(mut out, unmasked_byte)
         }
         Bytes::Builder::finish(ref out)

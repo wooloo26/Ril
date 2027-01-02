@@ -244,7 +244,7 @@ fn main() -> () {
 fn split(byte: U8) -> (0..2, 0..8, 0..16) {
     macro { bits(byte) { byte -> 1 | 3 | 4 } }
 }
-fn mask(value: int) -> int { macro { bits { integer and {value} 255 } } }
+fn mask(value: int) -> int { macro { bits { int: {value} and 255 } } }
 fn main() -> () {
     assert(split(0xb5) == (1, 3, 5))
     assert(mask(0x12ff) == 255)
@@ -255,7 +255,7 @@ fn mask(value: int) -> int {
     macro {
         let base = 2
         let mask = base + 1
-        bits { integer and {value} {mask} }
+        bits { int: {value} and {mask} }
     }
 }
 fn main() -> () { assert(mask(126) == 2 && mask(255) == 3) }
@@ -265,7 +265,7 @@ fn fields(byte: U8) -> U8 {
     macro {
         let mask: U8 = 31
         let flag: U8 = 128
-        bits(byte, mask) { or (and byte mask) {flag} }
+        bits(byte, mask) { (byte and mask) or {flag} }
     }
 }
 fn main() -> () { assert(fields(126) == 158 && fields(255) == 159) }
@@ -274,7 +274,7 @@ fn main() -> () { assert(fields(126) == 158 && fields(255) == 159) }
 fn invalid(value: int) -> int {
     macro {
         let mask = value
-        bits { integer and {value} {mask} }
+        bits { int: {value} and {mask} }
     }
 }
 

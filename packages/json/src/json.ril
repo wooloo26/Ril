@@ -152,7 +152,7 @@ mut fn parse_unicode_escape(mut c: Bytes::Cursor) -> !<str, Error> {
     if !in(lo, 0xDC00..=0xDFFF) {
         return Err(Error::Syntax(lo_pos, "invalid low surrogate in JSON string"))
     }
-    let full = 0x10000 + macro(bits { integer shift_left {(cp - 0xD800)} 10 }) + (lo - 0xDC00)
+    let full = 0x10000 + macro(bits { int: {(cp - 0xD800)} shift_left 10 }) + (lo - 0xDC00)
     Option::to_result(
         String::from_scalar(full),
         Error::Syntax(start, "invalid Unicode scalar in JSON string"),

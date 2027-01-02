@@ -104,7 +104,6 @@ meta(verify(
 meta(verify(
     [BYTE],
     [
-        Token::Word("xor"),
         Token::Parentheses([
             Token::Input(0),
             make_slice(0, 7),
@@ -113,6 +112,7 @@ meta(verify(
             Token::Word(":"),
             Token::Number(1),
         ]),
+        Token::Word("xor"),
         Token::Number(7),
     ],
     [0xb5],
@@ -178,9 +178,9 @@ meta(verify(
 meta(verify(
     [FIRST, SECOND, THIRD],
     [
-        Token::Word("xor"),
         Token::Parentheses([Token::Input(0), Token::Word("|"), Token::Input(1)]),
         make_slice(4, 12),
+        Token::Word("xor"),
         Token::Input(2),
     ],
     [0x12, 0x34, 0x2a],
@@ -190,9 +190,10 @@ meta(verify(
 meta(verify(
     [FIRST, SECOND],
     [
+        Token::Parentheses([Token::Input(0), Token::Word("and"), Token::Number(0xf0)]),
         Token::Word("or"),
-        Token::Parentheses([Token::Word("and"), Token::Input(0), Token::Number(0xf0)]),
-        Token::Parentheses([Token::Word("xor"), Token::Input(1), Token::Number(1)]),
+        Token::Parentheses([Token::Input(1), Token::Word("xor"), Token::Number(1)]),
+        Token::Word("or"),
         Token::Number(8),
         Token::Word("->"),
         Token::Number(1),
@@ -208,28 +209,28 @@ meta(verify(
 meta(verify([BYTE], [Token::Word("not"), Token::Input(0)], [0x80], [0x7f], [256]))
 meta(verify(
     [BYTE],
-    [Token::Word("shift_left"), Token::Input(0), Token::Number(1)],
+    [Token::Input(0), Token::Word("shift_left"), Token::Number(1)],
     [0xe3],
     [0xc6],
     [256],
 ))
 meta(verify(
     [BYTE],
-    [Token::Word("shift_right"), Token::Input(0), Token::Number(1)],
+    [Token::Input(0), Token::Word("shift_right"), Token::Number(1)],
     [0xff],
     [0x7f],
     [256],
 ))
 meta(verify(
     [BYTE],
-    [Token::Word("shift_left"), Token::Input(0), Token::Number(8)],
+    [Token::Input(0), Token::Word("shift_left"), Token::Number(8)],
     [0xff],
     [0],
     [256],
 ))
 meta(verify(
     [BYTE],
-    [Token::Word("shift_right"), Token::Input(0), Token::Number(10000000000000000)],
+    [Token::Input(0), Token::Word("shift_right"), Token::Number(10000000000000000)],
     [0xff],
     [0],
     [256],
@@ -273,7 +274,7 @@ meta(verify([NARROWED], [Token::Input(0)], [5], [5], [256]))
 meta(verify([NARROWED], [Token::Input(0), Token::Word(":"), Token::Number(3)], [5], [5], [8]))
 meta(verify(
     [make_input("wide", 64)],
-    [Token::Word("shift_left"), Token::Word("wide"), Token::Number(63)],
+    [Token::Word("wide"), Token::Word("shift_left"), Token::Number(63)],
     [0xffff_ffff_ffff_ffff],
     [0x8000_0000_0000_0000],
     [0x1_0000_0000_0000_0000],
@@ -287,7 +288,7 @@ meta(verify(
 ))
 meta(verify(
     [BYTE],
-    [Token::Word("xor"), Token::Number(7), Token::Input(0), Token::Number(1)],
+    [Token::Number(7), Token::Word("xor"), Token::Input(0), Token::Word("xor"), Token::Number(1)],
     [0xa0],
     [0xa6],
     [256],
@@ -351,10 +352,10 @@ meta(check_layout([BYTE], [Token::Input(0), Token::Word(":"), Token::Number(7)])
 meta(check_layout([], [Token::Number(16), Token::Word(":"), Token::Number(4)]))
 
 -- @case bit_layout_rejects_unsized_literals compile-fail E0832
-meta(check_layout([], [Token::Word("xor"), Token::Number(1), Token::Number(2)]))
+meta(check_layout([], [Token::Number(1), Token::Word("xor"), Token::Number(2)]))
 
 -- @case bit_layout_rejects_operand_width_mismatch compile-fail E0832
-meta(check_layout([BYTE, make_input("word", 16)], [Token::Word("and"), Token::Input(0), Token::Input(1)]))
+meta(check_layout([BYTE, make_input("word", 16)], [Token::Input(0), Token::Word("and"), Token::Input(1)]))
 
 -- @case bit_layout_rejects_empty_slice compile-fail E0832
 meta(check_layout([BYTE], [Token::Input(0), make_slice(2, 2)]))
@@ -366,13 +367,13 @@ meta(check_layout([BYTE], [Token::Input(0), make_slice(0, 9)]))
 meta(check_layout([BYTE], [Token::Parentheses([Token::Input(1), Token::Word("|"), Token::Input(0)]), make_slice(0, 8)]))
 
 -- @case bit_layout_rejects_negative_shift compile-fail E0832
-meta(check_layout([BYTE], [Token::Word("shift_left"), Token::Input(0), Token::Number(-1)]))
+meta(check_layout([BYTE], [Token::Input(0), Token::Word("shift_left"), Token::Number(-1)]))
 
 -- @case bit_layout_rejects_variable_shift compile-fail E0832
-meta(check_layout([BYTE], [Token::Word("shift_right"), Token::Input(0), Token::Input(0)]))
+meta(check_layout([BYTE], [Token::Input(0), Token::Word("shift_right"), Token::Input(0)]))
 
 -- @case bit_layout_rejects_missing_operand compile-fail E0832
-meta(check_layout([BYTE], [Token::Word("xor"), Token::Input(0)]))
+meta(check_layout([BYTE], [Token::Input(0), Token::Word("xor")]))
 
 -- @case bit_layout_rejects_empty_field compile-fail E0832
 meta(check_layout([BYTE], [Token::Input(0), Token::Word("|")]))

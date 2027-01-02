@@ -70,22 +70,22 @@ use pkg/token::Kind
 type Hasher = .{ var h1: U32, var h2: U32, source: SourceFile, tokens: []Token }
 
 mut fn mix_u32(mut h: Hasher, v: U32) @no(gc) -> () {
-    let first: U32 = macro(bits { integer xor {h.h1} {v} })
-    let second: U32 = macro(bits { integer xor {h.h2} {v} })
+    let first: U32 = macro(bits { int: {h.h1} xor {v} })
+    let second: U32 = macro(bits { int: {h.h2} xor {v} })
     h.h1 = Bits::wrapping_mul_u32(first, 16777619)
     h.h2 = Bits::wrapping_mul_u32(second, 33554467)
 }
 
 mut fn mix_bytes(mut h: Hasher, raw: bytes) @no(gc) -> () {
     let n = len(raw)
-    mix_u32(mut h, macro(bits { integer and {n} 0xFFFFFFFF }))
+    mix_u32(mut h, macro(bits { int: {n} and 0xFFFFFFFF }))
     per raw as b {
         mix_u32(mut h, b)
     }
 }
 
 mut fn mix(mut h: Hasher, x: int) @no(gc) -> () {
-    mix_u32(mut h, macro(bits { integer and {x} 0xFFFFFFFF }))
+    mix_u32(mut h, macro(bits { int: {x} and 0xFFFFFFFF }))
 }
 
 mut fn mix_bool(mut h: Hasher, b: bool) @no(gc) -> () {

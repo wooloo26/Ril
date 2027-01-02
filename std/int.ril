@@ -67,12 +67,12 @@ pub fn abs_u62(x: -U62_MAX..=U62_MAX) -> U62 |> AbsOf<x> {
 pub fn pow(base: int, exponent: Nat) @gc -> int {
     loop 1 as result, base as factor, exponent as e {
         if e > 0 {
-            let next_result = if macro(bits { integer and {e} 1 }) == 1 {
+            let next_result = if macro(bits { int: {e} and 1 }) == 1 {
                 result * factor
             } else {
                 result
             }
-            let next_e = macro(bits { integer shift_right {e} 1 })
+            let next_e = macro(bits { int: {e} shift_right 1 })
             let next_factor = if next_e > 0 { factor * factor } else { factor }
             recur(next_result, next_factor, next_e)
         } else {

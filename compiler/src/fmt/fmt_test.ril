@@ -42,7 +42,7 @@ fn formats_macro_blocks_without_rewriting_quoted_or_domain_inputs() -> () {
         "fn pick(value: int) -> int {{",
         "let first=macro{{let x=1;let y=x+2;read(value,y, quote(  read(1)  ))}}",
         "let second=macro{{let code=quote(42);code}}",
-        "let third=macro{{bits(value){{ integer xor   {{value}}  2 }}}}",
+        "let third=macro{{bits(value){{ int: {{value}}   xor  2 }}}}",
         "let fourth=macro{{quote {{ value+1 }} |> twice()}}",
         "let fifth=macro(pick(  value  ))",
         "macro{{choose(first, second)}}",
@@ -63,7 +63,7 @@ fn formats_macro_blocks_without_rewriting_quoted_or_domain_inputs() -> () {
         "        let code = quote(42)",
         "        code",
         "    }}",
-        "    let third = macro {{ bits(value) {{ integer xor   {{value}}  2 }} }}",
+        "    let third = macro {{ bits(value) {{ int: {{value}}   xor  2 }} }}",
         "    let fourth = macro {{ quote {{ value+1 }} |> twice() }}",
         "    let fifth = macro(pick(  value  ))",
         "    macro {{ choose(first, second) }}",
@@ -155,7 +155,7 @@ fn preserves_macro_spelling_and_embedded_comments() -> () {
         "fn example(value: int) -> int {{",
         "    macro(bits {{",
         "        -- Keep domain spacing.",
-        "        xor   {{value}}  3",
+        "        {{value}}   xor  3",
         "    }})",
         "}}",
     ])
@@ -195,8 +195,8 @@ fn preserves_macro_insertions_between_list_members() -> () {
 meta[Test::Case]
 fn preserves_macro_static_range_and_contract_boundaries() -> () {
     let source = lines([
-        "type Byte = 0..(macro(bits {{ integer shift_left 1 8 }}))",
-        "fn check(number: int) -> int where macro(bits {{ integer and {{number}} 7 }}) == 0 {{",
+        "type Byte = 0..(macro(bits {{ int: 1 shift_left 8 }}))",
+        "fn check(number: int) -> int where macro(bits {{ int: {{number}} and 7 }}) == 0 {{",
         "    number",
         "}}",
     ])
@@ -241,8 +241,8 @@ fn preserves_strings_tight_nominals_and_operators() -> () {
     ])
     Test::assert_eq(fmt_idempotent(nominals_src), nominals_src)
 
-    let ops_in = "fn bits(a: int, b: int) -> int {{\n    macro(bits {{ integer xor {{a}} {{b}} }})+1\n}}\n"
-    let ops_exp = "fn bits(a: int, b: int) -> int {{\n    macro(bits {{ integer xor {{a}} {{b}} }}) + 1\n}}\n"
+    let ops_in = "fn bits(a: int, b: int) -> int {{\n    macro(bits {{ int: {{a}} xor {{b}} }})+1\n}}\n"
+    let ops_exp = "fn bits(a: int, b: int) -> int {{\n    macro(bits {{ int: {{a}} xor {{b}} }}) + 1\n}}\n"
     Test::assert_eq(fmt_idempotent(ops_in), ops_exp)
 }
 
@@ -463,7 +463,7 @@ fn formats_positional_rest_and_leading_pipe_or_patterns() -> () {
 
 fn next_rand(seed: int) -> int {
     let mask = 0x7FFF_FFFF
-    macro(bits { integer and {((seed * 1103515245) + 12345)} {mask} })
+    macro(bits { int: {((seed * 1103515245) + 12345)} and {mask} })
 }
 
 meta[Test::Case]
@@ -485,7 +485,7 @@ fn deterministic_prng_formatter_idempotency_property() -> () {
             if in(idx, 0..n) {
                 String::Builder::push(mut sb, decl_frags[idx])
             }
-            if macro(bits { integer and {s1} 1 }) == 1 {
+            if macro(bits { int: {s1} and 1 }) == 1 {
                 String::Builder::push(mut sb, "\n")
             }
             recur(k + 1, s1)

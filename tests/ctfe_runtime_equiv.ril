@@ -42,15 +42,15 @@ fn main() -> () {
 
 -- @case ctfe_runtime_bitwise_and_shifts run-pass backend=both
 meta fn bits_m(x: int, y: int) -> int {
-    let a = macro(bits { integer or (and {x} {y}) (xor {x} {y}) })
-    let b = macro(bits { integer shift_right (shift_left {a} 3) 1 })
-    macro(bits { integer xor {b} (and (not {x}) 0xFF) })
+    let a = macro(bits { int: ({x} and {y}) or ({x} xor {y}) })
+    let b = macro(bits { int: ({a} shift_left 3) shift_right 1 })
+    macro(bits { int: {b} xor (not {x} and 0xFF) })
 }
 
 fn bits_r(x: int, y: int) -> int {
-    let a = macro(bits { integer or (and {x} {y}) (xor {x} {y}) })
-    let b = macro(bits { integer shift_right (shift_left {a} 3) 1 })
-    macro(bits { integer xor {b} (and (not {x}) 0xFF) })
+    let a = macro(bits { int: ({x} and {y}) or ({x} xor {y}) })
+    let b = macro(bits { int: ({a} shift_left 3) shift_right 1 })
+    macro(bits { int: {b} xor (not {x} and 0xFF) })
 }
 
 fn main() -> () {

@@ -12,7 +12,7 @@ meta let EXPECTED_SUM: int = (ITERATIONS / 8) * 4 * 4
 fn main() @io -> () {
     let total = per 0..ITERATIONS as i, 0 as acc
     where in(acc, 0..=EXPECTED_SUM) {
-        let step = macro(bits { integer and {i} 7 }) - macro(bits { integer and {i} 3 })
+        let step = macro(bits { int: {i} and 7 }) - macro(bits { int: {i} and 3 })
         let next = acc + step
         if !in(next, 0..=EXPECTED_SUM) {
             Sys::exit_immediate(1)

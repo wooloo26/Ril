@@ -100,46 +100,46 @@ pkg mut fn compress_block_arr(mut h: [8]U32, ref block: []U8, offset: U62) -> ()
         let wt: U32 = if t < 16 {
             w[t]
         } else {
-            let idx: 0..16 = macro(bits { integer and {t} 15 })
-            let w15 = w[macro(bits { integer and {(t - 15)} 15 })]
-            let w2 = w[macro(bits { integer and {(t - 2)} 15 })]
+            let idx: 0..16 = macro(bits { int: {t} and 15 })
+            let w15 = w[macro(bits { int: {(t - 15)} and 15 })]
+            let w2 = w[macro(bits { int: {(t - 2)} and 15 })]
             let s0: U32 = macro(bits {
-                integer xor
-                    {Bits::rotate_right_u32(w15, 7)}
-                    {Bits::rotate_right_u32(w15, 18)}
-                    (shift_right {w15} 3)
+                int:
+                    {Bits::rotate_right_u32(w15, 7)} xor
+                    {Bits::rotate_right_u32(w15, 18)} xor
+                    ({w15} shift_right 3)
             })
             let s1: U32 = macro(bits {
-                integer xor
-                    {Bits::rotate_right_u32(w2, 17)}
-                    {Bits::rotate_right_u32(w2, 19)}
-                    (shift_right {w2} 10)
+                int:
+                    {Bits::rotate_right_u32(w2, 17)} xor
+                    {Bits::rotate_right_u32(w2, 19)} xor
+                    ({w2} shift_right 10)
             })
             let next = Bits::wrapping_add_u32(
                 Bits::wrapping_add_u32(w[idx], s0),
-                Bits::wrapping_add_u32(w[macro(bits { integer and {(t - 7)} 15 })], s1),
+                Bits::wrapping_add_u32(w[macro(bits { int: {(t - 7)} and 15 })], s1),
             )
             w[idx] = next
             next
         }
         let big_s1: U32 = macro(bits {
-            integer xor
-                {Bits::rotate_right_u32(e, 6)}
-                {Bits::rotate_right_u32(e, 11)}
+            int:
+                {Bits::rotate_right_u32(e, 6)} xor
+                {Bits::rotate_right_u32(e, 11)} xor
                 {Bits::rotate_right_u32(e, 25)}
         })
-        let ch: U32 = macro(bits { integer xor (and {e} {f}) (and (xor {e} 0xFFFFFFFF) {g}) })
+        let ch: U32 = macro(bits { int: ({e} and {f}) xor (({e} xor 0xFFFFFFFF) and {g}) })
         let temp1 = Bits::wrapping_add_u32(
             Bits::wrapping_add_u32(Bits::wrapping_add_u32(hh, big_s1), ch),
             Bits::wrapping_add_u32(round_k(t), wt),
         )
         let big_s0: U32 = macro(bits {
-            integer xor
-                {Bits::rotate_right_u32(a, 2)}
-                {Bits::rotate_right_u32(a, 13)}
+            int:
+                {Bits::rotate_right_u32(a, 2)} xor
+                {Bits::rotate_right_u32(a, 13)} xor
                 {Bits::rotate_right_u32(a, 22)}
         })
-        let maj: U32 = macro(bits { integer xor (and {a} {b}) (and {a} {c}) (and {b} {c}) })
+        let maj: U32 = macro(bits { int: ({a} and {b}) xor ({a} and {c}) xor ({b} and {c}) })
         let temp2 = Bits::wrapping_add_u32(big_s0, maj)
         hh = g
         g = f
@@ -338,8 +338,8 @@ sub State {
         if n == 0 {
             return
         }
-        let n_lo: U32 = macro(bits { integer and {n} 0xFFFFFFFF })
-        let n_hi: U32 = macro(bits { integer and (shift_right {n} 32) 0xFFFFFFFF })
+        let n_lo: U32 = macro(bits { int: {n} and 0xFFFFFFFF })
+        let n_hi: U32 = macro(bits { int: ({n} shift_right 32) and 0xFFFFFFFF })
         let next_lo = Bits::wrapping_add_u32(state._.total_lo, n_lo)
         let carry: U32 = if next_lo < state._.total_lo { 1 } else { 0 }
         state._.total_lo = next_lo
@@ -427,13 +427,13 @@ sub State {
             }
         }
         let bit_lo: U32 = Bits::rotate_left_u32(
-            macro(bits { integer and {state._.total_lo} 0x1FFFFFFF }),
+            macro(bits { int: {state._.total_lo} and 0x1FFFFFFF }),
             3,
         )
         let bit_hi: U32 = macro(bits {
-            integer or
-                {Bits::rotate_left_u32(macro(bits { integer and {state._.total_hi} 0x1FFFFFFF }), 3)}
-                (shift_right {state._.total_lo} 29)
+            int:
+                {Bits::rotate_left_u32(macro(bits { int: {state._.total_hi} and 0x1FFFFFFF }), 3)} or
+                ({state._.total_lo} shift_right 29)
         })
         Endian::write_u32_be(mut pad, 56, bit_hi)
         Endian::write_u32_be(mut pad, 60, bit_lo)

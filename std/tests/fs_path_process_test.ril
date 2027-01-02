@@ -354,7 +354,7 @@ fn fs_host_streaming_random_handles_read_host_and_blocking() @io -> () {
     -- Streaming copy_file over > 64 KiB payload (130 KiB, multi-chunk)
     let big_src = Path::join(dir, "big_src.bin")
     let big_dst = Path::join(dir, "big_dst.bin")
-    let big_arr: []U8 = [per 0..131072 as i -> macro(bits { integer and {i} 255 })]
+    let big_arr: []U8 = [per 0..131072 as i -> macro(bits { int: {i} and 255 })]
     let big_bytes = Bytes::from_u8_slice(big_arr)
     Test::expect_ok(Fs::write_atomic(big_src, big_bytes))
     Test::expect_ok(Fs::copy_file(big_src, big_dst))

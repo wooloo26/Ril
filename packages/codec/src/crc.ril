@@ -27,12 +27,12 @@ pub sub Crc8 {
     pub mut fn update(mut crc: Crc8, ref data: []U8) -> () {
         var state: U8 = crc._.state
         per 0..len(ref data) as index {
-            state = macro(bits { xor {state} {data[index]} })
+            state = macro(bits { {state} xor {data[index]} })
             per 0..8 {
                 let (outgoing, shifted) = Super::shift_byte(state)
                 state =
                     if outgoing != 0 {
-                        macro(bits(shifted) { xor shifted 0x07 })
+                        macro(bits(shifted) { shifted xor 0x07 })
                     } else {
                         shifted
                     }
@@ -70,12 +70,12 @@ pub sub Crc16 {
     pub mut fn update(mut crc: Crc16, ref data: []U8) -> () {
         var state: U16 = crc._.state
         per 0..len(ref data) as index {
-            state = macro(bits { xor {state} ({data[index]} | 0:8) })
+            state = macro(bits { {state} xor ({data[index]} | 0:8) })
             per 0..8 {
                 let (outgoing, shifted) = Super::shift_short_word(state)
                 state =
                     if outgoing != 0 {
-                        macro(bits(shifted) { xor shifted 0x1021 })
+                        macro(bits(shifted) { shifted xor 0x1021 })
                     } else {
                         shifted
                     }
@@ -113,12 +113,12 @@ pub sub Crc32 {
     pub mut fn update(mut crc: Crc32, ref data: []U8) -> () {
         var state: U32 = crc._.state
         per 0..len(ref data) as index {
-            state = macro(bits { xor {state} {data[index]}:32 })
+            state = macro(bits { {state} xor {data[index]}:32 })
             per 0..8 {
                 let (shifted, outgoing) = Super::shift_reflected_word(state)
                 state =
                     if outgoing != 0 {
-                        macro(bits(shifted) { xor shifted 0xEDB88320 })
+                        macro(bits(shifted) { shifted xor 0xEDB88320 })
                     } else {
                         shifted
                     }
@@ -156,12 +156,12 @@ pub sub Crc32c {
     pub mut fn update(mut crc: Crc32c, ref data: []U8) -> () {
         var state: U32 = crc._.state
         per 0..len(ref data) as index {
-            state = macro(bits { xor {state} {data[index]}:32 })
+            state = macro(bits { {state} xor {data[index]}:32 })
             per 0..8 {
                 let (shifted, outgoing) = Super::shift_reflected_word(state)
                 state =
                     if outgoing != 0 {
-                        macro(bits(shifted) { xor shifted 0x82F63B78 })
+                        macro(bits(shifted) { shifted xor 0x82F63B78 })
                     } else {
                         shifted
                     }

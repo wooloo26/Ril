@@ -267,7 +267,7 @@ fn read_label(raw: str) -> !<str, str> {
   - Type, pattern and effect positions commit to `<...>`. At the start of an operand, `<T>` quotes a type. After a name, the expression parser tries a complete generic argument list. Horizontal space before `<` has no bearing on this decision. A following call or index still requires tight attachment.
   - `a<b && c> -d` and `a < b && c > -d` are the same conjunction. Closing a generic list or a result type consumes one `>` at a time, so `F<Len<Pre<xs>>>` nests normally.
   - When the whole expression admits both readings, the parser requires grouping (`E0120`). A comma separates expressions only in a context that allows another item. `let r = f<T, U>(x)`, `outer(f<int, str>(x))` and `outer(f<T, @E>(x))` are unambiguous. In `outer(a<b, c>(d))` the choices are `outer((a<b, c>)(d))` and `outer((a < b), c > (d))`. This decision precedes name resolution.
-  - A completed generic list can be followed immediately by a comparison. `a<b>>1`, `a < b >> 1`, and `a<b> > 1` each compare the specialized value with `1`. In a static contract, `Len<values> > index` and `Len<values>>index` are equivalent. For a right shift within a comparison write `a < macro(bits { integer shift_right {b} 1 })`.
+  - A completed generic list can be followed immediately by a comparison. `a<b>>1`, `a < b >> 1`, and `a<b> > 1` each compare the specialized value with `1`. In a static contract, `Len<values> > index` and `Len<values>>index` are equivalent. For a right shift within a comparison write `a < macro(bits { int: {b} shift_right 1 })`.
 
 ### Syntactic Diagnostic Conditions
 
@@ -489,7 +489,7 @@ A fixed-width layout implementation can supply a module-level `meta fn` from `Bi
 
 An adaptive planner can return `BitLayout::Computation` and use `BitLayout::ComputedOutput<{ compute(site.view) }>`. Its Ril implementation selects a fixed layout or an unbounded integer expression. The prelude imports `bits` from `std/bit_layout`. Qualified calls, aliases and function-body expansions use the same declaration. Local macro declarations can shadow the prelude.
 
-`BitLayout::Token::Inputs(first, end)` describes consecutive strict input slots in source order. A planner can recover the individual tokens with `BitLayout::individual_inputs`. The `ReduceInputs` constructor accepts an associative bit operation and a half-open slot range containing at least two inputs. The host checks the indices and charges every operand and operator to the static budget before building a balanced tree.
+`BitLayout::Token::Inputs(first, end)` describes adjacent strict inputs in source order. Three or more consecutive inputs separated by the same word form `BitLayout::Token::SeparatedInputs(word, first, end)`. Both ranges are half-open. A planner can recover the individual tokens, including every separator, with `BitLayout::individual_inputs`. The `ReduceInputs` constructor accepts an associative bit operation and a half-open slot range containing at least two inputs. The host checks the indices and charges every operand and operator to the static budget before building a balanced tree.
 
 `macro(Macro::binary(Macro::BitAnd, left, right))` applies a checked primitive directly. Both operands are ordinary strict expressions and all integer and shift constraints apply. The standard library itself uses `bits` for integer operations.
 
@@ -1174,7 +1174,7 @@ ModeLiteral           ::= "let" | "var" | "mut" | "^mut" | "ref"
 
 The parenthesized static expression in `ParenTypeOrStaticExpr` cannot serve as a direct generic argument. Use `Flag<{ n > 0 }>` for a value computation. To produce a singleton type, quote it inside the block as in `Box<{ <(n > 0)> }>`. In particular, `{ 42 }` supplies an integer and `{ <42> }` supplies a singleton type.
 
-A macro that produces a type can occupy a type argument. A macro that computes a value uses the same static argument block as other computations, as in `Word<{ macro(bits { integer shift_left 1 5 }) }>`.
+A macro that produces a type can occupy a type argument. A macro that computes a value uses the same static argument block as other computations, as in `Word<{ macro(bits { int: 1 shift_left 5 }) }>`.
 
 A static argument block has a local return target and shares the enclosing static evaluation budget. A concrete computation may bind locals, branch, iterate or call static functions. An erased input may participate in a symbolic bound, such as `InSpan<0, { Len<xs> - 1 }>`. It cannot select a different runtime representation. A symbolic predicate must be expressible in the proof language. Failed evaluation cannot establish a proof, including under negation.
 
@@ -1419,11 +1419,11 @@ Ril operators are strictly typed with no implicit numeric or string coercions:
 
 ```ril
 let _: bool = 7 / 3 == 2 && -7 / 3 == -2 && -7 % 3 == -1
-let _: bool = macro(bits { integer not 0 }) == -1
-let _: bool = macro(bits { integer shift_right {-8} 2 }) == -2
-let _: bool = macro(bits { integer shift_left 1 100 }) > 0
+let _: bool = macro(bits { int: not 0 }) == -1
+let _: bool = macro(bits { int: {-8} shift_right 2 }) == -2
+let _: bool = macro(bits { int: 1 shift_left 100 }) > 0
 fn safe_div_shift(value: int, divisor |> NonZero, count: Nat) -> int {
-    macro(bits { integer shift_right {value / divisor} {count} })
+    macro(bits { int: {value / divisor} shift_right {count} })
 }
 let _: bool = safe_div_shift(40, 5, 1) == 4
 ```
@@ -1433,8 +1433,8 @@ let _: bool = safe_div_shift(40, 5, 1) == 4
 -- let bad_str_add = "a" + "b"          -- Error [E0327]: '+' is numeric only; write '"{a}{b}"'
 -- let bad_div = 10 / 0                 -- Error [E0361]: zero or unproved divisor
 -- fn bad_dyn_div(a: int, b: int) -> int { a / b } -- Error [E0361]: divisor not proved non-zero
--- let invalid_shift = macro(bits { integer shift_left 1 {-3} }) -- Error [E0361]
--- let invalid_bit = macro(bits { integer and {true} {false} }) -- Error [E0327]
+-- let invalid_shift = macro(bits { int: 1 shift_left {-3} }) -- Error [E0361]
+-- let invalid_bit = macro(bits { int: {true} and {false} }) -- Error [E0327]
 ```
 
 - **Arithmetic (`+`, `-`, `*`, `/`, `%`, unary `-`)**:
@@ -1443,7 +1443,8 @@ let _: bool = safe_div_shift(40, 5, 1) == 4
   - Arithmetic and bitwise results have the base scalar type. Operand refinements may prove new bounds on a result. For a generic scalar result, inference chooses the base type and verifies result refinements separately. An explicit type argument that would require an operator to preserve a refinement fails `E0306`. A generic function that simply forwards the input keeps its type.
   - Integer `/` and `%` require a static proof that the divisor is non-zero (`E0361: DivisionOrShiftDomainError` otherwise), satisfied by non-zero literals/`meta let` constants, refinement/range types (`d |> NonZero`, `d |> Positive`), or `if`/`recur`/`match` narrowing (`d != 0`, `d > 0`, `d < 0`).
   - Numeric conversions (`int` ↔ `f32` ↔ `f64` via `Int::to_float<F: Float>` / `Float::to_int_truncating<F: Float>` / `Float::to_int_exact<F: Float>` / `Float::to_f64` / `Float::to_f32`, IEEE-754 bitcasts `Float::to_bits_u32`/`from_bits_u32`/`to_bits_u64`/`from_bits_u64`), text parsing (`Int::parse`, `Float::parse<F: Float>`), and refined integer/IEEE-754 math helpers are explicit library functions in prelude `Int` (`std/int.ril`), `Float` (`std/float.ril`), and `Math` (`std/math.ril`).
-- **Integer bit operations.** The leading word `integer` in `macro(bits { integer … })` selects the full `int` domain with infinite two's-complement semantics. `not {value}` computes `-value - 1`. The prefix operations `and`, `or`, and `xor` each require at least two operands. Group a nested operation with parentheses. Supply a Ril expression in braces, including negative values and dynamic shift counts.
+- **Integer bit operations.** A leading `int:` in `bits` selects the full `int` domain with infinite two's-complement semantics. `not {value}` computes `-value - 1`. Supply a Ril expression in braces, including negative values and dynamic shift counts.
+  - In both modes, `and`, `or`, `xor`, `shift_left` and `shift_right` are infix. Only `and`, `or` or `xor` can repeat in one group, as in `a xor b xor c`. Mixed binary operations and repeated shifts require parentheses, as in `(a shift_right 8) and 255` and `(a shift_left 2) shift_left 1`. Prefix `not` binds to one operand before any binary operation.
   - `shift_right` rounds toward negative infinity. Its count must be provably nonnegative. `shift_left` requires a count in `0..=65536`. Literals, suitable parameter refinements and narrowing guards can establish these obligations. An unproved count fails with `E0361`. The left-shift limit applies to a single operation and imposes no word size on the result.
 - **Equality & Ordering (`==`, `!=`, `<`, `<=`, `>`, `>=`)**:
   - `==` / `!=` require same-type operands (`E0301` on distinct nominals) recursively excluding callables and `Ctl<...>` continuations (`E0327`). Structural equality over cyclic shared-object graphs is coinductive and terminates.
@@ -1455,7 +1456,7 @@ let _: bool = safe_div_shift(40, 5, 1) == 4
 
 ### Fixed-width bit layouts
 
-Without the `integer` prefix, `bits` operates on unsigned fields. A declaration such as `macro(bits) fn` produces an ordinary function whose parameters provide named inputs. An expression can bind inputs explicitly or supply Ril expressions in braces.
+Without the `int:` marker, `bits` operates on unsigned fields. A declaration such as `macro(bits) fn` produces an ordinary function whose parameters provide named inputs. An expression can bind inputs explicitly or supply Ril expressions in braces.
 
 ```ril
 macro(bits) fn frame_fields(byte: U8) -> (0..2, 0..8, 0..16) {
@@ -1465,15 +1466,15 @@ fn version_word(milliseconds: U64, random: U64) -> U32 {
     macro(bits(milliseconds, random) { milliseconds[0..16] | 7:4 | random[0..12] })
 }
 fn middle_byte(first: U8, second: U8, mask: U8) -> U8 {
-    macro(bits { xor ({first} | {second})[4..12] {mask} })
+    macro(bits { ({first} | {second})[4..12] xor {mask} })
 }
 ```
 
 - Each explicit argument is evaluated once in source order, followed by each brace input in source order. Reading a named input again reuses its value. A discarded field retains the observable evaluation of its input. An earlier control transfer skips subsequent inputs.
 - `|` places fields from most significant to least significant. A single top-level `->` divides that sequence into positive output widths with the same total length. One output is a scalar, several form a tuple. A field of width `w` holds values from zero up to but excluding $2^w$. Wire order is independent of machine byte order.
-- The declared unsigned domain determines the default width. Flow narrowing can prove a smaller explicit width without changing that default. `:w` requires a value that fits and zero-extends narrower values. A standalone literal needs a width. A literal in a prefix operation can inherit the common width of its other operands.
+- The declared unsigned domain determines the default width. Flow narrowing can prove a smaller explicit width without changing that default. `:w` requires a value that fits and zero-extends narrower values. A standalone literal needs a width. A literal in an `and`, `or` or `xor` chain can inherit the common width of its other operands.
 - `[low..high]` selects bits starting at the least significant bit numbered zero. It requires `0 <= low < high <= width`. Slice a group to select across field boundaries. Widths, slice bounds and fixed-width shift counts are integer literals.
-- `and`, `or` and `xor` take two or more equal-width operands. `not` complements exactly one field. `shift_left` and `shift_right` preserve width, discard displaced bits and fill with zeros. A count at least as large as the width yields zero. Parentheses group nested operations. `xor first second | third` concatenates the XOR result with the third field.
+- `and`, `or` and `xor` take two or more equal-width operands. Width and slice suffixes bind before `not`, which complements exactly one field. `shift_left` and `shift_right` preserve width, discard displaced bits and fill with zeros. A count at least as large as the width yields zero. Operations bind before concatenation. `first xor second | third` concatenates the XOR result with the third field.
 
 ### Indexing, Slicing, and Static Field Projection
 

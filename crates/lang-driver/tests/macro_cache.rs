@@ -260,7 +260,7 @@ pub type fn Tags<Source |> Meta::Sum> -> type sum {
     }>
 }
 pub meta fn high(number: int) -> int {
-    macro { bits { integer shift_right {number} 4 } }
+    macro { bits { int: {number} shift_right 4 } }
 }
 "#,
     );
@@ -271,7 +271,7 @@ pub meta fn high(number: int) -> int {
         .ok_or("missing interface module")?;
     assert!(module.contains("labels |> Macro::each"), "{module}");
     assert!(
-        module.contains("macro { bits { integer shift_right {number} 4 } }"),
+        module.contains("macro { bits { int: {number} shift_right 4 } }"),
         "{module}"
     );
     assert!(!module.contains("let names ="), "{module}");

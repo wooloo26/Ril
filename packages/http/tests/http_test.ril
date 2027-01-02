@@ -337,7 +337,7 @@ fn http_ws_rfc6455_vectors_and_full_duplex_wss_over_simulated_net() -> () {
     -- Frame encode/parse with masking and 16-bit extended length (> 125 bytes)
     let mut big = Bytes::Builder::with_capacity(300)
     per 0..300 as i {
-        Bytes::Builder::push_byte(mut big, macro(bits { integer and {i} 0xFF }))
+        Bytes::Builder::push_byte(mut big, macro(bits { int: {i} and 0xFF }))
     }
     let big_bytes = Bytes::Builder::finish(ref big)
     let mask: [4]U8 = [0x37, 0xFA, 0x21, 0x3D]

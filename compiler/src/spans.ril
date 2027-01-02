@@ -51,8 +51,8 @@ pub fn file_id_from_path(path: str) -> FileId {
     let prime = 0x0000_0100_0000_01B3
     let hash = per raw as ch, 0xCBF2_9CE4_8422_2325 as h {
         let byte = if ch == '\\' { '/' } else { ch }
-        let mixed = macro(bits { integer xor {h} {byte} })
-        macro(bits { integer and {mixed * prime} {mask} })
+        let mixed = macro(bits { int: {h} xor {byte} })
+        macro(bits { int: {mixed * prime} and {mask} })
     }
     if hash == 0 {
         FileId::(1)
@@ -92,7 +92,7 @@ pub fn trim_end_bytes(s: str, pred: fn(U8) @& -> bool) -> str {
 }
 
 fn is_cont(b: int) @no(gc) -> bool {
-    macro(bits { integer and {b} 0xC0 }) == 0x80
+    macro(bits { int: {b} and 0xC0 }) == 0x80
 }
 
 fn invalid_utf8_span(id: FileId, raw: bytes) -> Span {

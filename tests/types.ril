@@ -37,7 +37,7 @@ fn invalid(x: int) -> int { x / 0 }
 -- ^ E0361
 
 -- @case literal_negative_shift compile-fail E0361
-fn invalid(x: int) -> int { macro(bits { integer shift_right {x} {-1} }) }
+fn invalid(x: int) -> int { macro(bits { int: {x} shift_right {-1} }) }
 -- ^ E0361
 
 -- @case infinite_literal compile-fail E0326
@@ -800,15 +800,15 @@ pub fn abort_early(s: Span, flag: bool) -> Span {
 }
 
 -- @case left_shift_unbounded_nat_rejected compile-fail E0361
-fn bad(x: int, k |> Nat) -> int { macro(bits { integer shift_left {x} {k} }) }
+fn bad(x: int, k |> Nat) -> int { macro(bits { int: {x} shift_left {k} }) }
 
 -- @case left_shift_literal_above_max_rejected compile-fail E0361
-fn bad() -> int { macro(bits { integer shift_left 1 65537 }) }
+fn bad() -> int { macro(bits { int: 1 shift_left 65537 }) }
 
 -- @case left_shift_bounded_and_right_shift_nat_allowed compile-pass
-fn ok_left(x: int, k |> 0..=65536) -> int { macro(bits { integer shift_left {x} {k} }) }
-fn ok_lit() -> int { macro(bits { integer shift_left 1 65536 }) }
-fn ok_right(x: int, k |> Nat) -> int { macro(bits { integer shift_right {x} {k} }) }
+fn ok_left(x: int, k |> 0..=65536) -> int { macro(bits { int: {x} shift_left {k} }) }
+fn ok_lit() -> int { macro(bits { int: 1 shift_left 65536 }) }
+fn ok_right(x: int, k |> Nat) -> int { macro(bits { int: {x} shift_right {k} }) }
 
 -- @case question_mark_outside_function_e0205 compile-fail E0707 unit=lib
 let bad = ^Ok(1)
@@ -1413,7 +1413,7 @@ fn bad(x: U8) -> U8 { negate<U8>(x) }
 -- @case scalar_operation_rejects_forwarded_refined_instantiation compile-fail E0306
 fn bad(x: U8) -> U8 { via_helper<U8>(x) }
 fn via_helper<T: int>(x: T) -> T { complement(x) }
-fn complement<T: int>(x: T) -> T { macro(bits { integer not {x} }) }
+fn complement<T: int>(x: T) -> T { macro(bits { int: not {x} }) }
 
 -- @case binary_operation_rejects_refined_result_type compile-fail E0306
 fn add<T: int>(x: T, y: T) -> T { x + y }

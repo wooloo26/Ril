@@ -2213,7 +2213,7 @@ fn mix64(a |> U64, b |> U64) -> U64 {
     let s0 = Bits::wrapping_add_u64(xs[0], xs[1])
     let s1 = Bits::wrapping_mul_u64(s0, 0x9E3779B97F4A7C15)
     let c = Bits::count_ones_u64(s1) + Bits::leading_zeros_u64(xs[2]) + Bits::trailing_zeros_u64(xs[3])
-    let x = Bits::wrapping_add_u64(macro(bits { integer xor {s1} {xs[2]} }), c)
+    let x = Bits::wrapping_add_u64(macro(bits { int: {s1} xor {xs[2]} }), c)
     let mut raw: [8]U8 = [per 0..8 as _ -> 0]
     Endian::write_u64_be(mut raw, 0, x)
     Endian::read_u64_be(ref raw, 0)
@@ -2229,10 +2229,10 @@ fn main() @io -> () {
         let bs = Bits::swap_bytes_u64(0xFEDCBA9876543210)
         let r = Bits::rotate_right_u64(0x0123456789ABCDEF, 13)
         let c = Bits::count_ones_u64(s1) + Bits::leading_zeros_u64(bs) + Bits::trailing_zeros_u64(r)
-        Bits::wrapping_add_u64(macro(bits { integer xor {s1} {bs} }), c)
+        Bits::wrapping_add_u64(macro(bits { int: {s1} xor {bs} }), c)
     }
     let min_i64 |> I64 = -9223372036854775808
-    let shifted = macro(bits { integer shift_right {min_i64} 3 })
+    let shifted = macro(bits { int: {min_i64} shift_right 3 })
     if got != expected || shifted != -1152921504606846976 {
         Sys::exit_immediate(1)
     }

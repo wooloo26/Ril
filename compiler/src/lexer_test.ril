@@ -238,22 +238,22 @@ fn directives_and_deterministic_prng_cst_reconstruct_are_lossless() -> () {
     let mask = 0xFFFF_FFFF_FFFF_FFFF
     var state = 0xC570_1234_5678_9ABC
     per 0..80 as case_idx {
-        state = macro(bits { integer and {(state + 0x9E37_79B9_7F4A_7C15)} {mask} })
+        state = macro(bits { int: {(state + 0x9E37_79B9_7F4A_7C15)} and {mask} })
         let count = 5 + (state % 20)
         let mut sb = String::Builder::create()
         per 0..count as _ {
-            state = macro(bits { integer and {(state + 0x9E37_79B9_7F4A_7C15)} {mask} })
+            state = macro(bits { int: {(state + 0x9E37_79B9_7F4A_7C15)} and {mask} })
             let z1 = macro(bits {
-                integer and
-                    {(macro(bits { integer xor {state} (shift_right {state} 30) }) * 0xBF58_476D_1CE4_E5B9)}
+                int:
+                    {(macro(bits { int: {state} xor ({state} shift_right 30) }) * 0xBF58_476D_1CE4_E5B9)} and
                     {mask}
             })
             let z2 = macro(bits {
-                integer and
-                    {(macro(bits { integer xor {z1} (shift_right {z1} 27) }) * 0x94D0_49BB_1331_11EB)}
+                int:
+                    {(macro(bits { int: {z1} xor ({z1} shift_right 27) }) * 0x94D0_49BB_1331_11EB)} and
                     {mask}
             })
-            let z = macro(bits { integer and (xor {z2} (shift_right {z2} 31)) {mask} })
+            let z = macro(bits { int: ({z2} xor ({z2} shift_right 31)) and {mask} })
             let idx = z % len(pieces)
             String::Builder::push(mut sb, pieces[idx])
         }

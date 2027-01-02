@@ -138,10 +138,10 @@ let _: int = macro {
     cached(None, quote(default_value))
 }
 let _: bool = header(0xb5) == (1, 3, 5)
-let _: int = macro(bits { integer shift_right {-3} 1 })
+let _: int = macro(bits { int: {-3} shift_right 1 })
 ```
 
-The `header` declaration creates an ordinary function. Its result types express exactly how much each field can hold. In a layout, `|` separates fields in wire order. The `integer` form works with arbitrary-precision signed integers. See [the language guide](doc/PARADIGMS.md).
+The `header` declaration creates an ordinary function. Its result types express exactly how much each field can hold. In a layout, `|` separates fields in wire order. Use `int:` for arbitrary-precision signed integers. Group mixed operations with parentheses, as in `macro(bits { int: ({word} shift_right 8) and 255 })`. See [the language guide](doc/PARADIGMS.md).
 
 ## Joining independent work
 

@@ -384,7 +384,7 @@ fn sys_atomic_runs_under_nogc() @io -> () {
 meta[Platform::NATIVE_SYS]
 fn nogc_fd_random_access_kernel() @io @no(gc) -> U32 {
     let path = bytes"/tmp/ril_sys_io_seek_pread_pwrite_test.bin"
-    let flags = macro(bits { integer or {Fd::O_RDWR} {Fd::O_CREAT} {Fd::O_TRUNC} {Fd::O_CLOEXEC} })
+    let flags = macro(bits { int: {Fd::O_RDWR} or {Fd::O_CREAT} or {Fd::O_TRUNC} or {Fd::O_CLOEXEC} })
     let Ok(fd) = Fd::open(path, flags, 0o600) else {
         return 1
     }

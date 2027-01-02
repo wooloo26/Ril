@@ -816,7 +816,7 @@ fn bad(a: int, b: int) -> int {
 
 -- @case unproved_shift_rejected_e0361 compile-fail E0361
 fn bad(a: int, k: int) -> int {
-    macro(bits { integer shift_left {a} {k} })
+    macro(bits { int: {a} shift_left {k} })
     -- ^ E0361
 }
 
@@ -895,7 +895,7 @@ fn safe_work(xs: []int, d |> NonZero, k |> Nat) -> int {
     }
     let q = total / d
     let r = if len(xs) > 0 { total / len(xs) } else { 0 }
-    macro(bits { integer shift_right {(q + r)} {k} })
+    macro(bits { int: {q + r} shift_right {k} })
 }
 
 -- @case static_proof_proves_nonzero_and_bounds compile-pass
@@ -1140,8 +1140,8 @@ fn irrefutable_nonempty_and_in(
 }
 
 fn bitwise_and_shift_bounds(v: 0..=65535, raw: bytes) -> 0..=255 {
-    let hi = macro(bits { integer and (shift_right {v} 8) 0xFF })
-    let lo = macro(bits { integer and {v} 0xFF })
+    let hi = macro(bits { int: ({v} shift_right 8) and 0xFF })
+    let lo = macro(bits { int: {v} and 0xFF })
     match {
         len(raw) > 0 -> raw[0]
         hi > 0 -> hi
@@ -3541,7 +3541,7 @@ fn median_and_p95(xs: []int) -> int {
         return 0
     }
     let mid = n / 2
-    let med = if macro(bits { integer and {n} 1 }) == 1 {
+    let med = if macro(bits { int: {n} and 1 }) == 1 {
         xs[mid]
     } else {
         xs[mid - 1] + xs[mid]
@@ -3555,8 +3555,8 @@ use std/string
 
 fn shift_and_concat(a: str, b: str, x: 0..=100) -> Nat {
     let c = "{a}{b}"
-    let half = macro(bits { integer shift_right {x} 1 })
-    let dbl = macro(bits { integer shift_left {half} 1 })
+    let half = macro(bits { int: {x} shift_right 1 })
+    let dbl = macro(bits { int: {half} shift_left 1 })
     let rem = x % 4
     let sum = if let Some(idx) = String::index_of(c, a) {
         let slice = c[idx..(idx + len(a))]
@@ -3908,7 +3908,7 @@ fn count_doubling(n |> Nat) -> int {
 fn count_shift_doubling(n |> Nat) -> int {
     loop 1 as w, 0 as steps {
         if w < n {
-            recur(macro(bits { integer shift_left {w} 1 }), steps + 1)
+            recur(macro(bits { int: {w} shift_left 1 }), steps + 1)
         } else {
             steps
         }
@@ -4199,7 +4199,7 @@ fn run_obs(x |> U32) @Obs -> () {
 }
 
 fn pure_fast(a |> U32, b |> U32) @no(all) -> U32 {
-    macro(bits { integer and {(a + b)} 0xFFFFFFFF })
+    macro(bits { int: {a + b} and 0xFFFFFFFF })
 }
 
 fn no_risky(f: fn() @.. @no(Risky) -> ()) @no(Risky) -> () {
@@ -4208,7 +4208,7 @@ fn no_risky(f: fn() @.. @no(Risky) -> ()) @no(Risky) -> () {
 
 pub sub PureMath {
     @no(all)
-    pub fn add1(x |> U32) -> U32 { macro(bits { integer and {(x + 1)} 0xFFFFFFFF }) }
+    pub fn add1(x |> U32) -> U32 { macro(bits { int: {x + 1} and 0xFFFFFFFF }) }
 }
 
 fn main() -> () {
@@ -5191,8 +5191,8 @@ fn private_inc(n: Nat) -> int {
 }
 
 fn ok(buf: []U8, n: 1..=1000, x: U8) -> int where Len<buf> == 4 * n {
-    let low: 0..=7 = macro(bits { integer and {x} 7 })
-    let hi: 0..=15 = macro(bits { integer shift_right {x} 4 })
+    let low: 0..=7 = macro(bits { int: {x} and 7 })
+    let hi: 0..=15 = macro(bits { int: {x} shift_right 4 })
     let inc: 1.. = private_inc(low)
     var sum = 0
     loop 0..n as i, 0 as off {
@@ -5527,7 +5527,7 @@ fn hex_shift(n: U62) -> U62 {
     var v: U62 = n
     loop {
         if v == 0 { leave }
-        v = macro(bits { integer shift_right {v} 4 })
+        v = macro(bits { int: {v} shift_right 4 })
         recur()
     }
     v
@@ -5548,7 +5548,7 @@ fn bad(n: 1..10) -> int {
 -- @case compound_shift_cannot_assume_positive_result compile-fail E0364
 fn bad(n: 1..10) -> int {
     var x: 1..10 = n
-    x = macro(bits { integer shift_right {x} 4 })
+    x = macro(bits { int: {x} shift_right 4 })
     x
 }
 
@@ -5567,7 +5567,7 @@ fn bad(n: U32) -> () {
     var x: U32 = n
     loop {
         if x == 0 { leave }
-        x = macro(bits { integer shift_right {x} 0 })
+        x = macro(bits { int: {x} shift_right 0 })
         recur()
     }
 }
@@ -6221,7 +6221,7 @@ fn bad() -> new []int |> LenEquals<More<1>> { [] }
 fn bad(x: U8) -> U8 { -x }
 
 -- @case bitwise_complement_does_not_preserve_unsigned_range compile-fail E0364
-fn bad(x: U8) -> U8 { macro(bits { integer not {x} }) }
+fn bad(x: U8) -> U8 { macro(bits { int: not {x} }) }
 
 -- @case floating_negation_does_not_preserve_positive_range compile-fail E0364
 fn bad(x: f32 |> 0.0..=1.0) -> f32 |> 0.0..=1.0 { -x }
@@ -6232,7 +6232,7 @@ fn bad(x: I32) -> I32 { -x }
 -- @case unary_bounds_follow_the_result compile-pass
 fn magnitude(x: I32) -> U32 { if x >= 0 { x } else { -x } }
 fn negative(x: U8) -> -255..=0 { -x }
-fn complement(x: U8) -> -256..=-1 { macro(bits { integer not {x} }) }
+fn complement(x: U8) -> -256..=-1 { macro(bits { int: not {x} }) }
 
 -- @case slice_count_survives_local_binding compile-pass
 fn final_byte(data: bytes, start: U62, count: U62) -> ?U8 {

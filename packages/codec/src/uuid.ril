@@ -6,7 +6,7 @@ use std/time
 use pkg as Codec
 
 -- Both time-ordered identifier formats use exactly 48 unsigned bits of Unix milliseconds.
-pub meta let TIMESTAMP_LIMIT: int = macro(bits { integer shift_left 1 48 })
+pub meta let TIMESTAMP_LIMIT: int = macro(bits { int: 1 shift_left 48 })
 
 -- Unsigned milliseconds that fit the timestamp field.
 pub type TimestampMs = 0..TIMESTAMP_LIMIT
@@ -332,7 +332,7 @@ pub sub Ulid {
         }
         let in_word = bit_idx % 32
         let shift: 0..=31 = 31 - in_word
-        macro(bits { integer and (shift_right {word} {shift}) 1 })
+        macro(bits { int: ({word} shift_right {shift}) and 1 })
     }
 
     -- Two leading zero bits and 128 value bits occupy 26 five-bit symbols.
@@ -379,7 +379,7 @@ pub sub Ulid {
             return Err(Codec::Error::Overflow)
         }
         let d0: 0..=7 = d0_raw
-        var w0: U32 = macro(bits { integer shift_left {d0} 29 })
+        var w0: U32 = macro(bits { int: {d0} shift_left 29 })
         var w1: U32 = 0
         var w2: U32 = 0
         var w3: U32 = 0
@@ -389,15 +389,15 @@ pub sub Ulid {
                 return Err(Codec::Error::InvalidInput)
             }
             per 0..5 as b {
-                let bit_val: 0..=1 = macro(bits { integer and (shift_right {d} {(4 - b)}) 1 })
+                let bit_val: 0..=1 = macro(bits { int: ({d} shift_right {(4 - b)}) and 1 })
                 let gbit: 3..128 = idx * 5 + b - 2
                 let shift: 0..=31 = 31 - (gbit % 32)
-                let mask: U32 = macro(bits { integer shift_left {bit_val} {shift} })
+                let mask: U32 = macro(bits { int: {bit_val} shift_left {shift} })
                 match {
-                    gbit < 32 -> w0 = macro(bits { integer or {w0} {mask} })
-                    gbit < 64 -> w1 = macro(bits { integer or {w1} {mask} })
-                    gbit < 96 -> w2 = macro(bits { integer or {w2} {mask} })
-                    _ -> w3 = macro(bits { integer or {w3} {mask} })
+                    gbit < 32 -> w0 = macro(bits { int: {w0} or {mask} })
+                    gbit < 64 -> w1 = macro(bits { int: {w1} or {mask} })
+                    gbit < 96 -> w2 = macro(bits { int: {w2} or {mask} })
+                    _ -> w3 = macro(bits { int: {w3} or {mask} })
                 }
             }
         }

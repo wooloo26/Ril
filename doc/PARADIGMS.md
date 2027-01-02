@@ -115,18 +115,30 @@ The last expression can also be a fragment. In `macro { let part = quote(20 + 1)
 
 ### Bit layouts and integer operations
 
-Read a layout from high to low. The first example takes three bytes and produces four six-bit values, as used by Base64. In the second, `integer` selects arbitrary precision and an arithmetic right shift.
+Read a layout from high to low. The first example takes three bytes and produces four six-bit values, as used by Base64. The second example uses `int:` to select arbitrary precision, so the right shift preserves the sign.
 
 ```ril
 macro(bits) fn sextets(first: U8, second: U8, third: U8) -> (0..64, 0..64, 0..64, 0..64) {
     first | second | third -> 6 | 6 | 6 | 6
 }
 fn halve_by_power(value: int, count: Nat) -> int {
-    macro(bits { integer shift_right {value} {count} })
+    macro(bits { int: {value} shift_right {count} })
 }
 ```
 
-Use `{expression}` for a strict Ril input, `:width` to prove a field fits, `[low..high]` to keep a slice (bit zero is least significant), and prefix operators (`and`, `or`, `xor`, `not`, `shift_left`, `shift_right`).
+Use `{expression}` for a strict Ril input. A field can carry a `:width` to prove it fits and a `[low..high]` slice to select bits. Bit zero is least significant.
+
+Write `and`, `or`, `xor`, `shift_left` and `shift_right` between operands. Only `not` comes before its operand. A chain can repeat `and`, `or` or `xor`. Group different operations or successive shifts with parentheses.
+
+```ril
+macro(bits) fn combine(a: U32, b: U32, mask: U32) -> U32 {
+    (a xor b) and mask
+}
+macro(bits) fn extract(value: int, offset: Nat) -> int {
+    int: (value shift_right offset) and 255
+}
+let _: bool = macro(bits { int: 1 or 2 or 4 }) == 7
+```
 
 ### Structured loops (`per`, `loop`, `recur`, `leave`, `onward`), phases, and proofs
 

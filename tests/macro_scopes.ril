@@ -117,14 +117,14 @@ sub Local {
 }
 fn main() -> () {
     assert(Local::local() == 9)
-    assert(macro(bits { integer and 13 7 }) == 5)
+    assert(macro(bits { int: 13 and 7 }) == 5)
 }
 
 -- @case root_layout_shadow_does_not_cross_an_isolated_sub run-pass backend=both
 use std/test::assert
 quote fn bits() -> int { 9 }
 sub Local {
-    pub fn local() -> int { macro(bits { integer and 13 7 }) }
+    pub fn local() -> int { macro(bits { int: 13 and 7 }) }
 }
 fn main() -> () {
     assert(Local::local() == 5)

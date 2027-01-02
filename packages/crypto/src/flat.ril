@@ -1,7 +1,7 @@
 -- Package-private flat zero-GC immutable word snapshots (`ImmWords8`, `ImmWords16`) and scalar byte-packing helpers so streaming cryptographic states stay strictly within `@no(gc)` stack `sret` layout (`Mode::Plain`, `<= 512` bytes) on C11 and freestanding targets.
 
 -- 56-bit unsigned integer (`7` packed bytes per scalar slot, C11 SmallInt).
-pkg type U56 = 0..(macro(bits { integer shift_left 1 {(7 * 8)} }))
+pkg type U56 = 0..(macro(bits { int: 1 shift_left {(7 * 8)} }))
 
 -- Immutable 8-word (`32`-byte) flat scalar snapshot.
 pkg type nom ImmWords8(.{

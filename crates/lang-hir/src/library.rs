@@ -227,7 +227,7 @@ mod tests {
             r"
 sub Helpers {
     pub fn chosen() -> int { 7 }
-    pub fn sibling() -> int { macro(bits { integer and 1 1 }) }
+    pub fn sibling() -> int { macro(bits { int: 1 and 1 }) }
 }
 pub fn root() -> int { Helpers::chosen() }
 ",

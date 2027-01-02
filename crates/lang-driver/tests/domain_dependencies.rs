@@ -37,7 +37,7 @@ fn reassemble(byte: U8) -> U8 {
     let alias = previous
     let (first, second) = macro(bits(alias) { alias -> 2 | 6 })
     let packed = macro(bits(left: first, right: second) { left | right })
-    macro(bits { xor {packed} 0xff })
+    macro(bits { {packed} xor 0xff })
 }
 fn main() -> () {
     if reassemble(0xb5) != 0x4a { panic("incorrect regrouping") }

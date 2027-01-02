@@ -49,14 +49,13 @@ fn byte(name: Option<&str>) -> Input {
 
 #[test]
 fn strict_slot_order_and_nested_operations_are_preserved() -> Result<(), String> {
-    let (source, group) = body("xor (first | {read({ value })})[4..12] -- key next\n{key}")?;
+    let (source, group) = body("(first | {read({ value })})[4..12] xor -- key next\n{key}")?;
     let inputs = vec![byte(Some("first")), byte(None), byte(None)];
     let view = View::from_tokens(&source, inputs.clone(), &group.content)
         .map_err(|diagnostic| diagnostic.message)?;
     assert_eq!(
         view.nodes,
         vec![
-            Token::Word("xor".into()),
             Token::Parentheses(vec![
                 Token::Word("first".into()),
                 Token::Word("|".into()),
@@ -67,6 +66,7 @@ fn strict_slot_order_and_nested_operations_are_preserved() -> Result<(), String>
                 Token::Word("..".into()),
                 Token::Number(12.into())
             ]),
+            Token::Word("xor".into()),
             Token::Input(2),
         ]
     );
@@ -146,7 +146,7 @@ fn arbitrary_precision_and_static_dependency_budgets() -> Result<(), String> {
 fn invalid_inputs_and_layouts_report_original_source_positions() -> Result<(), String> {
     for (text, inputs, expected, underlined) in [
         (
-            "xor {valid} (not {missing})",
+            "{valid} xor (not {missing})",
             vec![byte(None)],
             Code::E0314,
             "{missing}",
@@ -159,7 +159,7 @@ fn invalid_inputs_and_layouts_report_original_source_positions() -> Result<(), S
         ),
         ("not quote[read()]", vec![], Code::E0120, "quote"),
         (
-            "xor {value} (not {signed})",
+            "{value} xor not {signed}",
             vec![
                 byte(None),
                 Input {
@@ -172,7 +172,7 @@ fn invalid_inputs_and_layouts_report_original_source_positions() -> Result<(), S
             "{signed}",
         ),
         (
-            "xor {value} (not signed)",
+            "{value} xor (not signed)",
             vec![
                 Input {
                     name: Some("signed".into()),
@@ -265,7 +265,7 @@ fn integer_input(name: Option<&str>) -> Input {
 #[test]
 fn integer_mode_retains_signed_inputs_dynamic_counts_and_unary_complement() -> Result<(), String> {
     let (source, group) =
-        body("integer xor (not {-3}) (shift_left value {count})\n(shift_right value count)")?;
+        body("int: not {-3} xor (value shift_left {count})\nxor (value shift_right count)")?;
     let inputs = [
         byte(Some("value")),
         integer_input(Some("count")),
@@ -285,7 +285,7 @@ fn integer_mode_retains_signed_inputs_dynamic_counts_and_unary_complement() -> R
     );
 
     // The host must see the original shift count to prove its domain.
-    let (source, group) = body("integer shift_left (and 0x1_0000_0000_0000_0000 0b111) 65537")?;
+    let (source, group) = body("int: (0x1_0000_0000_0000_0000 and 0b111) shift_left 65537")?;
     let result =
         integer_plan(&source, group.span(), &[], &group.content).map_err(|error| error.message)?;
     let literal = |text: &str| -> Result<_, String> {
@@ -309,25 +309,25 @@ fn integer_mode_retains_signed_inputs_dynamic_counts_and_unary_complement() -> R
 #[test]
 fn integer_mode_rejects_layouts_and_unbound_inputs() -> Result<(), String> {
     for text in [
-        "integer",
+        "int:",
         "not 1",
-        "integer not",
-        "integer not 1 2",
-        "integer 1 | 2",
-        "integer 1 -> 1",
-        "integer 1:8",
-        "integer 1[0..1]",
-        "integer or (1 | 2) 3",
-        "integer shift_right 1",
-        "integer shift_left 1 2 3",
-        "integer xor 7",
-        "integer -3",
-        "integer 1.5",
-        "integer true",
-        "integer \"text\"",
-        "integer unknown",
-        "integer {missing}",
-        "integer quote[read()]",
+        "int: not",
+        "int: not 1 2",
+        "int: 1 | 2",
+        "int: 1 -> 1",
+        "int: 1:8",
+        "int: 1[0..1]",
+        "int: (1 | 2) or 3",
+        "int: 1 shift_right",
+        "int: 1 shift_left 2 3",
+        "int: 7 xor",
+        "int: -3",
+        "int: 1.5",
+        "int: true",
+        "int: \"text\"",
+        "int: unknown",
+        "int: {missing}",
+        "int: quote[read()]",
     ] {
         let (source, group) = body(text)?;
         let Err(error) = integer_plan(&source, group.span(), &[], &group.content) else {
@@ -339,7 +339,7 @@ fn integer_mode_rejects_layouts_and_unbound_inputs() -> Result<(), String> {
         );
     }
 
-    let (source, group) = body("integer or number number")?;
+    let (source, group) = body("int: number or number")?;
     let input = integer_input(Some("number"));
     let result = integer_plan(
         &source,
@@ -367,7 +367,71 @@ fn integer_mode_rejects_layouts_and_unbound_inputs() -> Result<(), String> {
 }
 
 #[test]
-fn variadic_integer_operands_keep_source_order_in_a_balanced_tree() -> Result<(), String> {
+fn bit_chains_require_explicit_operators_and_grouping() -> Result<(), String> {
+    for mode in ["", "int: "] {
+        for text in [
+            "{first} or {second} {third}",
+            "{first} {second} or {third}",
+            "{first} or {second} and {third}",
+            "{first} or {second} or {third} xor {fourth}",
+            "{first} shift_left 1 shift_left 2",
+        ] {
+            let (source, group) = body(&format!("{mode}{text}"))?;
+            let inputs = vec![byte(None); text.matches('{').count()];
+            let Err(error) = plan_for_call(
+                &source,
+                group.span(),
+                CompileTarget::Native,
+                None,
+                inputs,
+                &group.content,
+            ) else {
+                return Err(format!("unexpectedly accepted {mode}{text}"));
+            };
+            assert_eq!(error.code, Some(Code::E0832), "{mode}{text}: {error:?}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn fixed_chains_balance_after_inheriting_a_common_width() -> Result<(), String> {
+    fn depth(tree: &Expression) -> Result<usize, String> {
+        match tree {
+            Expression::Constant(_) | Expression::Input(0, 8) => Ok(0),
+            Expression::Binary(TirBinaryOp::BitXor, left, right) => {
+                Ok(1 + depth(left)?.max(depth(right)?))
+            }
+            _ => Err(format!("unexpected field {tree:?}")),
+        }
+    }
+    let chain = std::iter::repeat_n("1", 127)
+        .chain(["byte"])
+        .collect::<Vec<_>>()
+        .join(" xor ");
+    let (source, group) = body(&chain)?;
+    let plan = plan_for_call(
+        &source,
+        group.span(),
+        CompileTarget::Native,
+        None,
+        vec![byte(Some("byte"))],
+        &group.content,
+    )
+    .map_err(|error| error.message)?;
+    let Computation::Fixed(plan) = plan else {
+        return Err("expected a fixed plan".into());
+    };
+    let [tree] = plan.roots.as_slice() else {
+        return Err("expected one output".into());
+    };
+    assert_eq!(depth(tree)?, 7);
+    assert_eq!(plan.limits, [BigInt::from(256)]);
+    Ok(())
+}
+
+#[test]
+fn integer_chains_keep_source_order_in_a_balanced_tree() -> Result<(), String> {
     fn inspect(expression: &IntegerExpression, next: &mut usize) -> Result<usize, String> {
         match expression {
             IntegerExpression::Input(index) if index == next => {
@@ -383,7 +447,8 @@ fn variadic_integer_operands_keep_source_order_in_a_balanced_tree() -> Result<()
         }
     }
     let count = 1024;
-    let (source, group) = body(&format!("integer or{}", " {read()}".repeat(count)))?;
+    let chain = vec!["{read()}"; count].join(" or ");
+    let (source, group) = body(&format!("int: {chain}"))?;
     let inputs = vec![integer_input(None); count];
     let result = integer_plan(&source, group.span(), &inputs, &group.content)
         .map_err(|error| error.message)?;
@@ -399,7 +464,7 @@ fn generated_integer_expressions_use_the_registered_layout_planner() -> Result<(
         FileId(421),
         "pkg/user.ril".into(),
         br#"
-quote fn complement(value: int) -> int { macro(bits { integer not {value} }) }
+quote fn complement(value: int) -> int { macro(bits { int: not {value} }) }
 pub fn invert(value: int) -> int { macro(complement(value)) }
 "#,
     )

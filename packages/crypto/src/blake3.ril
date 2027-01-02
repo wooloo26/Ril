@@ -36,13 +36,13 @@ fn iv_imm() -> Flat::ImmWords8 {
 -- lint: allow(too_many_arguments) -- four state indices and two message words follow the G operation
 mut fn g(mut st: [16]U32, a: 0..16, b: 0..16, c: 0..16, d: 0..16, mx: U32, my: U32) -> () {
     st[a] = Bits::wrapping_add_u32(Bits::wrapping_add_u32(st[a], st[b]), mx)
-    st[d] = Bits::rotate_right_u32(macro(bits { integer xor {st[d]} {st[a]} }), 16)
+    st[d] = Bits::rotate_right_u32(macro(bits { int: {st[d]} xor {st[a]} }), 16)
     st[c] = Bits::wrapping_add_u32(st[c], st[d])
-    st[b] = Bits::rotate_right_u32(macro(bits { integer xor {st[b]} {st[c]} }), 12)
+    st[b] = Bits::rotate_right_u32(macro(bits { int: {st[b]} xor {st[c]} }), 12)
     st[a] = Bits::wrapping_add_u32(Bits::wrapping_add_u32(st[a], st[b]), my)
-    st[d] = Bits::rotate_right_u32(macro(bits { integer xor {st[d]} {st[a]} }), 8)
+    st[d] = Bits::rotate_right_u32(macro(bits { int: {st[d]} xor {st[a]} }), 8)
     st[c] = Bits::wrapping_add_u32(st[c], st[d])
-    st[b] = Bits::rotate_right_u32(macro(bits { integer xor {st[b]} {st[c]} }), 7)
+    st[b] = Bits::rotate_right_u32(macro(bits { int: {st[b]} xor {st[c]} }), 7)
 }
 
 mut fn round(mut st: [16]U32, ref m: [16]U32) -> () {
@@ -152,8 +152,8 @@ mut fn compress_words(
     permute(mut m)
     round(mut st, ref m)
     per 0..8 as i {
-        out[i] = macro(bits { integer xor {st[i]} {st[i + 8]} })
-        out[i + 8] = macro(bits { integer xor {st[i + 8]} {Flat::imm8_get(cv, i)} })
+        out[i] = macro(bits { int: {st[i]} xor {st[i + 8]} })
+        out[i + 8] = macro(bits { int: {st[i + 8]} xor {Flat::imm8_get(cv, i)} })
     }
 }
 
@@ -196,7 +196,7 @@ where offset + out_len <= Len<dst> {
             ctr_lo,
             ctr_hi,
             node._.block_len,
-            macro(bits { integer or {node._.flags} {FLAG_ROOT} }),
+            macro(bits { int: {node._.flags} or {FLAG_ROOT} }),
             mut full,
         )
         per 0..16 as w {
@@ -228,7 +228,7 @@ fn parent_output(
         counter_lo: 0,
         counter_hi: 0,
         block_len: 64,
-        flags: macro(bits { integer or {flags} {FLAG_PARENT} }),
+        flags: macro(bits { int: {flags} or {FLAG_PARENT} }),
     })
 }
 
@@ -415,7 +415,7 @@ mut fn chunk_update(mut cs: ChunkState, ref src: []U8, start: U62, count: U62) -
         if cs._.block_len == 64 {
             let bw = chunk_block_snapshot_padded(ref cs, 64)
             let cv_snap = chunk_cv_snapshot(ref cs)
-            let fl = macro(bits { integer or {cs._.flags} {chunk_start_flag(ref cs)} })
+            let fl = macro(bits { int: {cs._.flags} or {chunk_start_flag(ref cs)} })
             compress_words(cv_snap, bw, cs._.chunk_lo, cs._.chunk_hi, 64, fl, mut out16)
             cs._.cv0 = out16[0]
             cs._.cv1 = out16[1]
@@ -454,7 +454,7 @@ mut fn chunk_update(mut cs: ChunkState, ref src: []U8, start: U62, count: U62) -
 ref fn chunk_output(ref cs: ChunkState) -> OutputNode {
     let bw = chunk_block_snapshot_padded(ref cs, cs._.block_len)
     let cv_snap = chunk_cv_snapshot(ref cs)
-    let fl = macro(bits { integer or {cs._.flags} {chunk_start_flag(ref cs)} {FLAG_CHUNK_END} })
+    let fl = macro(bits { int: {cs._.flags} or {chunk_start_flag(ref cs)} or {FLAG_CHUNK_END} })
     OutputNode::(.{
         input_cv: cv_snap,
         block_words: bw,
@@ -530,7 +530,7 @@ mut fn compress_oneshot_with_key(
             var total_lo = chunk_lo
             var total_hi = chunk_hi
             loop {
-                if macro(bits { integer and {total_lo} 1 }) != 0 || stack_len == 0 {
+                if macro(bits { int: {total_lo} and 1 }) != 0 || stack_len == 0 {
                     leave ()
                 }
                 stack_len -= 1
@@ -552,11 +552,9 @@ mut fn compress_oneshot_with_key(
                 cur_cv = output_chaining_value(parent_output(l_copy, cur_cv, key, flags))
                 total_lo =
                     macro(bits {
-                    integer or
-                        (shift_right {total_lo} 1)
-                        (shift_left (and {total_hi} 1) 31)
+                    int: ({total_lo} shift_right 1) or (({total_hi} and 1) shift_left 31)
                 })
-                total_hi = macro(bits { integer shift_right {total_hi} 1 })
+                total_hi = macro(bits { int: {total_hi} shift_right 1 })
                 recur()
             }
             if stack_len < 54 {
@@ -649,7 +647,7 @@ pub sub Hasher {
         var t_lo = total_lo
         var t_hi = total_hi
         loop @diverge {
-            if macro(bits { integer and {t_lo} 1 }) != 0 || len(ref h._.cv_stack) < 8 {
+            if macro(bits { int: {t_lo} and 1 }) != 0 || len(ref h._.cv_stack) < 8 {
                 leave ()
             }
             let base = len(ref h._.cv_stack) - 8
@@ -668,8 +666,8 @@ pub sub Hasher {
             }
             cur =
                 Super::output_chaining_value(Super::parent_output(l_copy, cur, h._.key, h._.flags))
-            t_lo = macro(bits { integer or (shift_right {t_lo} 1) (shift_left (and {t_hi} 1) 31) })
-            t_hi = macro(bits { integer shift_right {t_hi} 1 })
+            t_lo = macro(bits { int: ({t_lo} shift_right 1) or (({t_hi} and 1) shift_left 31) })
+            t_hi = macro(bits { int: {t_hi} shift_right 1 })
             recur()
         }
         per 0..8 as i {

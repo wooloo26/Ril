@@ -28,6 +28,7 @@ pub enum Token {
     Number(BigInt),
     Input(usize),
     Inputs(usize, usize),
+    SeparatedInputs(String, usize, usize),
     Parentheses(Vec<Token>),
     Brackets(Vec<Token>),
 }
@@ -277,10 +278,12 @@ fn convert_tokens(
             TokenTree::Token(token) => match token.kind {
                 Kind::Newline => continue,
                 Kind::Int => Token::Number(number(source, *token)?),
-                Kind::Ident(_) => Token::Word(token.text(source).to_owned()),
-                Kind::Pipe | Kind::Arrow | Kind::DotDot | Kind::Colon => {
-                    Token::Word(token.text(source).to_owned())
-                }
+                Kind::Ident(_)
+                | Kind::Primitive(_)
+                | Kind::Pipe
+                | Kind::Arrow
+                | Kind::DotDot
+                | Kind::Colon => Token::Word(token.text(source).to_owned()),
                 _ => return Err(invalid()),
             },
             TokenTree::Group(group) => match group.open.kind {
@@ -297,24 +300,44 @@ fn convert_tokens(
                 _ => return Err(invalid()),
             },
         };
-        if let Token::Input(index) = value
-            && let Some(last) = converted.last_mut()
-        {
-            match *last {
-                Token::Input(start) if start + 1 == index => {
-                    *last = Token::Inputs(start, index + 1);
-                    continue;
-                }
-                Token::Inputs(_, ref mut end) if *end == index => {
-                    *end += 1;
-                    continue;
-                }
-                _ => {}
-            }
+        match value {
+            Token::Input(index) => push_input(&mut converted, index),
+            token => converted.push(token),
         }
-        converted.push(value);
     }
     Ok(converted)
+}
+
+// Compress only runs of consecutive strict slots. The separator is opaque
+// data, so custom planners can recover the exact sequence of words and inputs.
+fn push_input(tokens: &mut Vec<Token>, index: usize) {
+    match tokens.as_mut_slice() {
+        [.., Token::Inputs(_, end)] if *end == index => *end += 1,
+        [.., Token::Input(first)] if *first + 1 == index => {
+            tokens.pop();
+            tokens.push(Token::Inputs(index - 1, index + 1));
+        }
+        [
+            ..,
+            Token::SeparatedInputs(word, _, end),
+            Token::Word(separator),
+        ] if word == separator && *end == index => {
+            *end += 1;
+            tokens.pop();
+        }
+        [
+            ..,
+            Token::Input(first),
+            Token::Word(word),
+            Token::Input(second),
+            Token::Word(separator),
+        ] if word == separator && *first + 1 == *second && *second + 1 == index => {
+            let run = Token::SeparatedInputs(std::mem::take(word), *first, index + 1);
+            tokens.truncate(tokens.len() - 4);
+            tokens.push(run);
+        }
+        _ => tokens.push(Token::Input(index)),
+    }
 }
 
 fn token_values(tokens: &[Token]) -> Value {
@@ -330,6 +353,16 @@ fn token_values(tokens: &[Token]) -> Value {
                         return Value::Tag(
                             "Inputs".into(),
                             vec![Value::Int((*first).into()), Value::Int((*end).into())],
+                        );
+                    }
+                    Token::SeparatedInputs(word, first, end) => {
+                        return Value::Tag(
+                            "SeparatedInputs".into(),
+                            vec![
+                                Value::Str(word.clone()),
+                                Value::Int((*first).into()),
+                                Value::Int((*end).into()),
+                            ],
                         );
                     }
                     Token::Parentheses(nodes) => ("Parentheses", token_values(nodes)),

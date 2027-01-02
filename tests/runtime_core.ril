@@ -813,7 +813,7 @@ fn main() @io -> () {
 use std/io
 fn main() @io -> () {
     with Io::host()
-    let big = macro(bits { integer shift_left 1 100 })
+    let big = macro(bits { int: 1 shift_left 100 })
     Io::println("{big}")
     Io::println("{-7 / 3}:{-7 % 3}")
     assert(3.0 * 2.0 == 6.0)
@@ -821,8 +821,8 @@ fn main() @io -> () {
 
 -- @case integer_storage_boundaries_preserve_arbitrary_precision run-pass backend=both
 fn main() -> () {
-    let min = -macro(bits { integer shift_left 1 62 })
-    let max = macro(bits { integer shift_left 1 62 }) - 1
+    let min = -macro(bits { int: 1 shift_left 62 })
+    let max = macro(bits { int: 1 shift_left 62 }) - 1
     let high = max + 1
     let low = min - 1
     assert(min == -4611686018427387904 && max == 4611686018427387903)
@@ -831,10 +831,10 @@ fn main() -> () {
     assert(min / -1 == high && min % -1 == 0)
     assert(high - 1 == max && low + 1 == min)
     assert(max * max == 21267647932558653957237540927630737409)
-    assert(macro(bits { integer shift_right (shift_left {max} 63) 63 }) == max)
-    assert(macro(bits { integer shift_right (shift_left {min} 62) 62 }) == min)
-    assert(macro(bits { integer shift_right {min} 500 }) == -1 && macro(bits { integer shift_right {max} 500 }) == 0)
-    assert(macro(bits { integer not {min} }) == max && macro(bits { integer xor (or {high} 3) {high} }) == 3)
+    assert(macro(bits { int: ({max} shift_left 63) shift_right 63 }) == max)
+    assert(macro(bits { int: ({min} shift_left 62) shift_right 62 }) == min)
+    assert(macro(bits { int: {min} shift_right 500 }) == -1 && macro(bits { int: {max} shift_right 500 }) == 0)
+    assert(macro(bits { int: not {min} }) == max && macro(bits { int: ({high} or 3) xor {high} }) == 3)
     assert(Int::abs(min) == high && Int::min(min, max) == min && Int::max(min, max) == max)
     assert(Int::clamp(high, min, max) == max)
     assert(Int::to_float<f64>(max) == Int::to_float<f64>(high))
@@ -4014,7 +4014,7 @@ fn main() -> () {
 -- @case negating_minimum_signed_int_widens_the_result run-pass backend=both
 use std/core::(I32_MAX, I32_MIN)
 fn magnitude(x: I32) -> U32 { if x >= 0 { x } else { -x } }
-fn complement(x: U8) -> int { macro(bits { integer not {x} }) }
+fn complement(x: U8) -> int { macro(bits { int: not {x} }) }
 fn main() -> () {
     assert(magnitude(I32_MIN) == I32_MAX + 1)
     assert(magnitude(I32_MAX) == I32_MAX)
@@ -4031,8 +4031,8 @@ fn validate(n: int) -> !<bool, str> {
 }
 fn negated(n: int) -> !<bool, str> { Ok(!^validate(n)) }
 fn xor(opt: ?int) -> ?int {
-    var x = macro(bits { integer xor 2 {^opt} })
-    x = macro(bits { integer xor {x} 1 })
+    var x = macro(bits { int: 2 xor {^opt} })
+    x = macro(bits { int: {x} xor 1 })
     Some(x)
 }
 fn lookup(xs: []int, n: int) -> ?int { Some(^xs?[n] + 2) }

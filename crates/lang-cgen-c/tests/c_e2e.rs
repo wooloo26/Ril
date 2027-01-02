@@ -787,12 +787,12 @@ use std/sys
 ref fn crc16_ccitt(ref data: []U8) @no(gc, panic, abort, diverge) -> U16 {
     let n = len(ref data)
     per 0..n as i, 0xFFFF as crc: U16 {
-        let hi: U16 = macro(bits { integer shift_left (and {data[i]} 0xFF) 8 })
-        let init: U16 = macro(bits { integer and (xor {crc} {hi}) 0xFFFF })
+        let hi: U16 = macro(bits { int: ({data[i]} and 0xFF) shift_left 8 })
+        let init: U16 = macro(bits { int: ({crc} xor {hi}) and 0xFFFF })
         per 0..8, init as x: U16 {
-            let shifted: U16 = macro(bits { integer and (shift_left {x} 1) 0xFFFF })
-            if macro(bits { integer and {x} 0x8000 }) != 0 {
-                macro(bits { integer and (xor {shifted} 0x1021) 0xFFFF })
+            let shifted: U16 = macro(bits { int: ({x} shift_left 1) and 0xFFFF })
+            if macro(bits { int: {x} and 0x8000 }) != 0 {
+                macro(bits { int: ({shifted} xor 0x1021) and 0xFFFF })
             } else {
                 shifted
             }
@@ -870,12 +870,12 @@ use std/math
 ref fn crc16_ccitt(ref data: []U8) @no(gc, panic, abort, diverge) -> U16 {
     let n = len(ref data)
     per 0..n as i, 0xFFFF as crc: U16 {
-        let hi: U16 = macro(bits { integer shift_left (and {data[i]} 0xFF) 8 })
-        let init: U16 = macro(bits { integer and (xor {crc} {hi}) 0xFFFF })
+        let hi: U16 = macro(bits { int: ({data[i]} and 0xFF) shift_left 8 })
+        let init: U16 = macro(bits { int: ({crc} xor {hi}) and 0xFFFF })
         per 0..8, init as x: U16 {
-            let shifted: U16 = macro(bits { integer and (shift_left {x} 1) 0xFFFF })
-            if macro(bits { integer and {x} 0x8000 }) != 0 {
-                macro(bits { integer and (xor {shifted} 0x1021) 0xFFFF })
+            let shifted: U16 = macro(bits { int: ({x} shift_left 1) and 0xFFFF })
+            if macro(bits { int: {x} and 0x8000 }) != 0 {
+                macro(bits { int: ({shifted} xor 0x1021) and 0xFFFF })
             } else {
                 shifted
             }
@@ -1003,12 +1003,12 @@ use std/sys
 ref fn crc16_ccitt(ref data: []U8) @no(gc, panic, abort, diverge) -> U16 {
     let n = len(ref data)
     per 0..n as i, 0xFFFF as crc: U16 {
-        let hi: U16 = macro(bits { integer shift_left (and {data[i]} 0xFF) 8 })
-        let init: U16 = macro(bits { integer and (xor {crc} {hi}) 0xFFFF })
+        let hi: U16 = macro(bits { int: ({data[i]} and 0xFF) shift_left 8 })
+        let init: U16 = macro(bits { int: ({crc} xor {hi}) and 0xFFFF })
         per 0..8, init as x: U16 {
-            let shifted: U16 = macro(bits { integer and (shift_left {x} 1) 0xFFFF })
-            if macro(bits { integer and {x} 0x8000 }) != 0 {
-                macro(bits { integer and (xor {shifted} 0x1021) 0xFFFF })
+            let shifted: U16 = macro(bits { int: ({x} shift_left 1) and 0xFFFF })
+            if macro(bits { int: {x} and 0x8000 }) != 0 {
+                macro(bits { int: ({shifted} xor 0x1021) and 0xFFFF })
             } else {
                 shifted
             }
@@ -1308,12 +1308,12 @@ use std/sys
 ref fn crc16_ccitt(ref data: []U8) @no(gc, panic, abort, diverge) -> U16 {
     let n = len(ref data)
     per 0..n as i, 0xFFFF as crc: U16 {
-        let hi: U16 = macro(bits { integer shift_left (and {data[i]} 0xFF) 8 })
-        let init: U16 = macro(bits { integer and (xor {crc} {hi}) 0xFFFF })
+        let hi: U16 = macro(bits { int: ({data[i]} and 0xFF) shift_left 8 })
+        let init: U16 = macro(bits { int: ({crc} xor {hi}) and 0xFFFF })
         per 0..8, init as x: U16 {
-            let shifted: U16 = macro(bits { integer and (shift_left {x} 1) 0xFFFF })
-            if macro(bits { integer and {x} 0x8000 }) != 0 {
-                macro(bits { integer and (xor {shifted} 0x1021) 0xFFFF })
+            let shifted: U16 = macro(bits { int: ({x} shift_left 1) and 0xFFFF })
+            if macro(bits { int: {x} and 0x8000 }) != 0 {
+                macro(bits { int: ({shifted} xor 0x1021) and 0xFFFF })
             } else {
                 shifted
             }
@@ -2149,14 +2149,14 @@ pub fn mix64(a |> U64, b |> U64) -> U64 {
     let s0 = Bits::wrapping_add_u64(buf[0], buf[1])
     let s1 = Bits::wrapping_mul_u64(s0, 0x9E3779B97F4A7C15)
     let c = Bits::count_ones_u64(s1) + Bits::leading_zeros_u64(buf[2]) + Bits::trailing_zeros_u64(buf[3])
-    let x = Bits::wrapping_add_u64(macro(bits { integer xor {s1} {buf[2]} }), c)
+    let x = Bits::wrapping_add_u64(macro(bits { int: {s1} xor {buf[2]} }), c)
     let mut raw: [8]U8 = [per 0..8 as _ -> 0]
     Endian::write_u64_be(mut raw, 0, x)
     Endian::read_u64_be(ref raw, 0)
 }
 
 pub fn signed64_shift(x |> I64) -> I64 {
-    macro(bits { integer shift_right {x} 3 })
+    macro(bits { int: {x} shift_right 3 })
 }
 "#;
     let mut pkg = VirtualPackage::new(Unit::Lib);
@@ -3879,7 +3879,7 @@ fn main() @io -> () {
         let mut fds: []Fd::PollFd = [
             Fd::PollFd.{
                 fd: Fd::raw(ref fd),
-                events: macro(bits { integer or {Fd::POLLIN} {Fd::POLLOUT} }),
+                events: macro(bits { int: {Fd::POLLIN} or {Fd::POLLOUT} }),
                 var revents: 0,
             },
         ]
@@ -3892,7 +3892,7 @@ fn main() @io -> () {
         } else {
             0
         }
-        ready == 1 && revents >= 0 && macro(bits { integer and {revents} {Fd::POLLOUT} }) != 0
+        ready == 1 && revents >= 0 && macro(bits { int: {revents} and {Fd::POLLOUT} }) != 0
     }) {
         Ok(b) -> b
         Err(_) -> false
@@ -4130,7 +4130,7 @@ pub fn read_mmio_demo(base |> U64 |> Sys::Mmio::Aligned<U32>) @io @no(alloc, ctl
 }
 
 pub fn check_aligned_guard(addr |> U64) @io @no(alloc, ctl, block, panic, abort, diverge) -> U32 {
-    let v1 = if macro(bits { integer and {addr} 3 }) == 0 {
+    let v1 = if macro(bits { int: {addr} and 3 }) == 0 {
         Sys::Mmio::read<U32>(addr)
     } else {
         0
@@ -4952,7 +4952,7 @@ sub Check {
         var rem: U32 = n
         var shifted: U62 = bits
         rem /= 10
-        shifted = macro(bits { integer shift_right {shifted} 4 })
+        shifted = macro(bits { int: {shifted} shift_right 4 })
         rem == 123 && shifted == 16
     }
 }

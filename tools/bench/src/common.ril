@@ -190,7 +190,7 @@ pkg mut fn summarize_samples(mut samples: []int) @no(gc) -> SampleStats {
     let min_ms = ns_to_ms(samples[0])
     let max_ms = ns_to_ms(samples[n - 1])
     let mid = n / 2
-    let median_ms = if macro(bits { integer and {n} 1 }) == 1 {
+    let median_ms = if macro(bits { int: {n} and 1 }) == 1 {
         ns_to_ms(samples[mid])
     } else {
         (ns_to_ms(samples[mid - 1]) + ns_to_ms(samples[mid])) / 2.0
@@ -233,7 +233,7 @@ pkg mut fn summarize_samples(mut samples: []int) @no(gc) -> SampleStats {
             _ -> (l, r, cur_d, cur_d)
         }
     }
-    let mad_ms = if macro(bits { integer and {n} 1 }) == 1 {
+    let mad_ms = if macro(bits { int: {n} and 1 }) == 1 {
         cur_dev
     } else {
         (prev_dev + cur_dev) / 2.0

@@ -651,7 +651,7 @@ fn test_ring_with_host_cooperative_in_conc() @io -> () {
 
         let Ok(wfd) = open_path(
             bytes"/tmp/ril_aio_conc_coop.bin",
-            macro(bits { integer or {Fd::O_WRONLY} {Fd::O_CREAT} {Fd::O_TRUNC} }),
+            macro(bits { int: {Fd::O_WRONLY} or {Fd::O_CREAT} or {Fd::O_TRUNC} }),
             0o644,
         ) else { panic("open write failed") }
         defer Fd::close(wfd)
@@ -911,7 +911,7 @@ fn test_piped_child_wait_fd_poll_many_and_host_signal() @io -> () {
             Time::Timeout::Completed(Err(_)) -> panic("wait_fd returned io err")
             Time::Timeout::TimedOut -> panic("wait_fd timed out waiting for child stdout")
         }
-        Test::assert_eq(macro(bits { integer and {rev} {Fd::POLLIN} }) != 0, true)
+        Test::assert_eq(macro(bits { int: {rev} and {Fd::POLLIN} }) != 0, true)
 
         -- Also verify synchronous batch `Fd::poll_many` sees `POLLIN` on `out_fd`.
         let mut pfds: []Fd::PollFd = [
@@ -928,7 +928,7 @@ fn test_piped_child_wait_fd_poll_many_and_host_signal() @io -> () {
         let Some(entry) = pfds?[0] else {
             panic("missing pfds[0]")
         }
-        Test::assert_eq(macro(bits { integer and {entry.revents} {Fd::POLLIN} }) != 0, true)
+        Test::assert_eq(macro(bits { int: {entry.revents} and {Fd::POLLIN} }) != 0, true)
 
         let Ok(mut rbuf) = Sys::Buffer::alloc<U8>(32, 0) else {
             panic("alloc rbuf failed")

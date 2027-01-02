@@ -12,7 +12,7 @@ macro(bits) fn version_word(milliseconds: U64, random: U64) @no(gc) -> U32 {
     milliseconds[0..16] | 7:4 | random[0..12]
 }
 macro(bits) fn feedback(state: U8) -> U8 {
-    xor (state[0..7] | 0:1) 0x07
+    (state[0..7] | 0:1) xor 0x07
 }
 macro(bits) fn sextets(first: U8, second: U8, third: U8)
     -> (0..64, 0..64, 0..64, 0..64) {
@@ -37,11 +37,11 @@ fn main() -> () {
 -- @case nested_and_inline_widths run-pass backend=both
 fn example(header: U8, flag: U8) -> (0..2, 0..8, 0..16) {
     macro(bits {
-        or (and {header} 0xf0) (xor {flag} 1) 8 -> 1 | 3 | 4
+        ({header} and 0xf0) or ({flag} xor 1) or 8 -> 1 | 3 | 4
     })
 }
 fn sliced(first: U8, second: U8, key: U8) -> U8 {
-    macro(bits(first, second, key) { xor (first | second)[4..12] key })
+    macro(bits(first, second, key) { (first | second)[4..12] xor key })
 }
 fn checked(value: int) -> U8 {
     if in(value, 0..16) {
@@ -53,6 +53,45 @@ fn main() -> () {
     assert(sliced(0x12, 0x34, 0x2a) == 9)
     assert(checked(7) == 112)
     assert(macro(bits { 7:4 | 15:4 }) == 127)
+}
+
+-- @case complement_binds_to_one_sized_or_sliced_operand run-pass backend=both
+macro(bits) fn nibbles(byte: U8) -> (0..16, 0..16) {
+    byte[4..8] xor 1 | not byte[0..4] -> 4 | 4
+}
+fn main() -> () {
+    let byte: U8 = 0xa5
+    let mask: U8 = 15
+    assert(nibbles(byte) == (11, 10))
+    assert(macro(bits { not 1:4 }) == 14)
+    assert(macro(bits(byte, mask) { not byte and mask }) == 10)
+    assert(macro(bits(byte, mask) { (not byte) and mask }) == 10)
+    assert(macro(bits(byte, mask) { not (byte and mask) }) == 250)
+    assert(macro(bits { int: not {byte} and {mask} }) == 10)
+    assert(macro(bits { int: {mask} and not {byte} }) == 10)
+    assert(macro(bits { int: not ({byte} and {mask}) }) == -6)
+}
+
+-- @case infix_chains_and_grouped_shifts_preserve_the_selected_domain run-pass backend=both
+macro(bits) fn rotate(byte: U8) -> U8 {
+    (byte shift_left 4) or (byte shift_right 4)
+}
+fn main() -> () {
+    assert(rotate(0x35) == 0x53)
+    assert(macro(bits { 3:4 shift_left 3 }) == 8)
+    assert(macro(bits { int: 3 shift_left 3 }) == 24)
+    assert(macro(bits { (3:4 shift_left 2) shift_left 1 }) == 8)
+    assert(macro(bits { int: (3 shift_left 2) shift_left 1 }) == 24)
+    assert(macro(bits { 15 and 7:4 and 6 }) == 6)
+    assert(macro(bits { int: 1 or 2 or 4 or 8 }) == 15)
+    assert(macro(bits { int: 8 or (5 xor (7 and 3)) }) == 14)
+    assert(macro(bits { int: not {1} xor {2} xor {4} }) == -8)
+    assert(macro(bits { int: ({1} or {2} or {4}) and 3 }) == 3)
+    let high: U8 = 0x12
+    let middle: U8 = 0x34
+    let low: U8 = 0x56
+    assert(macro(bits { {high} | {middle} | {low} }) == 0x123456)
+    assert(macro(bits { {high} xor {middle} xor {low} }) == 0x70)
 }
 
 -- @case strict_bits_evaluate_even_when_discarded run-pass backend=both
@@ -74,25 +113,49 @@ fn main() -> () {
 
 -- @case integer_signed_shift_semantics run-pass backend=both
 fn shift(value: int, count: Nat) -> int {
-    macro(bits { integer shift_right {value} {count} })
+    macro(bits { int: {value} shift_right {count} })
 }
 fn complement(value: U8) -> -256..=-1 {
-    macro(bits { integer not {value} })
+    macro(bits { int: not {value} })
 }
 fn main() -> () {
     assert(shift(-3, 1) == -2)
     assert(complement(255) == -256)
-    assert(macro(bits { integer shift_left 1 100 }) == 1267650600228229401496703205376)
-    assert(macro(bits { integer xor (and 15 7) 1 }) == 6)
+    assert(macro(bits { int: 1 shift_left 100 }) == 1267650600228229401496703205376)
+    assert(macro(bits { int: (15 and 7) xor 1 }) == 6)
 }
 
 -- @case integer_dynamic_shift_requires_proof compile-fail E0361
 fn bad(number: int, count: int) -> int {
-    macro(bits { integer shift_left {number} {count} })
+    macro(bits { int: {number} shift_left {count} })
 }
 
 -- @case integer_rejects_non_integer_inputs compile-fail E0301
-fn invalid(flag: bool) -> int { macro(bits { integer {flag} }) }
+fn invalid(flag: bool) -> int { macro(bits { int: {flag} }) }
+
+-- @case integer_requires_grouping_for_distinct_operators compile-fail E0832
+fn invalid(value: int) -> int { macro(bits { int: {value} shift_right 2 and 7 }) }
+
+-- @case layout_requires_grouping_for_distinct_operators compile-fail E0832
+fn invalid(byte: U8) -> U8 { macro(bits(byte) { byte and 7 xor 3 }) }
+
+-- @case integer_requires_grouping_for_repeated_shifts compile-fail E0832
+fn invalid(value: int) -> int { macro(bits { int: {value} shift_right 2 shift_right 1 }) }
+
+-- @case layout_requires_grouping_for_repeated_shifts compile-fail E0832
+fn invalid(byte: U8) -> U8 { macro(bits(byte) { byte shift_left 2 shift_left 1 }) }
+
+-- @case integer_requires_an_operator_between_inline_inputs compile-fail E0832
+fn invalid(first: int, second: int) -> int { macro(bits { int: {first} {second} }) }
+
+-- @case integer_rejects_binary_prefix compile-fail E0832
+fn invalid(value: int) -> int { macro(bits { int: and {value} 255 }) }
+
+-- @case layout_rejects_binary_prefix compile-fail E0832
+fn invalid(byte: U8) -> U8 { macro(bits(byte) { xor byte 7 }) }
+
+-- @case integer_mode_requires_a_colon compile-fail E0832
+fn invalid(value: int) -> int { macro(bits { int {value} and 255 }) }
 
 -- @case bits_reject_unbalanced_layout_width compile-fail E0832
 fn invalid(value: U8) -> int { macro(bits { {value} -> 1 | 3 | 5 }) }
@@ -101,17 +164,17 @@ fn invalid(value: U8) -> int { macro(bits { {value} -> 1 | 3 | 5 }) }
 fn invalid(value: U8) -> int { macro(bits { {value}:4 }) }
 
 -- @case integer_expressions_preserve_static_operands_and_range_proofs run-pass backend=both
-type Byte = 0..(macro(bits { integer shift_left 1 8 }))
-meta let MASK = macro(bits { integer and 63 15 })
+type Byte = 0..(macro(bits { int: 1 shift_left 8 }))
+meta let MASK = macro(bits { int: 63 and 15 })
 fn mix(value: Byte) -> int {
-    macro(bits { integer and {(macro(bits { integer xor {value} 7 }) + 1)} 255 })
+    macro(bits { int: {macro(bits { int: {value} xor 7 }) + 1} and 255 })
 }
 fn feedback_step(state: U32) -> U32 {
     per 0..8, state as previous {
-        if macro(bits { integer and {previous} 1 }) != 0 {
-            macro(bits { integer xor (shift_right {previous} 1) 0xedb88320 })
+        if macro(bits { int: {previous} and 1 }) != 0 {
+            macro(bits { int: ({previous} shift_right 1) xor 0xedb88320 })
         } else {
-            macro(bits { integer shift_right {previous} 1 })
+            macro(bits { int: {previous} shift_right 1 })
         }
     }
 }
@@ -133,8 +196,12 @@ fn main() -> () {
         first: record(mut trace, 1),
         second: record(mut trace, 2),
         third: record(mut trace, 3),
-    ) { integer xor second first second })
+    ) { int: second xor first xor second })
     assert(trace == [1, 2, 3] && value == 1)
+    let combined = macro(bits {
+        int: {record(mut trace, 4)} xor {record(mut trace, 5)} xor {record(mut trace, 6)}
+    })
+    assert(trace == [1, 2, 3, 4, 5, 6] && combined == 7)
 }
 
 -- @case selected_layout_entries_share_the_same_integer_contract run-pass backend=both
@@ -142,15 +209,15 @@ use std/bit_layout
 use std/bit_layout::(bits as arithmetic)
 
 macro(arithmetic) fn shifted(number: int, count: Nat) -> int {
-    integer shift_right number count
+    int: number shift_right count
 }
 
 fn main() -> () {
     let value: int = -0x10000000000000000000004
     let n: Nat = 2
-    let expected = macro(bits { integer shift_right {value} {n} })
-    assert(macro(BitLayout::bits { integer shift_right {value} {n} }) == expected)
-    assert(macro(arithmetic(value, n) { integer shift_right value n }) == expected)
+    let expected = macro(bits { int: {value} shift_right {n} })
+    assert(macro(BitLayout::bits { int: {value} shift_right {n} }) == expected)
+    assert(macro(arithmetic(value, n) { int: value shift_right n }) == expected)
     assert(shifted(value, n) == expected)
     let byte: U8 = 0x9a
     assert(macro(BitLayout::bits(byte) { byte -> 1 | 3 | 4 }) == (1, 1, 10))
@@ -161,7 +228,7 @@ fn main() -> () {
 -- @file pkg/main.ril
 use pkg/mask::(mask as bits)
 sub Nested {
-    pub fn result() -> int { macro(bits { integer and 13 7 }) }
+    pub fn result() -> int { macro(bits { int: 13 and 7 }) }
 }
 fn main() -> () {
     if macro(bits(123)) != 123 || Nested::result() != 5 { panic("invalid scope") }
@@ -181,6 +248,7 @@ meta {
 use std/bit_layout
 
 pub meta fn combine(view: BitLayout::View) -> BitLayout::Computation {
+    Meta::assert(view.nodes == [BitLayout::Token::Word("xor"), BitLayout::Token::Inputs(0, 3)])
     let operation = BitLayout::Operator::Xor
     BitLayout::Computation::Integer(
         BitLayout::IntegerExpression::ReduceInputs(operation, 0, len(view.inputs)),
@@ -192,7 +260,31 @@ quote fn parity(site: Macro::Call) -> BitLayout::ComputedOutput<{ combine(site.v
 }
 
 fn main() -> () {
-    assert(macro(parity { {1} {2} {4} }) == 7)
+    assert(macro(parity { xor {1} {2} {4} }) == 7)
+}
+
+-- @case a_custom_planner_can_recover_repeated_separators run-pass backend=both
+use std/bit_layout
+use std/bit_layout::Token
+
+pub meta fn inspect(view: BitLayout::View) -> BitLayout::Computation {
+    Meta::assert(view.nodes == [Token::SeparatedInputs("plus", 0, 3)])
+    Meta::assert(BitLayout::individual_inputs(view.nodes) == [
+        Token::Input(0),
+        Token::Word("plus"),
+        Token::Input(1),
+        Token::Word("plus"),
+        Token::Input(2),
+    ])
+    BitLayout::Computation::Integer(
+        BitLayout::IntegerExpression::ReduceInputs(BitLayout::Operator::Or, 0, 3),
+    )
+}
+quote fn flags(site: Macro::Call) -> BitLayout::ComputedOutput<{ inspect(site.view) }> {
+    quote[Macro::layout(inspect(site.view))]
+}
+fn main() -> () {
+    assert(macro(flags { {1} plus {2} plus {4} }) == 7)
 }
 
 -- @case a_reduction_cannot_reference_an_unbound_slot compile-fail E0301

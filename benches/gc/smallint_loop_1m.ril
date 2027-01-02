@@ -3,7 +3,7 @@
 -- Benchmark: SmallInt tight arithmetic loop (1,000,000 iterations).
 fn main() -> () {
     let total = per 0..1000000 as i, 0 as acc {
-        acc + macro(bits { integer and {i} 7 }) - macro(bits { integer and {i} 3 })
+        acc + macro(bits { int: {i} and 7 }) - macro(bits { int: {i} and 3 })
     }
     if !(total > 0) {
         panic("benchmark check failed")

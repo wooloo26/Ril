@@ -2314,7 +2314,7 @@ fn compound_assignment_fixes_do_not_introduce_bit_operators() -> Result<(), Stri
     let source = r"
 pub fn update(value: int, mask: int) -> int {
     var flags = value
-    flags = macro(bits { integer or {flags} {mask} })
+    flags = macro(bits { int: {flags} or {mask} })
     flags = flags + 1
     flags
 }

@@ -9,10 +9,10 @@ use std/endian
 use std/sys
 
 fn crc32_byte(crc: U32, byte: U8) -> U32 {
-    let initial = macro(bits(crc, byte) { xor crc byte:32 })
+    let initial = macro(bits(crc, byte) { crc xor byte:32 })
     per 0..8, initial as previous {
         let (shifted, outgoing) = macro(bits(previous) { 0:1 | previous -> 32 | 1 })
-        if outgoing != 0 { macro(bits(shifted) { xor shifted 0xEDB88320 }) } else { shifted }
+        if outgoing != 0 { macro(bits(shifted) { shifted xor 0xEDB88320 }) } else { shifted }
     }
 }
 

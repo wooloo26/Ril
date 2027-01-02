@@ -408,7 +408,7 @@ pub fn after_where() -> int { 1 }
     // Separate compilation against the published `.rili` (including `where` followed by `after_where`) succeeds!
     let base_bin = base.encode().map_err(|e| e.to_string())?;
     let mut consumer = bin_package(
-        "use dep/lib\nfn main() -> () {\n    let y = Lib::f(3)\n    let _ = macro(bits { integer shift_right 1 {y} })\n    let _ = Lib::after_where()\n}\n",
+        "use dep/lib\nfn main() -> () {\n    let y = Lib::f(3)\n    let _ = macro(bits { int: 1 shift_right {y} })\n    let _ = Lib::after_where()\n}\n",
     );
     consumer.insert("dep/lib.rili".into(), base_bin);
     let checked = Driver.check(&consumer, Stage::Access);
@@ -626,7 +626,7 @@ pub fn outside(x |> Not<0..10>) -> int { x }
 use dep/lib
 fn main() -> () {
     let y = Lib::bounded(5, 2)
-    let _ = macro(bits { integer shift_right 1 {y} })
+    let _ = macro(bits { int: 1 shift_right {y} })
     let _ = Lib::outside(12)
 }
 "#,
@@ -2232,7 +2232,7 @@ fn mapped_tuple_bounds_survive_interface_specialization() -> Result<(), String> 
     check_imported_cases(
         r#"
 pub fn pair(value: U8, meta masks: []U8) -> (per masks as mask -> 0..=mask) {
-    (per masks as mask -> macro(bits { integer and {value} {mask} }))
+    (per masks as mask -> macro(bits { int: {value} and {mask} }))
 }
 "#,
         &[
@@ -2388,9 +2388,9 @@ pub type fn Tags<Source |> Meta::Sum> -> type sum {
     }>
 }
 pub meta fn high(value: int) -> int {
-    macro(bits { integer shift_right {value} 4 })
+    macro(bits { int: {value} shift_right 4 })
 }
-pub fn hidden_body() -> int { macro(bits { integer and 431 31 }) }
+pub fn hidden_body() -> int { macro(bits { int: 431 and 31 }) }
 ",
     );
     let interface = Driver
@@ -2402,7 +2402,7 @@ pub fn hidden_body() -> int { macro(bits { integer and 431 31 }) }
         .ok_or("missing module")?;
     assert!(module.contains("macro(Macro::each"), "{module}");
     assert!(
-        module.contains("macro(bits { integer shift_right {value} 4 })"),
+        module.contains("macro(bits { int: {value} shift_right 4 })"),
         "{module}"
     );
     assert!(!module.contains("macro(members())"), "{module}");

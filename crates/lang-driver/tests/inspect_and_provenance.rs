@@ -1318,7 +1318,7 @@ fn inspect_macro_distinguishes_static_quoted_and_domain_inputs() {
     let source = concat!(
         "quote fn ignore(meta size: int, lazy: quote<int>) -> int { size }\n",
         "fn run() -> int { macro(ignore(9, quote(5))) }\n",
-        "fn low(number: int) -> int { macro(bits(number) { integer and number 7 }) }\n",
+        "fn low(number: int) -> int { macro(bits(number) { int: number and 7 }) }\n",
     );
     let facts = inspect_src(source, Unit::Lib, &InspectQuery::default());
     assert_eq!(facts["ok"], true, "{facts}");

@@ -236,13 +236,13 @@ fn blake2b_sigma(r: 0..12, i: 0..16) -> 0..16 {
 -- lint: allow(too_many_arguments) -- four state indices and two message words follow the G operation
 mut fn blake2b_g(mut v: [16]U64, a: 0..16, b: 0..16, c: 0..16, d: 0..16, x: U64, y: U64) -> () {
     v[a] = Bits::wrapping_add_u64(Bits::wrapping_add_u64(v[a], v[b]), x)
-    v[d] = Bits::rotate_right_u64(macro(bits { integer xor {v[d]} {v[a]} }), 32)
+    v[d] = Bits::rotate_right_u64(macro(bits { int: {v[d]} xor {v[a]} }), 32)
     v[c] = Bits::wrapping_add_u64(v[c], v[d])
-    v[b] = Bits::rotate_right_u64(macro(bits { integer xor {v[b]} {v[c]} }), 24)
+    v[b] = Bits::rotate_right_u64(macro(bits { int: {v[b]} xor {v[c]} }), 24)
     v[a] = Bits::wrapping_add_u64(Bits::wrapping_add_u64(v[a], v[b]), y)
-    v[d] = Bits::rotate_right_u64(macro(bits { integer xor {v[d]} {v[a]} }), 16)
+    v[d] = Bits::rotate_right_u64(macro(bits { int: {v[d]} xor {v[a]} }), 16)
     v[c] = Bits::wrapping_add_u64(v[c], v[d])
-    v[b] = Bits::rotate_right_u64(macro(bits { integer xor {v[b]} {v[c]} }), 63)
+    v[b] = Bits::rotate_right_u64(macro(bits { int: {v[b]} xor {v[c]} }), 63)
 }
 
 -- lint: allow(too_many_arguments) -- split state arrays must keep distinct write access
@@ -265,7 +265,7 @@ mut fn blake2b_compress(
     per 0..8 as i {
         let hi64: U64 = h_hi[i]
         let lo64: U64 = h_lo[i]
-        h[i] = macro(bits { integer or (shift_left {hi64} 32) {lo64} })
+        h[i] = macro(bits { int: ({hi64} shift_left 32) or {lo64} })
     }
     let mut v: [16]U64 = [
         h[0],
@@ -280,10 +280,10 @@ mut fn blake2b_compress(
         blake2b_iv(1),
         blake2b_iv(2),
         blake2b_iv(3),
-        macro(bits { integer xor {blake2b_iv(4)} {t_lo} }),
+        macro(bits { int: {blake2b_iv(4)} xor {t_lo} }),
         blake2b_iv(5),
         if is_last {
-            macro(bits { integer xor {blake2b_iv(6)} 0xFFFFFFFFFFFFFFFF })
+            macro(bits { int: {blake2b_iv(6)} xor 0xFFFFFFFFFFFFFFFF })
         } else {
             blake2b_iv(6)
         },
@@ -300,9 +300,9 @@ mut fn blake2b_compress(
         blake2b_g(mut v, 3, 4, 9, 14, m[blake2b_sigma(r, 14)], m[blake2b_sigma(r, 15)])
     }
     per 0..8 as i {
-        let nh = macro(bits { integer xor {h[i]} {v[i]} {v[i + 8]} })
-        h_lo[i] = macro(bits { integer and {nh} 0xFFFFFFFF })
-        h_hi[i] = macro(bits { integer and (shift_right {nh} 32) 0xFFFFFFFF })
+        let nh = macro(bits { int: {h[i]} xor {v[i]} xor {v[i + 8]} })
+        h_lo[i] = macro(bits { int: {nh} and 0xFFFFFFFF })
+        h_hi[i] = macro(bits { int: ({nh} shift_right 32) and 0xFFFFFFFF })
     }
 }
 
@@ -458,9 +458,9 @@ fn blake2b_create(out_len: 1..=64) -> new Blake2b {
     let mut hi_a: [8]U32 = [per 0..8 -> 0]
     per 0..8 as i {
         let iv = blake2b_iv(i)
-        let w = if i == 0 { macro(bits { integer xor {iv} (or 0x01010000 {out_len}) }) } else { iv }
-        lo_a[i] = macro(bits { integer and {w} 0xFFFFFFFF })
-        hi_a[i] = macro(bits { integer and (shift_right {w} 32) 0xFFFFFFFF })
+        let w = if i == 0 { macro(bits { int: {iv} xor (0x01010000 or {out_len}) }) } else { iv }
+        lo_a[i] = macro(bits { int: {w} and 0xFFFFFFFF })
+        hi_a[i] = macro(bits { int: ({w} shift_right 32) and 0xFFFFFFFF })
     }
     Blake2b::(.{
         var lo0: lo_a[0],
@@ -513,7 +513,7 @@ mut fn blake2b_add_total(mut st: Blake2b, delta: U32) -> U64 {
     st._.total_lo = next_lo
     let hi64: U64 = st._.total_hi
     let lo64: U64 = st._.total_lo
-    macro(bits { integer or (shift_left {hi64} 32) {lo64} })
+    macro(bits { int: ({hi64} shift_left 32) or {lo64} })
 }
 
 mut fn blake2b_update(mut st: Blake2b, ref data: []U8) -> () {
@@ -637,21 +637,21 @@ mut fn h_prime_into(ref seed: []U8, out_len: U32, mut dst: [n]U8) -> () {
 
 -- Argon2 GB mixing function (`a + b + 2 * lo32(a) * lo32(b)` with BLAKE2b rotations).
 fn mul_lo32_x2(a: U64, b: U64) -> U64 {
-    let al: U64 = macro(bits { integer and {a} 0xFFFFFFFF })
-    let bl: U64 = macro(bits { integer and {b} 0xFFFFFFFF })
+    let al: U64 = macro(bits { int: {a} and 0xFFFFFFFF })
+    let bl: U64 = macro(bits { int: {b} and 0xFFFFFFFF })
     let prod = Bits::wrapping_mul_u64(al, bl)
     Bits::wrapping_add_u64(prod, prod)
 }
 
 mut fn argon2_gb(mut v: [16]U64, a: 0..16, b: 0..16, c: 0..16, d: 0..16) -> () {
     v[a] = Bits::wrapping_add_u64(Bits::wrapping_add_u64(v[a], v[b]), mul_lo32_x2(v[a], v[b]))
-    v[d] = Bits::rotate_right_u64(macro(bits { integer xor {v[d]} {v[a]} }), 32)
+    v[d] = Bits::rotate_right_u64(macro(bits { int: {v[d]} xor {v[a]} }), 32)
     v[c] = Bits::wrapping_add_u64(Bits::wrapping_add_u64(v[c], v[d]), mul_lo32_x2(v[c], v[d]))
-    v[b] = Bits::rotate_right_u64(macro(bits { integer xor {v[b]} {v[c]} }), 24)
+    v[b] = Bits::rotate_right_u64(macro(bits { int: {v[b]} xor {v[c]} }), 24)
     v[a] = Bits::wrapping_add_u64(Bits::wrapping_add_u64(v[a], v[b]), mul_lo32_x2(v[a], v[b]))
-    v[d] = Bits::rotate_right_u64(macro(bits { integer xor {v[d]} {v[a]} }), 16)
+    v[d] = Bits::rotate_right_u64(macro(bits { int: {v[d]} xor {v[a]} }), 16)
     v[c] = Bits::wrapping_add_u64(Bits::wrapping_add_u64(v[c], v[d]), mul_lo32_x2(v[c], v[d]))
-    v[b] = Bits::rotate_right_u64(macro(bits { integer xor {v[b]} {v[c]} }), 63)
+    v[b] = Bits::rotate_right_u64(macro(bits { int: {v[b]} xor {v[c]} }), 63)
 }
 
 mut fn permute_p16(mut v: [16]U64) -> () {
@@ -688,7 +688,7 @@ mut fn argon2_compress_in_buf(
         return
     }
     per 0..128 as i {
-        let r = macro(bits { integer xor {mem[x_base + i]} {mem[y_base + i]} })
+        let r = macro(bits { int: {mem[x_base + i]} xor {mem[y_base + i]} })
         mem[work_r + i] = r
         mem[work_z + i] = r
     }
@@ -719,9 +719,9 @@ mut fn argon2_compress_in_buf(
         }
     }
     per 0..128 as i {
-        let val = macro(bits { integer xor {mem[work_z + i]} {mem[work_r + i]} })
+        let val = macro(bits { int: {mem[work_z + i]} xor {mem[work_r + i]} })
         if xor_dst {
-            mem[dst_base + i] = macro(bits { integer xor {mem[dst_base + i]} {val} })
+            mem[dst_base + i] = macro(bits { int: {mem[dst_base + i]} xor {val} })
         } else {
             mem[dst_base + i] = val
         }
@@ -821,15 +821,15 @@ pub mut fn hash_with_ad_into(
     blake2b_update_u32_le(mut h0_st, t_cost)
     blake2b_update_u32_le(mut h0_st, VERSION)
     blake2b_update_u32_le(mut h0_st, 2) -- Argon2id = 2
-    blake2b_update_u32_le(mut h0_st, macro(bits { integer and {len(ref password)} 0xFFFFFFFF }))
+    blake2b_update_u32_le(mut h0_st, macro(bits { int: {len(ref password)} and 0xFFFFFFFF }))
     blake2b_update(mut h0_st, ref password)
-    blake2b_update_u32_le(mut h0_st, macro(bits { integer and {len(ref salt)} 0xFFFFFFFF }))
+    blake2b_update_u32_le(mut h0_st, macro(bits { int: {len(ref salt)} and 0xFFFFFFFF }))
     blake2b_update(mut h0_st, ref salt)
-    blake2b_update_u32_le(mut h0_st, macro(bits { integer and {len(ref secret)} 0xFFFFFFFF }))
+    blake2b_update_u32_le(mut h0_st, macro(bits { int: {len(ref secret)} and 0xFFFFFFFF }))
     blake2b_update(mut h0_st, ref secret)
     blake2b_update_u32_le(
         mut h0_st,
-        macro(bits { integer and {len(ref associated_data)} 0xFFFFFFFF }),
+        macro(bits { int: {len(ref associated_data)} and 0xFFFFFFFF }),
     )
     blake2b_update(mut h0_st, ref associated_data)
     let mut h0_seed: [72]U8 = [per 0..72 -> 0]
@@ -924,8 +924,8 @@ pub mut fn hash_with_ad_into(
                         _ -> 0
                     }
 
-                    let j1: U64 = macro(bits { integer and {pseudo_rand} 0xFFFFFFFF })
-                    let j2: U32 = macro(bits { integer and (shift_right {pseudo_rand} 32) 0xFFFFFFFF })
+                    let j1: U64 = macro(bits { int: {pseudo_rand} and 0xFFFFFFFF })
+                    let j2: U32 = macro(bits { int: ({pseudo_rand} shift_right 32) and 0xFFFFFFFF })
                     let ref_lane: U32 = if pass == 0 && slice == 0 { lane } else { j2 % p }
                     let same_lane = ref_lane == lane
 
@@ -944,15 +944,13 @@ pub mut fn hash_with_ad_into(
                         }
                     }
 
-                    let x_prod: U64 = macro(bits { integer shift_right {Bits::wrapping_mul_u64(j1, j1)} 32 })
+                    let x_prod: U64 = macro(bits { int: {Bits::wrapping_mul_u64(j1, j1)} shift_right 32 })
                     let area64: U64 = ref_area
                     let y_prod: U64 = macro(bits {
-                        integer shift_right
-                            {Bits::wrapping_mul_u64(area64, x_prod)}
-                            32
+                        int: {Bits::wrapping_mul_u64(area64, x_prod)} shift_right 32
                     })
                     let rel_pos: U32 = if ref_area > 0 && y_prod < area64 {
-                        macro(bits { integer and {(area64 - 1 - y_prod)} 0xFFFFFFFF })
+                        macro(bits { int: {(area64 - 1 - y_prod)} and 0xFFFFFFFF })
                     } else {
                         0
                     }
@@ -988,7 +986,7 @@ pub mut fn hash_with_ad_into(
             let lane_u62: U62 = lane
             let idx = (lane_u62 * lane_len + last_col) * 128 + w
             if idx < len(ref mem) {
-                acc = macro(bits { integer xor {acc} {mem[idx]} })
+                acc = macro(bits { int: {acc} xor {mem[idx]} })
             }
         }
         Endian::write_u64_le(mut blk_bytes, w * 8, acc)

@@ -1844,10 +1844,15 @@ fn language_entries() -> Vec<(String, FileKind, Vec<u8>)> {
         ),
         (
             "macro_static_contracts",
-            "fn check(number: int) -> int where macro(bits { integer and {number} 7 }) == 0 { number }\n\
+            "fn check(number: int) -> int where macro(bits { int: {number} and 7 }) == 0 { number }\n\
              type Word<size: int> = [size]U8\n\
-             type Wide = Word<{macro(bits { integer shift_left 1 5 })}>\n\
-             type Byte = 0..(macro(bits { integer shift_left 1 8 }))",
+             type Wide = Word<{macro(bits { int: 1 shift_left 5 })}>\n\
+             type Byte = 0..(macro(bits { int: 1 shift_left 8 }))",
+        ),
+        (
+            "macro_infix_bit_expressions",
+            "macro(bits) fn extract(value: int, offset: Nat) -> int { int: (value shift_right offset) and 255 }\n\
+             fn mask(value: U8, flag: U8) -> U8 { macro { bits(value) { not value[0..8] xor {flag} } } }",
         ),
         (
             "macro_insertions",
@@ -2021,14 +2026,14 @@ fn formatting_preserves_expression_structure_and_control_flow() {
         "fn cmp(a:int,b:int,c:int,d:int) -> bool { a< b && c> -d }",
         "fn f() -> int { outer((select<A, B>)(x, y)) }",
         "fn f() -> bool { outer((a < b), c > (d)) }",
-        "fn f() -> bool { a<b>>1 && a < macro(bits { integer shift_right {b} 1 }) }",
+        "fn f() -> bool { a<b>>1 && a < macro(bits { int: {b} shift_right 1 }) }",
         "fn compare() -> bool { a < b >> 1 }",
         "fn compare() -> bool { a<b>>=1 }",
         "fn read(values: []int, index: Nat) -> int where Len<values>>index { values[index] }",
-        "type Flag = Flags<{ x > 0 }, { macro(bits { integer shift_right 16 1 }) }, { <(x > 0)> }>",
+        "type Flag = Flags<{ x > 0 }, { macro(bits { int: 16 shift_right 1 }) }, { <(x > 0)> }>",
         r"fn f(xs: []int |> All<{ \n: int -> n > 0 }>) -> int { len(xs) }",
         "type Store<n: Nat, cap: Nat = {n + 1}> = [cap]int",
-        "fn masks(a: int, b: int, x: ?int) -> ?int { Some(macro(bits { integer xor {a} {-b} {^x} })) }",
+        "fn masks(a: int, b: int, x: ?int) -> ?int { Some(macro(bits { int: {a} xor {-b} xor {^x} })) }",
         "fn flag(v: ?bool) -> ?bool { Some(!^v) }",
         "fn pipe() -> () { buf |> mut ^write(1) }",
         "fn shared() -> () { buf |> ^mut ^share }",

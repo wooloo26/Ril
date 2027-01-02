@@ -776,7 +776,7 @@ quote fn source_of(value: quote<int>) -> str { quote[value] }",
     #[test]
     fn balanced_domain_trees_retain_exact_input() -> Result<(), String> {
         let text = r##"fn example(value: int) -> int { macro(custom(value, quote(next())) {
-    (xor {value} 4) -- a closing brace } in a comment
+    ({value} xor 4) -- a closing brace } in a comment
     (record .{x: #"literal }"#, y: "{value}"})[0..8]
 }) }"##;
         let source = SourceFile::from_bytes(FileId(1), "macros.ril".into(), text.as_bytes())

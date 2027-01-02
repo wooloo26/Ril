@@ -57,7 +57,7 @@ sub Block {
                 rem -= c255
                 recur()
             }
-            let b: U8 = macro(bits { integer and {rem} 0xFF })
+            let b: U8 = macro(bits { int: {rem} and 0xFF })
             dst[dp] = b
             dp += 1
             leave
@@ -87,7 +87,7 @@ sub Block {
             dp += 1
             dp = ^write_ext_len(mut dst, dp, lit_len - c15)
         } else {
-            let tok: U8 = macro(bits { integer and (shift_left {lit_len} 4) 0xF0 })
+            let tok: U8 = macro(bits { int: ({lit_len} shift_left 4) and 0xF0 })
             dst[dp] = tok
             dp += 1
         }
@@ -195,8 +195,8 @@ sub Block {
             if cap - dp < 2 {
                 return Err(Compress::WireError::BufferTooSmall)
             }
-            let off_lo: U8 = macro(bits { integer and {offset} 0xFF })
-            let off_hi: U8 = macro(bits { integer and (shift_right {offset} 8) 0xFF })
+            let off_lo: U8 = macro(bits { int: {offset} and 0xFF })
+            let off_hi: U8 = macro(bits { int: ({offset} shift_right 8) and 0xFF })
             dst[dp] = off_lo
             dst[dp + 1] = off_hi
             dp += 2
@@ -248,7 +248,7 @@ sub Block {
             let token = src[sp]
             sp += 1
 
-            var lit_len: U62 = macro(bits { integer and (shift_right {token} 4) 0x0F })
+            var lit_len: U62 = macro(bits { int: ({token} shift_right 4) and 0x0F })
             if lit_len == c15 {
                 loop {
                     if sp >= slen {
@@ -291,12 +291,12 @@ sub Block {
             let lo: U62 = src[sp]
             let hi: U62 = src[sp + 1]
             sp += 2
-            let match_off = macro(bits { integer or {lo} (shift_left {hi} 8) })
+            let match_off = macro(bits { int: {lo} or ({hi} shift_left 8) })
             if match_off == 0 || match_off > dp {
                 return Err(Compress::WireError::InvalidOffset)
             }
 
-            let mat_nib: U62 = macro(bits { integer and {token} 0x0F })
+            let mat_nib: U62 = macro(bits { int: {token} and 0x0F })
             var match_len: U62 = mat_nib + LZ4_MIN_MATCH
             if mat_nib == c15 {
                 loop {

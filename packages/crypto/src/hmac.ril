@@ -142,8 +142,8 @@ pub sub HmacSha256 {
         let mut ipad: [64]U8 = [per 0..64 -> 0]
         let mut opad: [64]U8 = [per 0..64 -> 0]
         per 0..64 as i {
-            ipad[i] = macro(bits { integer xor {key_block[i]} 0x36 })
-            opad[i] = macro(bits { integer xor {key_block[i]} 0x5c })
+            ipad[i] = macro(bits { int: {key_block[i]} xor 0x36 })
+            opad[i] = macro(bits { int: {key_block[i]} xor 0x5c })
         }
         let mut ih: [8]U32 = [
             0x6a09e667,
@@ -215,8 +215,8 @@ pub sub HmacSha256 {
         if n == 0 {
             return
         }
-        let n_lo: U32 = macro(bits { integer and {n} 0xFFFFFFFF })
-        let n_hi: U32 = macro(bits { integer and (shift_right {n} 32) 0xFFFFFFFF })
+        let n_lo: U32 = macro(bits { int: {n} and 0xFFFFFFFF })
+        let n_hi: U32 = macro(bits { int: ({n} shift_right 32) and 0xFFFFFFFF })
         let next_lo = Bits::wrapping_add_u32(mac._.total_lo, n_lo)
         let carry: U32 = if next_lo < mac._.total_lo { 1 } else { 0 }
         mac._.total_lo = next_lo
@@ -303,13 +303,13 @@ pub sub HmacSha256 {
             }
         }
         let bit_lo: U32 = Bits::rotate_left_u32(
-            macro(bits { integer and {mac._.total_lo} 0x1FFFFFFF }),
+            macro(bits { int: {mac._.total_lo} and 0x1FFFFFFF }),
             3,
         )
         let bit_hi: U32 = macro(bits {
-            integer or
-                {Bits::rotate_left_u32(macro(bits { integer and {mac._.total_hi} 0x1FFFFFFF }), 3)}
-                (shift_right {mac._.total_lo} 29)
+            int:
+                {Bits::rotate_left_u32(macro(bits { int: {mac._.total_hi} and 0x1FFFFFFF }), 3)} or
+                ({mac._.total_lo} shift_right 29)
         })
         Endian::write_u32_be(mut pad, 56, bit_hi)
         Endian::write_u32_be(mut pad, 60, bit_lo)
@@ -555,8 +555,8 @@ pub sub HmacSha512 {
         let mut ipad: [128]U8 = [per 0..128 -> 0]
         let mut opad: [128]U8 = [per 0..128 -> 0]
         per 0..128 as i {
-            ipad[i] = macro(bits { integer xor {key_block[i]} 0x36 })
-            opad[i] = macro(bits { integer xor {key_block[i]} 0x5c })
+            ipad[i] = macro(bits { int: {key_block[i]} xor 0x36 })
+            opad[i] = macro(bits { int: {key_block[i]} xor 0x5c })
         }
         let mut ilo: [8]U32 = [
             0xf3bcc908,
@@ -667,8 +667,8 @@ pub sub HmacSha512 {
         if n == 0 {
             return
         }
-        let n_lo: U32 = macro(bits { integer and {n} 0xFFFFFFFF })
-        let n_hi: U32 = macro(bits { integer and (shift_right {n} 32) 0xFFFFFFFF })
+        let n_lo: U32 = macro(bits { int: {n} and 0xFFFFFFFF })
+        let n_hi: U32 = macro(bits { int: ({n} shift_right 32) and 0xFFFFFFFF })
         let next_lo = Bits::wrapping_add_u32(mac._.total_lo, n_lo)
         let carry: U32 = if next_lo < mac._.total_lo { 1 } else { 0 }
         mac._.total_lo = next_lo
@@ -764,15 +764,15 @@ pub sub HmacSha512 {
                 pad[i] = 0
             }
         }
-        let hi_bits_lo: U32 = macro(bits { integer shift_right {mac._.total_hi} 29 })
+        let hi_bits_lo: U32 = macro(bits { int: {mac._.total_hi} shift_right 29 })
         let bit_lo: U32 = Bits::rotate_left_u32(
-            macro(bits { integer and {mac._.total_lo} 0x1FFFFFFF }),
+            macro(bits { int: {mac._.total_lo} and 0x1FFFFFFF }),
             3,
         )
         let bit_hi: U32 = macro(bits {
-            integer or
-                {Bits::rotate_left_u32(macro(bits { integer and {mac._.total_hi} 0x1FFFFFFF }), 3)}
-                (shift_right {mac._.total_lo} 29)
+            int:
+                {Bits::rotate_left_u32(macro(bits { int: {mac._.total_hi} and 0x1FFFFFFF }), 3)} or
+                ({mac._.total_lo} shift_right 29)
         })
         Endian::write_u32_be(mut pad, 112, 0)
         Endian::write_u32_be(mut pad, 116, hi_bits_lo)

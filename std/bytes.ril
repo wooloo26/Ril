@@ -189,8 +189,8 @@ pub mut fn encode_hex_into(
     }
     per 0..count as i {
         let byte = src[i]
-        dst[i + i] = hex_digit(macro(bits { integer shift_right {byte} 4 }))
-        dst[i + i + 1] = hex_digit(macro(bits { integer and {byte} 0xF }))
+        dst[i + i] = hex_digit(macro(bits { int: {byte} shift_right 4 }))
+        dst[i + i + 1] = hex_digit(macro(bits { int: {byte} and 0xF }))
     }
     Ok(count + count)
 }

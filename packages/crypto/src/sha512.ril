@@ -97,7 +97,7 @@ fn round_k(i: 0..80) -> U64 {
 }
 
 fn pack_u64(lo: U32, hi: U32) -> U64 {
-    macro(bits { integer or (shift_left {hi} 32) {lo} })
+    macro(bits { int: ({hi} shift_left 32) or {lo} })
 }
 
 pkg mut fn compress_block_arr(mut h_lo: [8]U32, mut h_hi: [8]U32, ref block: []U8, offset: U62)
@@ -121,46 +121,46 @@ pkg mut fn compress_block_arr(mut h_lo: [8]U32, mut h_hi: [8]U32, ref block: []U
         let wt: U64 = if t < 16 {
             w[t]
         } else {
-            let idx: 0..16 = macro(bits { integer and {t} 15 })
-            let w15 = w[macro(bits { integer and {(t - 15)} 15 })]
-            let w2 = w[macro(bits { integer and {(t - 2)} 15 })]
+            let idx: 0..16 = macro(bits { int: {t} and 15 })
+            let w15 = w[macro(bits { int: {(t - 15)} and 15 })]
+            let w2 = w[macro(bits { int: {(t - 2)} and 15 })]
             let s0: U64 = macro(bits {
-                integer xor
-                    {Bits::rotate_right_u64(w15, 1)}
-                    {Bits::rotate_right_u64(w15, 8)}
-                    (shift_right {w15} 7)
+                int:
+                    {Bits::rotate_right_u64(w15, 1)} xor
+                    {Bits::rotate_right_u64(w15, 8)} xor
+                    ({w15} shift_right 7)
             })
             let s1: U64 = macro(bits {
-                integer xor
-                    {Bits::rotate_right_u64(w2, 19)}
-                    {Bits::rotate_right_u64(w2, 61)}
-                    (shift_right {w2} 6)
+                int:
+                    {Bits::rotate_right_u64(w2, 19)} xor
+                    {Bits::rotate_right_u64(w2, 61)} xor
+                    ({w2} shift_right 6)
             })
             let next = Bits::wrapping_add_u64(
                 Bits::wrapping_add_u64(w[idx], s0),
-                Bits::wrapping_add_u64(w[macro(bits { integer and {(t - 7)} 15 })], s1),
+                Bits::wrapping_add_u64(w[macro(bits { int: {(t - 7)} and 15 })], s1),
             )
             w[idx] = next
             next
         }
         let big_s1: U64 = macro(bits {
-            integer xor
-                {Bits::rotate_right_u64(e, 14)}
-                {Bits::rotate_right_u64(e, 18)}
+            int:
+                {Bits::rotate_right_u64(e, 14)} xor
+                {Bits::rotate_right_u64(e, 18)} xor
                 {Bits::rotate_right_u64(e, 41)}
         })
-        let ch: U64 = macro(bits { integer xor (and {e} {f}) (and (xor {e} 0xFFFFFFFFFFFFFFFF) {g}) })
+        let ch: U64 = macro(bits { int: ({e} and {f}) xor (({e} xor 0xFFFFFFFFFFFFFFFF) and {g}) })
         let temp1 = Bits::wrapping_add_u64(
             Bits::wrapping_add_u64(Bits::wrapping_add_u64(hh, big_s1), ch),
             Bits::wrapping_add_u64(round_k(t), wt),
         )
         let big_s0: U64 = macro(bits {
-            integer xor
-                {Bits::rotate_right_u64(a, 28)}
-                {Bits::rotate_right_u64(a, 34)}
+            int:
+                {Bits::rotate_right_u64(a, 28)} xor
+                {Bits::rotate_right_u64(a, 34)} xor
                 {Bits::rotate_right_u64(a, 39)}
         })
-        let maj: U64 = macro(bits { integer xor (and {a} {b}) (and {a} {c}) (and {b} {c}) })
+        let maj: U64 = macro(bits { int: ({a} and {b}) xor ({a} and {c}) xor ({b} and {c}) })
         let temp2 = Bits::wrapping_add_u64(big_s0, maj)
         hh = g
         g = f
@@ -179,22 +179,22 @@ pkg mut fn compress_block_arr(mut h_lo: [8]U32, mut h_hi: [8]U32, ref block: []U
     let r5 = Bits::wrapping_add_u64(pack_u64(h_lo[5], h_hi[5]), f)
     let r6 = Bits::wrapping_add_u64(pack_u64(h_lo[6], h_hi[6]), g)
     let r7 = Bits::wrapping_add_u64(pack_u64(h_lo[7], h_hi[7]), hh)
-    h_lo[0] = macro(bits { integer and {r0} 0xFFFFFFFF })
-    h_hi[0] = macro(bits { integer and (shift_right {r0} 32) 0xFFFFFFFF })
-    h_lo[1] = macro(bits { integer and {r1} 0xFFFFFFFF })
-    h_hi[1] = macro(bits { integer and (shift_right {r1} 32) 0xFFFFFFFF })
-    h_lo[2] = macro(bits { integer and {r2} 0xFFFFFFFF })
-    h_hi[2] = macro(bits { integer and (shift_right {r2} 32) 0xFFFFFFFF })
-    h_lo[3] = macro(bits { integer and {r3} 0xFFFFFFFF })
-    h_hi[3] = macro(bits { integer and (shift_right {r3} 32) 0xFFFFFFFF })
-    h_lo[4] = macro(bits { integer and {r4} 0xFFFFFFFF })
-    h_hi[4] = macro(bits { integer and (shift_right {r4} 32) 0xFFFFFFFF })
-    h_lo[5] = macro(bits { integer and {r5} 0xFFFFFFFF })
-    h_hi[5] = macro(bits { integer and (shift_right {r5} 32) 0xFFFFFFFF })
-    h_lo[6] = macro(bits { integer and {r6} 0xFFFFFFFF })
-    h_hi[6] = macro(bits { integer and (shift_right {r6} 32) 0xFFFFFFFF })
-    h_lo[7] = macro(bits { integer and {r7} 0xFFFFFFFF })
-    h_hi[7] = macro(bits { integer and (shift_right {r7} 32) 0xFFFFFFFF })
+    h_lo[0] = macro(bits { int: {r0} and 0xFFFFFFFF })
+    h_hi[0] = macro(bits { int: ({r0} shift_right 32) and 0xFFFFFFFF })
+    h_lo[1] = macro(bits { int: {r1} and 0xFFFFFFFF })
+    h_hi[1] = macro(bits { int: ({r1} shift_right 32) and 0xFFFFFFFF })
+    h_lo[2] = macro(bits { int: {r2} and 0xFFFFFFFF })
+    h_hi[2] = macro(bits { int: ({r2} shift_right 32) and 0xFFFFFFFF })
+    h_lo[3] = macro(bits { int: {r3} and 0xFFFFFFFF })
+    h_hi[3] = macro(bits { int: ({r3} shift_right 32) and 0xFFFFFFFF })
+    h_lo[4] = macro(bits { int: {r4} and 0xFFFFFFFF })
+    h_hi[4] = macro(bits { int: ({r4} shift_right 32) and 0xFFFFFFFF })
+    h_lo[5] = macro(bits { int: {r5} and 0xFFFFFFFF })
+    h_hi[5] = macro(bits { int: ({r5} shift_right 32) and 0xFFFFFFFF })
+    h_lo[6] = macro(bits { int: {r6} and 0xFFFFFFFF })
+    h_hi[6] = macro(bits { int: ({r6} shift_right 32) and 0xFFFFFFFF })
+    h_lo[7] = macro(bits { int: {r7} and 0xFFFFFFFF })
+    h_hi[7] = macro(bits { int: ({r7} shift_right 32) and 0xFFFFFFFF })
 }
 
 -- Streaming zero-GC SHA-512 hasher state and operations.
@@ -437,8 +437,8 @@ sub State {
         if n == 0 {
             return
         }
-        let n_lo: U32 = macro(bits { integer and {n} 0xFFFFFFFF })
-        let n_hi: U32 = macro(bits { integer and (shift_right {n} 32) 0xFFFFFFFF })
+        let n_lo: U32 = macro(bits { int: {n} and 0xFFFFFFFF })
+        let n_hi: U32 = macro(bits { int: ({n} shift_right 32) and 0xFFFFFFFF })
         let next_lo = Bits::wrapping_add_u32(state._.total_lo, n_lo)
         let carry: U32 = if next_lo < state._.total_lo { 1 } else { 0 }
         state._.total_lo = next_lo
@@ -535,15 +535,15 @@ sub State {
                 pad[i] = 0
             }
         }
-        let hi_bits_lo: U32 = macro(bits { integer shift_right {state._.total_hi} 29 })
+        let hi_bits_lo: U32 = macro(bits { int: {state._.total_hi} shift_right 29 })
         let bit_lo: U32 = Bits::rotate_left_u32(
-            macro(bits { integer and {state._.total_lo} 0x1FFFFFFF }),
+            macro(bits { int: {state._.total_lo} and 0x1FFFFFFF }),
             3,
         )
         let bit_hi: U32 = macro(bits {
-            integer or
-                {Bits::rotate_left_u32(macro(bits { integer and {state._.total_hi} 0x1FFFFFFF }), 3)}
-                (shift_right {state._.total_lo} 29)
+            int:
+                {Bits::rotate_left_u32(macro(bits { int: {state._.total_hi} and 0x1FFFFFFF }), 3)} or
+                ({state._.total_lo} shift_right 29)
         })
         Endian::write_u32_be(mut pad, 112, 0)
         Endian::write_u32_be(mut pad, 116, hi_bits_lo)

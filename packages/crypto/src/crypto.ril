@@ -34,7 +34,7 @@ pub ref fn constant_time_eq(ref a: []U8, ref b: []U8) -> bool {
     }
     var diff: U8 = 0
     per 0..n as i {
-        diff = macro(bits { integer or {diff} (xor {a[i]} {b[i]}) })
+        diff = macro(bits { int: {diff} or ({a[i]} xor {b[i]}) })
     }
     diff == 0
 }

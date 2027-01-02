@@ -296,7 +296,7 @@ mut fn finalize_zip_bytes(
     var cd_size: int = 0
     per records as rec {
         let nlen = len(rec._.name_bytes)
-        let nlen_u16: U16 = macro(bits { integer and {nlen} 0xFFFF })
+        let nlen_u16: U16 = macro(bits { int: {nlen} and 0xFFFF })
         push_u32_le(mut b, SIG_CENTRAL_HDR)
         push_u16_le(mut b, 20)
         push_u16_le(mut b, 20)

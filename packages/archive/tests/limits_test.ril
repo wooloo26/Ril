@@ -3,8 +3,8 @@ use archive
 use archive/tar
 
 -- Each octal field reserves its last byte for NUL.
-meta let MAX_MTIME: int = macro(bits { integer shift_left 1 {(3 * 11)} }) - 1
-meta let MAX_MODE: int = macro(bits { integer shift_left 1 {(3 * 7)} }) - 1
+meta let MAX_MTIME: int = macro(bits { int: 1 shift_left {(3 * 11)} }) - 1
+meta let MAX_MODE: int = macro(bits { int: 1 shift_left {(3 * 7)} }) - 1
 
 meta[Test::Case]
 fn tar_round_trips_all_octal_digits() -> () {

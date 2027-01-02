@@ -32,10 +32,10 @@ meta let BYTE_CHECK = Meta::assert(String::repr(bytes"A\xFF") == #"bytes"A\xff""
 meta let TEXT_CHECK = Meta::assert(String::repr("{{a}}\u{1}") == #""{{a}}\u{1}""#)
 
 -- @case static_arbitrary_precision compile-pass
-meta let BIG = macro(bits { integer shift_left 1 150 })
+meta let BIG = macro(bits { int: 1 shift_left 150 })
 meta(Meta::assert(BIG > 100000000000000000000000000000000))
 meta(Meta::assert(-7 / 3 == -2 && -7 % 3 == -1))
-meta(Meta::assert(macro(bits { integer not 0 }) == -1 && macro(bits { integer shift_right {-8} 2 }) == -2))
+meta(Meta::assert(macro(bits { int: not 0 }) == -1 && macro(bits { int: {-8} shift_right 2 }) == -2))
 
 -- @case static_named_call_and_defaults compile-pass
 meta fn align(n: int, size: int = 16) -> int {
@@ -68,7 +68,7 @@ meta(Meta::assert(false))
 -- ^ E0830
 
 -- @case dynamic_negative_shift compile-fail E0831
-meta fn bad(n: int) -> int { macro(bits { integer shift_left 1 {n} }) }
+meta fn bad(n: int) -> int { macro(bits { int: 1 shift_left {n} }) }
 -- ^ E0831
 meta let _ = bad(-2)
 
@@ -923,7 +923,7 @@ fn main() -> () {
 
 -- @case mapped_tuple_result_specializes_each_slot run-pass
 fn pair(value: U8, meta masks: []U8) -> (per masks as mask -> 0..=mask) {
-    (per masks as mask -> macro(bits { integer and {value} {mask} }))
+    (per masks as mask -> macro(bits { int: {value} and {mask} }))
 }
 
 fn forward(value: U8, meta limits: []U8) -> (per limits as limit -> 0..=limit) {
@@ -931,7 +931,7 @@ fn forward(value: U8, meta limits: []U8) -> (per limits as limit -> 0..=limit) {
 }
 
 fn snapshot(value: U8, meta masks: []U8) -> (per masks as mask -> 0..=mask) {
-    let result = (per masks as mask -> macro(bits { integer and {value} {mask} }))
+    let result = (per masks as mask -> macro(bits { int: {value} and {mask} }))
     result
 }
 
@@ -966,7 +966,7 @@ fn main() -> () {
 
 -- @case mapped_tuple_result_rejects_narrowed_slots compile-fail E0364
 fn pair(value: U8, meta masks: []U8) -> (per masks as mask -> 0..=mask) {
-    (per masks as mask -> macro(bits { integer and {value} {mask} }))
+    (per masks as mask -> macro(bits { int: {value} and {mask} }))
 }
 
 fn reject(value: U8) -> () {
