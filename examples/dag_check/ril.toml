@@ -1,3 +1,0 @@
-[package]
-name = "dag_check"
-entry = "src/main.ril"

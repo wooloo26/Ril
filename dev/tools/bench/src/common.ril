@@ -1,0 +1,445 @@
+-- Shared benchmark statistics, compiler resolution, timed execution, and JSON helpers.
+
+use std/env
+use std/fs
+use std/path
+use std/process
+use std/time
+use cli
+use json
+
+pkg type sum Suite {
+    Gc
+    NoGc
+    All
+}
+
+pkg fn parse_suite(raw: str) -> !<Suite, str> {
+    match raw {
+        "gc" -> Ok(Suite::Gc)
+        "nogc" -> Ok(Suite::NoGc)
+        "all" -> Ok(Suite::All)
+        _ -> Err("invalid --suite '{raw}' (expected gc, nogc, or all)")
+    }
+}
+
+pkg fn suite_name(suite: Suite) -> str {
+    match suite {
+        Suite::Gc -> "gc"
+        Suite::NoGc -> "nogc"
+        Suite::All -> "all"
+    }
+}
+
+pkg fn parse_nonneg_int(p: Cli::Parsed, name: str, default: Nat) -> !<Nat, str> {
+    let n = Cli::option_int(p, name, default) |> ^Result::map_error(Cli::message)
+    if n < 0 {
+        return Err("invalid '--{name}': expected non-negative integer, got {n}")
+    }
+    Ok(n)
+}
+
+pkg fn parse_positive_int(p: Cli::Parsed, name: str, default: 1..) -> !<1.., str> {
+    let n = Cli::option_int(p, name, default) |> ^Result::map_error(Cli::message)
+    if n < 1 {
+        return Err("invalid '--{name}': expected positive integer (>= 1), got {n}")
+    }
+    Ok(n)
+}
+
+pkg fn parse_regression_threshold(p: Cli::Parsed) -> !<?f64, str> {
+    let Some(raw) = Cli::option(p, "fail-on-regression") else {
+        return Ok(None)
+    }
+    let Some(pct) = Float::parse<f64>(raw) else {
+        return Err("invalid number for '--fail-on-regression': '{raw}'")
+    }
+    if pct < 0.0 {
+        return Err("invalid '--fail-on-regression': expected non-negative percentage, got {raw}")
+    }
+    Ok(Some(pct))
+}
+
+pkg fn check_regression(name: str, cur_ms: f64, base_ms: f64, max_pct: f64) -> ?str {
+    if base_ms <= 0.0 || cur_ms <= 0.0 {
+        return None
+    }
+    let pct = ((cur_ms - base_ms) / base_ms) * 100.0
+    if pct > max_pct {
+        let pct_txt = fmt_fixed_safe(pct, 1)
+        let base_txt = fmt_fixed_safe(base_ms, 2)
+        let cur_txt = fmt_fixed_safe(cur_ms, 2)
+        let lim_txt = fmt_fixed_safe(max_pct, 1)
+        Some(
+            "{name}: median regressed +{pct_txt}% ({base_txt}ms -> {cur_txt}ms, limit +{lim_txt}%)"
+        )
+    } else {
+        None
+    }
+}
+
+pkg type nom GcReport(.{
+    allocs: int = 0,
+    gc_cycles: int = 0,
+    minor_cycles: int = 0,
+    gc_pause_ms: f64 = 0.0,
+    gc_max_pause_ms: f64 = 0.0,
+    peak_live: int = 0,
+    peak_slots: int = 0,
+})
+
+pkg type nom SampleStats(.{
+    median_ms: f64,
+    min_ms: f64,
+    max_ms: f64,
+    p95_ms: f64,
+    mean_ms: f64,
+    stddev_ms: f64,
+    mad_ms: f64,
+    cv_pct: f64,
+})
+
+pkg type nom BenchEntry(.{
+    suite: str,
+    stem: str,
+    key: str,
+    path: str,
+})
+
+pkg type nom RilRunConfig(.{
+    ril_bin: str,
+    build_flags: []str,
+    warmup: Nat,
+    runs: 1..,
+    gc_stats: bool,
+})
+
+pkg type nom RilRunMetrics(.{
+    exe: str,
+    compile_ms: f64,
+    bin_kb: f64,
+    stats: SampleStats,
+    gc: ?GcReport,
+})
+
+pkg fn ns_to_ms(ns: int) @no(gc) -> f64 {
+    Int::to_float<f64>(ns) / 1000000.0
+}
+
+pkg fn fmt_fixed_safe(v: f64, decimals: 0..=12) -> str {
+    if Float::is_finite(v) {
+        Float::format_fixed(v, decimals)
+    } else {
+        "NaN"
+    }
+}
+
+-- Parses runtime `RIL_GC_STATS <json>` lines emitted to stderr when `RIL_GC_STATS=1`.
+pkg fn parse_gc_stats(stderr_text: str) -> ?GcReport {
+    per String::lines(stderr_text) as line {
+        if let Some(rest) = String::strip_prefix(line, "RIL_GC_STATS ") &&
+            let Ok(report) = Json::decode<GcReport>(rest) {
+            return Some(report)
+        }
+    }
+    None
+}
+
+-- Loads either `bench compare` (`{"benchmarks": [...]}`) or `bench` (`[...]`) JSON baselines.
+pkg fn load_baseline(path: str) @Fs::Read -> new [str: (f64, f64)] {
+    let mut out: [str: (f64, f64)] = [:]
+    let Ok(text) = Fs::read_text(path) else {
+        return out
+    }
+    let Ok(root) = Json::parse(text) else {
+        return out
+    }
+    let items = Json::as_array(root) ?? Json::get_as<[]Json::Value>(root, "benchmarks") ?? []
+    per items as item {
+        let name = Json::get_as<str>(item, "name") ?? ""
+        let c_ms = Json::get_as<f64>(item, "compile_ms") ?? 0.0
+        let r_med = Json::get_as<f64>(item, "ril_median_ms") ?? 0.0
+        let med = Json::get_as<f64>(item, "median_ms") ?? 0.0
+        let r_ms = match {
+            r_med > 0.0 -> r_med
+            med > 0.0 -> med
+            _ -> Json::get_as<f64>(item, "run_ms") ?? 0.0
+        }
+        if name != "" {
+            out[name] = (c_ms, r_ms)
+        }
+    }
+    out
+}
+
+pkg mut fn summarize_samples(mut samples: []int) @no(gc) -> SampleStats {
+    Array::sort(mut samples)
+    let n = len(ref samples)
+    if n == 0 {
+        return SampleStats::(.{
+            median_ms: 0.0,
+            min_ms: 0.0,
+            max_ms: 0.0,
+            p95_ms: 0.0,
+            mean_ms: 0.0,
+            stddev_ms: 0.0,
+            mad_ms: 0.0,
+            cv_pct: 0.0,
+        })
+    }
+    let min_ms = ns_to_ms(samples[0])
+    let max_ms = ns_to_ms(samples[n - 1])
+    let mid = n / 2
+    let median_ms = if macro(bits { int: {n} and 1 }) == 1 {
+        ns_to_ms(samples[mid])
+    } else {
+        (ns_to_ms(samples[mid - 1]) + ns_to_ms(samples[mid])) / 2.0
+    }
+    -- Exact `floor((n - 1) * 95 / 100)` without intermediate multiplication overflow.
+    let m = n - 1
+    let drop = m / 20 + (if m % 20 > 0 { 1 } else { 0 })
+    let p95_idx = if drop <= m { m - drop } else { 0 }
+    let p95_ms = ns_to_ms(samples[p95_idx])
+    let total_ms = per ref samples as s, 0.0 as acc {
+        acc + ns_to_ms(s)
+    }
+    let mean_ms = total_ms / Int::to_float<f64>(n)
+    let variance = if n > 1 {
+        let sq_sum = per ref samples as s, 0.0 as acc {
+            let d = ns_to_ms(s) - mean_ms
+            acc + d * d
+        }
+        sq_sum / Int::to_float<f64>(n - 1)
+    } else {
+        0.0
+    }
+    let stddev_ms = Math::sqrt(variance)
+    -- `samples` is sorted ascending, so `|s - median|` is V-shaped around `mid`:
+    -- merge outward in O(n) with zero allocations to obtain the `(mid - 1)`-th and `mid`-th deviations.
+    let (.., prev_dev, cur_dev) = per 0..=mid, (mid, mid, 0.0, 0.0) as (l, r, _prev_d, cur_d): (
+        0..=n,
+        0..=n,
+        f64,
+        f64,
+    ) {
+        match {
+            l > 0 && r < n -> {
+                let dl = median_ms - ns_to_ms(samples[l - 1])
+                let dr = ns_to_ms(samples[r]) - median_ms
+                if dl <= dr { (l - 1, r, cur_d, dl) } else { (l, r + 1, cur_d, dr) }
+            }
+            l > 0 -> (l - 1, r, cur_d, median_ms - ns_to_ms(samples[l - 1]))
+            r < n -> (l, r + 1, cur_d, ns_to_ms(samples[r]) - median_ms)
+            _ -> (l, r, cur_d, cur_d)
+        }
+    }
+    let mad_ms = if macro(bits { int: {n} and 1 }) == 1 {
+        cur_dev
+    } else {
+        (prev_dev + cur_dev) / 2.0
+    }
+    let cv_pct = if mean_ms > 0.0 {
+        (stddev_ms / mean_ms) * 100.0
+    } else {
+        0.0
+    }
+    SampleStats::(.{ median_ms, min_ms, max_ms, p95_ms, mean_ms, stddev_ms, mad_ms, cv_pct })
+}
+
+pkg fn run_timed_cmd(
+    program: str,
+    args: []str,
+    warmup: Nat,
+    runs: 1..,
+    label: str,
+) @Time::MonotonicClock @Process::Runner -> !<SampleStats, str> {
+    per 0..warmup {
+        let warm_out = ^Result::map_error(
+            Process::run(Process::Command::(.{ program, args })),
+            Process::message,
+        )
+        if !Process::is_ok(warm_out) {
+            let err_text = Process::stderr_text(warm_out) ?? ""
+            return Err("benchmark {label} failed in warmup (exit {warm_out._.status}): {err_text}")
+        }
+    }
+
+    let mut samples: []int = []
+    per 0..runs {
+        let rt0 = Time::now_ns()
+        let run_out = ^Result::map_error(
+            Process::run(Process::Command::(.{ program, args })),
+            Process::message,
+        )
+        let rt1 = Time::now_ns()
+        if !Process::is_ok(run_out) {
+            let err_text = Process::stderr_text(run_out) ?? ""
+            return Err("benchmark {label} failed (exit {run_out._.status}): {err_text}")
+        }
+        Array::push(mut samples, rt1 - rt0)
+    }
+    Ok(summarize_samples(mut samples))
+}
+
+pkg fn collect_gc_stats(exe: str, label: str) @Process::Runner -> !<?GcReport, str> {
+    let stats_cmd = Process::Command::(.{ program: exe, env: ["RIL_GC_STATS": "1"] })
+    let stats_out = ^Result::map_error(Process::run(stats_cmd), Process::message)
+    if !Process::is_ok(stats_out) {
+        let err_text = Process::stderr_text(stats_out) ?? ""
+        return Err("benchmark {label} failed in gc-stats run: {err_text}")
+    }
+    Ok(parse_gc_stats(Process::stderr_text(stats_out) ?? ""))
+}
+
+pkg fn build_ril_bench(
+    ril_bin: str,
+    build_flags: []str,
+    bench_file: str,
+    exe: str,
+) @Time::MonotonicClock @Process::Runner -> !<f64, str> {
+    let frozen_args: []str = {
+        let mut args: []str = ["build"]
+        Array::extend(mut args, build_flags |> Array::filter(\flag -> flag != ""))
+        Array::push(mut args, bench_file)
+        Array::push(mut args, "-o")
+        Array::push(mut args, exe)
+        args
+    }
+    let t0 = Time::now_ns()
+    let build_out = ^Result::map_error(
+        Process::run(Process::Command::(.{ program: ril_bin, args: frozen_args })),
+        Process::message,
+    )
+    let t1 = Time::now_ns()
+    if !Process::is_ok(build_out) {
+        let err_text = Process::stderr_text(build_out) ?? ""
+        return Err("failed to compile {bench_file}: {err_text}")
+    }
+    Ok(ns_to_ms(t1 - t0))
+}
+
+pkg fn run_ril_entry(
+    cfg: RilRunConfig,
+    exe: str,
+    entry: BenchEntry,
+) @Fs::Read @Time::MonotonicClock @Process::Runner -> !<RilRunMetrics, str> {
+    let flags = build_flags_for_suite(cfg._.build_flags, entry._.suite)
+    let compile_ms = ^build_ril_bench(cfg._.ril_bin, flags, entry._.path, exe)
+    let bin_kb = binary_size_kb(exe)
+    let stats = ^run_timed_cmd(exe, [], cfg._.warmup, cfg._.runs, entry._.key)
+    let gc = if cfg._.gc_stats && entry._.suite != "nogc" {
+        ^collect_gc_stats(exe, entry._.key)
+    } else {
+        None
+    }
+    Ok(RilRunMetrics::(.{ exe, compile_ms, bin_kb, stats, gc }))
+}
+
+pkg fn resolve_compiler(root: str, cli_opt: ?str) @Env::Environment @Fs::Read -> str {
+    if let Some(p) = cli_opt {
+        return p
+    }
+    if let Some(p) = Env::get("RIL_BIN") {
+        return p
+    }
+    let rel = Path::join(root, "target/release/ril")
+    if Fs::exists(rel) {
+        return rel
+    }
+    Path::join(root, "target/debug/ril")
+}
+
+pkg fn build_flags_for_suite(build_flags: []str, suite: str) -> new []str {
+    let mut out = Array::filter(build_flags, \flag -> flag != "")
+    if suite == "nogc" && !Array::contains(ref out, "--no") {
+        Array::push(mut out, "--no")
+        Array::push(mut out, "gc")
+    }
+    out
+}
+
+pkg fn binary_size_kb(exe: str) @Fs::Read -> f64 {
+    match Fs::metadata(exe) {
+        Ok(meta_info) -> Int::to_float<f64>(meta_info._.size) / 1024.0
+        Err(_) -> 0.0
+    }
+}
+
+-- Prefers suite-qualified `"suite/stem"` baseline entries over bare `"stem"`.
+pkg fn lookup_baseline(baseline: [str: (f64, f64)], key: str, stem: str) -> ?(f64, f64) {
+    match baseline?[key] {
+        Some(v) -> Some(v)
+        None -> baseline?[stem]
+    }
+}
+
+fn discover_suite_dir(
+    bench_root: str,
+    suite: str,
+    filter_substr: str,
+    required: bool,
+) @Fs::Read -> new !<[]BenchEntry, str> {
+    let dir = Path::join(bench_root, suite)
+    let entries = match Fs::read_dir(dir) {
+        Ok(xs) -> xs
+        Err(e) ->
+            if required {
+                return Err("cannot read {dir}: {Fs::message(e)}")
+            } else {
+                return Ok([])
+            }
+    }
+    let mut found: [](str, str) = entries
+        |> Array::filter_map(\entry -> {
+            let full = Path::join(dir, entry._.name)
+            let stem_opt = match entry._.kind {
+                Fs::FileKind::File if Path::extension(full) == Some("ril") ->
+                    Some(Path::file_stem(full) ?? entry._.name)
+                Fs::FileKind::Dir if Fs::is_file(Path::join(full, "ril.toml")) -> Some(entry._.name)
+                _ -> None
+            }
+            let Some(stem) = stem_opt else {
+                return None
+            }
+            let key = "{suite}/{stem}"
+            let ok = filter_substr == "" || String::contains(stem, filter_substr) ||
+                String::contains(key, filter_substr)
+            if ok { Some(stem, full) } else { None }
+        })
+    Array::sort_by(mut found, \a, b -> String::compare(a.0, b.0))
+    Ok(
+        [per ref found as (stem, path) -> BenchEntry::(.{
+            suite,
+            stem,
+            key: "{suite}/{stem}",
+            path,
+        })]
+    )
+}
+
+pkg fn discover_benches(
+    root: str,
+    suite: Suite,
+    filter_substr: str,
+) @Fs::Read -> new !<[]BenchEntry, str> {
+    let bench_dir = Path::join(root, "dev/benches")
+    match suite {
+        Suite::Gc -> discover_suite_dir(bench_dir, "gc", filter_substr, true)
+        Suite::NoGc -> discover_suite_dir(bench_dir, "nogc", filter_substr, true)
+        Suite::All -> {
+            let gc_entries = ^discover_suite_dir(bench_dir, "gc", filter_substr, false)
+            let nogc_entries = ^discover_suite_dir(bench_dir, "nogc", filter_substr, false)
+            let mut out: []BenchEntry = []
+            Array::extend(mut out, gc_entries)
+            Array::extend(mut out, nogc_entries)
+            Ok(out)
+        }
+    }
+}
+
+pkg fn write_json_file(path: str, payload: str) @Fs::Write -> !<(), str> {
+    if let Some(parent) = Path::parent(path) && parent != "" && parent != "." {
+        ^Result::map_error(Fs::create_dir_all(parent), Fs::message)
+    }
+    Result::map_error(Fs::write_text(path, "{payload}\n"), Fs::message)
+}

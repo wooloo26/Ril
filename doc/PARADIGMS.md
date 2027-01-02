@@ -1,6 +1,6 @@
 # Ril Guide and Paradigms
 
-A concise, code-first guide to Ril's mental model, core syntax, state paradigms, and `@no(gc)` systems model. See [LIBRARIES.md](LIBRARIES.md) for library conventions, `ril doc std` for live standard-library APIs, and `ril --help` (`ril help manifest`, `ril help targets`) for CLI, `ril.toml`, and target reference.
+A concise, code-first guide to Ril's mental model, core syntax, state paradigms, and `@no(gc)` systems model. See [std/README.md](../std/README.md) and [pkgs/README.md](../pkgs/README.md) for library conventions, `ril doc std` for live standard-library APIs, and `ril --help` (`ril help manifest`, `ril help targets`) for CLI, `ril.toml`, and target reference.
 
 ---
 
@@ -340,7 +340,7 @@ fn concurrency_demo() -> int {
 
 ## 5. Fast stdlib lookup & workflow
 
-The embedded modules follow the [library design rules](LIBRARIES.md). Query live APIs directly from the toolchain rather than memorizing module lists:
+The embedded modules follow the [library design rules](../std/README.md). Query live APIs directly from the toolchain rather than memorizing module lists:
 
 ```sh
 ril doc std                              # overview of all stdlib modules

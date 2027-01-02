@@ -164,12 +164,12 @@ fn lsp_real_workspace_cross_file_and_stdlib_definition() -> Result<(), String> {
         .join("../..")
         .canonicalize()
         .map_err(|e| e.to_string())?;
-    let main_path = repo_root.join("examples/hello/src/main.ril");
+    let main_path = repo_root.join("dev/tools/doc_check/src/runner.ril");
     let main_text = std::fs::read_to_string(&main_path).map_err(|e| e.to_string())?;
     let root_uri = format!("file://{}", repo_root.display());
     let main_uri = format!("file://{}", main_path.display());
 
-    // Find exact 0-based (line, col) of `Calc::square` and `Array::at` and `Array::map`.
+    // Find exact 0-based (line, col) of `Toml::parse`, `Array::push`, and `Array::extend`.
     let locate = |needle: &str| -> Result<(usize, usize), String> {
         for (line_idx, line) in main_text.lines().enumerate() {
             if let Some(col) = line.find(needle) {
@@ -177,12 +177,12 @@ fn lsp_real_workspace_cross_file_and_stdlib_definition() -> Result<(), String> {
             }
         }
         Err(format!(
-            "needle {needle:?} not found in examples/hello/src/main.ril"
+            "needle {needle:?} not found in dev/tools/doc_check/src/runner.ril"
         ))
     };
-    let (sq_line, sq_col) = locate("Calc::square")?;
+    let (sq_line, sq_col) = locate("Toml::parse")?;
     let (at_line, at_col) = locate("Array::push")?;
-    let (map_line, map_col) = locate("Array::map")?;
+    let (map_line, map_col) = locate("Array::extend")?;
 
     let mut input = Vec::new();
     input.extend(frame_lsp(&json!({
@@ -256,15 +256,15 @@ fn lsp_real_workspace_cross_file_and_stdlib_definition() -> Result<(), String> {
         "expected zero compiler errors on example: {compiler_errors:?}"
     );
 
-    // 2. Cross-file Go-To-Definition jumps to examples/hello/src/math.ril
+    // 2. Cross-file Go-To-Definition jumps to dev/tools/doc_check/src/toml.ril
     let math_uri = frames
         .get(2)
         .and_then(|v| v.pointer("/result/uri"))
         .and_then(Value::as_str)
         .ok_or("missing cross-file definition uri")?;
     assert!(
-        math_uri.ends_with("examples/hello/src/math.ril"),
-        "expected definition in math.ril, got {math_uri}"
+        math_uri.ends_with("dev/tools/doc_check/src/toml.ril"),
+        "expected definition in toml.ril, got {math_uri}"
     );
 
     // 3. Stdlib Go-To-Definition jumps directly into std/array.ril!
@@ -278,13 +278,13 @@ fn lsp_real_workspace_cross_file_and_stdlib_definition() -> Result<(), String> {
         "expected definition in std/array.ril, got {std_uri}"
     );
 
-    // 4. Hover on Array::map displays its signature from std/array.ril
+    // 4. Hover on Array::extend displays its signature from std/array.ril
     let hover = frames
         .get(4)
         .and_then(|v| v.pointer("/result/contents/value"))
         .and_then(Value::as_str)
-        .ok_or("missing Array::map hover")?;
-    assert!(hover.contains("fn map"), "unexpected hover: {hover}");
+        .ok_or("missing Array::extend hover")?;
+    assert!(hover.contains("fn extend"), "unexpected hover: {hover}");
     Ok(())
 }
 

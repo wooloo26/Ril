@@ -167,6 +167,6 @@ pub fn simulated_pair() -> (str, int) {
 Ril compiles to Cranelift native JIT/AOT (`x86_64`, `aarch64`, `riscv64`, `s390x`), strict C11 (including `--freestanding` 32-bit MCUs, static libraries, and `cdylib`s), JS ESM (Node/browser + `.d.ts`), and Python 3 (+ `.pyi`).
 
 - **Guide & paradigms**: [doc/PARADIGMS.md](doc/PARADIGMS.md)
-- **Library design rules**: [doc/LIBRARIES.md](doc/LIBRARIES.md)
+- **Standard library & packages**: [std/README.md](std/README.md), [pkgs/README.md](pkgs/README.md)
 - **CLI, manifest & targets**: `ril --help`, `ril help manifest`, `ril help targets`
 - **Live API lookup & checks**: `ril doc std`, `ril doc std/array --signatures-only`, `ril doc std --no gc`, `ril check --with-lint`

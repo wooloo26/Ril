@@ -1,3 +1,0 @@
-[package]
-name = "hello"
-entry = "src/main.ril"

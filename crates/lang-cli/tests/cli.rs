@@ -196,10 +196,22 @@ fn cli_fmt_check_std_examples_run_hello_and_spawn_lsp() {
 
     let repo_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let std_dir = repo_root.join("std");
-    let examples_dir = repo_root.join("examples");
-    let hello_dir = examples_dir.join("hello");
+    let hello_tmp = tempfile::tempdir().unwrap();
+    let hello_dir = hello_tmp.path().join("hello");
+    fs::create_dir_all(hello_dir.join("src")).unwrap();
+    fs::write(hello_dir.join("ril.toml"), "[package]\nname = \"hello\"\n").unwrap();
+    fs::write(
+        hello_dir.join("src/math.ril"),
+        "pub fn square(n: int) -> int {\n    n * n\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        hello_dir.join("src/main.ril"),
+        "use std/io\nuse pkg/math as Calc\n\nfn main() @io -> () {\n    with Io::host()\n    let mut xs: []int = [1, 2]\n    Array::push(mut xs, Calc::square(3))\n    let ys = Array::map(ref xs, \\n -> n + 1)\n    let _ = ys\n    Io::println(\"hello-ok\")\n}\n",
+    )
+    .unwrap();
 
-    // 1. Verify `ril fmt --check` passes on `examples/hello` (full std/ + examples/ coverage lives in `fmt_corpus`)
+    // 1. Verify `ril fmt --check` passes on a clean multi-module package.
     let fmt_check = Command::new(ril_bin())
         .args(["fmt", "--check"])
         .arg(&hello_dir)
@@ -258,7 +270,7 @@ fn cli_fmt_check_std_examples_run_hello_and_spawn_lsp() {
     );
     let _ = &std_dir;
 
-    // 2. Run multi-module `examples/hello` package via `ril run`
+    // 2. Run multi-module package via `ril run`
     let run_hello = Command::new(ril_bin())
         .arg("run")
         .arg(&hello_dir)
@@ -266,7 +278,7 @@ fn cli_fmt_check_std_examples_run_hello_and_spawn_lsp() {
         .unwrap();
     assert!(
         run_hello.status.success(),
-        "ril run examples/hello failed:\n{}",
+        "ril run hello failed:\n{}",
         String::from_utf8_lossy(&run_hello.stderr)
     );
     assert_eq!(String::from_utf8_lossy(&run_hello.stdout), "hello-ok\n");
@@ -468,12 +480,12 @@ fn cli_lint_config_targets_cli_order_and_missing_path_errors() {
     );
     let fix_ok = Command::new(ril_bin())
         .args(["fix", "--check"])
-        .arg(repo_root.join("examples/hello"))
+        .arg(repo_root.join("dev/tools/commit_msg"))
         .output()
         .unwrap();
     assert!(
         fix_ok.status.success(),
-        "ril fix --check examples/hello failed:\n{}",
+        "ril fix --check dev/tools/commit_msg failed:\n{}",
         String::from_utf8_lossy(&fix_ok.stderr)
     );
 }

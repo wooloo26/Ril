@@ -1,0 +1,213 @@
+-- Unit tests for `doc_check` Markdown, inline scanning, EBNF, and TOML validation.
+
+use std/env
+use std/fs
+use std/io
+use std/test::(Case, assert_contains, assert_eq, expect_err, expect_some)
+use pkg/diag
+use pkg/ebnf
+use pkg/markdown
+use pkg/markdown_inline
+use pkg/runner
+use pkg/toml
+
+meta[Case]
+fn markdown_parses_headings_anchors_and_code_blocks() -> () {
+    let src = String::join(
+        [
+            "# Top Heading",
+            "",
+            "See [Grammar](#grammar-rules) for syntax.",
+            "",
+            "## Grammar Rules",
+            "",
+            "### See [`foo` *bar*](https://example.com)",
+            "",
+            "```ebnf",
+            "Expr = Ident ;",
+            "```",
+        ],
+        "\n",
+    )
+    let doc = Markdown::parse_document("doc/sample.md", src)
+    assert_eq(len(doc._.diagnostics), 0)
+    assert_eq(in("top-heading", doc._.anchors), true)
+    assert_eq(in("grammar-rules", doc._.anchors), true)
+    assert_eq(in("see-foo-bar", doc._.anchors), true)
+    assert_eq(len(doc._.blocks), 1)
+    assert_eq(len(doc._.links), 2)
+}
+
+meta[Case]
+fn markdown_reports_md001_to_md004_and_inline_edge_cases() -> () {
+    -- MD001 (heading jump), MD003 (missing fence lang), MD002 (unclosed fence).
+    let bad_md = String::join(
+        [
+            "# One",
+            "### Skipped",
+            "```",
+            "unclosed",
+        ],
+        "\n",
+    )
+    let bad_doc = Markdown::parse_document("/doc/bad.md", bad_md)
+    assert_eq(Array::any(bad_doc._.diagnostics, \d -> d._.code == "MD001"), true)
+    assert_eq(Array::any(bad_doc._.diagnostics, \d -> d._.code == "MD002"), true)
+    assert_eq(Array::any(bad_doc._.diagnostics, \d -> d._.code == "MD003"), true)
+
+    -- UTF-8 multi-byte percent-decoding and HTML anchor attribute boundaries.
+    assert_eq(MarkdownInline::percent_decode("%E4%B8%AD%E6%96%87"), "中文")
+    let mut anchors = Set::create<str>()
+    MarkdownInline::scan_html_anchors(
+        "valid=\"nope\" filename=\"nope\" <a id=\"ok\" name=\"sec\"> id=\"e\"",
+        mut anchors,
+    )
+    assert_eq(in("nope", ref anchors), false)
+    assert_eq(in("ok", ref anchors), true)
+    assert_eq(in("sec", ref anchors), true)
+    assert_eq(in("e", ref anchors), true)
+
+    -- MD004 missing file & missing anchor.
+    let link_src = "[ok](#top) [bad-file](missing.md) [bad-frag](#missing)\n# Top\n"
+    let link_doc = Markdown::parse_document("/doc/a.md", link_src)
+    let docs: [str: Markdown::Document] = ["/doc/a.md": link_doc]
+    let (_, link_diags) = {
+        with Fs::memory(["/doc/a.md": String::encode_utf8(link_src)]) as ref _mem
+        Diag::collect(\-> Markdown::check_links(docs, "/doc"))
+    }
+    assert_eq(len(link_diags), 2)
+    assert_eq(Array::all(link_diags, \d -> d._.code == "MD004"), true)
+}
+
+meta[Case]
+fn ebnf_accepts_valid_grammar_and_detects_duplicates_without_overwriting() -> () {
+    let good = String::join(
+        [
+            "```ebnf",
+            "Program ::= Item",
+            "Item    ::= Ident",
+            "```",
+        ],
+        "\n",
+    )
+    let good_doc = Markdown::parse_document("good.md", good)
+    let externals = Set::from_array(["Ident"])
+    let notation = Set::create<str>()
+    let roots = Set::from_array(["Program"])
+    let (_, good_diags) = Diag::collect(
+        \-> Ebnf::check_grammar(good_doc._.blocks, externals, notation, roots)
+    )
+    assert_eq(len(good_diags), 0)
+
+    -- Duplicate `Program` emits EBNF002 while keeping the first definition's edges/refs.
+    let bad = String::join(
+        [
+            "```ebnf",
+            "Program ::= MissingRule",
+            "Program ::= Ident",
+            "Orphan  ::= Ident",
+            "```",
+        ],
+        "\n",
+    )
+    let bad_doc = Markdown::parse_document("bad.md", bad)
+    let (_, bad_diags) = Diag::collect(
+        \-> Ebnf::check_grammar(bad_doc._.blocks, externals, notation, roots)
+    )
+    assert_eq(Array::any(bad_diags, \d -> d._.code == "EBNF002"), true)
+    assert_eq(Array::any(bad_diags, \d -> d._.code == "EBNF003"), true)
+    assert_eq(Array::any(bad_diags, \d -> d._.code == "EBNF004"), true)
+}
+
+meta[Case]
+fn toml_tables_arrays_and_errors() -> !<(), str> {
+    let src = String::join(
+        [
+            "# Comment line",
+            "roots = [\"SourceFile\", \"LineComment\"]",
+            "",
+            "[tool.doc_check]",
+            "files = [\"a.md\", \"b.md\",]",
+            "",
+            "[tool.doc_check.externals]",
+            "EOF = 'end of source'",
+        ],
+        "\n",
+    )
+    let t = ^Toml::parse(src)
+    assert_eq(Toml::get_str_array(t, "roots"), Some(["SourceFile", "LineComment"]))
+    let tool = expect_some(Toml::get_table(t, "tool"))
+    let dc = expect_some(Toml::get_table(tool, "doc_check"))
+    assert_eq(Toml::get_str_array(dc, "files"), Some(["a.md", "b.md"]))
+    let exts = expect_some(Toml::get_table(dc, "externals"))
+    assert_eq(Map::keys(exts), ["EOF"])
+
+    let _ = expect_err(Toml::parse("bad = [\"a\", \"b\""))
+    Ok()
+}
+
+meta[Case]
+fn runner_cli_validates_in_memory_repo_without_io() -> () {
+    let cfg = String::join(
+        [
+            "roots = [\"Program\"]",
+            "[externals]",
+            "Ident = 'lexer token'",
+        ],
+        "\n",
+    )
+    let ok_spec = String::join(
+        [
+            "# Spec",
+            "",
+            "See [Grammar](#grammar).",
+            "",
+            "## Grammar",
+            "",
+            "```ebnf",
+            "Program ::= Ident",
+            "```",
+        ],
+        "\n",
+    )
+    let ok_files: [str: bytes] = [
+        "/repo/dev/tools/doc_check/doc_check.toml": String::encode_utf8(cfg),
+        "/repo/doc/SPEC.md": String::encode_utf8(ok_spec),
+    ]
+    let (ok_code, ok_out) = {
+        with Fs::memory(ok_files) as ref _mem
+        with Env::fake(Env::FakeConfig::(.{ cwd: "/repo" }))
+        with Io::capture(bytes"") as ref cap
+        let code = Runner::run_cli(["--root", "/repo"])
+        (code, Io::Capture::finish(ref cap))
+    }
+    assert_eq(ok_code, 0)
+    assert_eq(ok_out._.stderr, "")
+    assert_contains(ok_out._.stdout, "1 Markdown files and 1 EBNF blocks; 0 errors.")
+
+    let bad_spec = "# Spec\n\n[broken](missing.md)\n\n```ebnf\nProgram ::= Missing\n```\n"
+    let bad_files: [str: bytes] = [
+        "/repo/dev/tools/doc_check/doc_check.toml": String::encode_utf8(cfg),
+        "/repo/doc/SPEC.md": String::encode_utf8(bad_spec),
+    ]
+    let (bad_code, bad_out) = {
+        with Fs::memory(bad_files) as ref _mem
+        with Env::fake(Env::FakeConfig::(.{ cwd: "/repo" }))
+        with Io::capture(bytes"") as ref cap
+        let code = Runner::run_cli(["--root", "/repo"])
+        (code, Io::Capture::finish(ref cap))
+    }
+    assert_eq(bad_code, 1)
+    assert_contains(bad_out._.stdout, "MD004")
+    assert_contains(bad_out._.stdout, "EBNF003")
+
+    let (help_code, help_out) = {
+        with Fs::memory([:]) as ref _mem
+        with Env::fake(Env::FakeConfig::(.{ cwd: "/" }))
+        with Io::capture(bytes"") as ref cap
+        let code = Runner::run_cli(["--help"])
+        (code, Io::Capture::finish(ref cap))
+    }
+    assert_eq(help_code, 0)
+    assert_contains(help_out._.stdout, "Usage: doc_check")
+}

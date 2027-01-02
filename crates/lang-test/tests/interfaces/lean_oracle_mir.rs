@@ -641,10 +641,10 @@ fn corpus_mir_programs_agree_with_lean_stack_escape_oracle_batch() {
 
     let mut corpus: Vec<(String, VirtualPackage)> = Vec::new();
 
-    // 1. All standalone benchmarks under `benches/nogc` and `benches/gc`.
+    // 1. All standalone benchmarks under `dev/benches/nogc` and `dev/benches/gc`.
     for (dir_rel, no_prof) in [
-        ("benches/nogc", NoProfile::NOGC),
-        ("benches/gc", NoProfile::NONE),
+        ("dev/benches/nogc", NoProfile::NOGC),
+        ("dev/benches/gc", NoProfile::NONE),
     ] {
         let dir = root.join(dir_rel);
         if let Ok(rd) = fs::read_dir(&dir) {
@@ -669,11 +669,11 @@ fn corpus_mir_programs_agree_with_lean_stack_escape_oracle_batch() {
         }
     }
 
-    // 2. Showcase examples loaded as full packages.
-    for ex_rel in ["examples/hello", "examples/json_meta", "examples/dag_check"] {
-        let ex_dir = root.join(ex_rel);
-        if let Ok(pkg) = lang_driver::load_package(&ex_dir, Unit::Bin) {
-            corpus.push((ex_rel.to_owned(), pkg));
+    // 2. Repository tools loaded as full packages.
+    for tool_rel in ["dev/tools/commit_msg", "dev/tools/doc_check"] {
+        let tool_dir = root.join(tool_rel);
+        if let Ok(pkg) = lang_driver::load_package(&tool_dir, Unit::Bin) {
+            corpus.push((tool_rel.to_owned(), pkg));
         }
     }
 

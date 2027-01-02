@@ -141,5 +141,5 @@ jobs:
           tool: just,nextest
       - uses: leanprover/lean-action@v1
         with:
-          lake-package-directory: formal
+          lake-package-directory: dev/formal
       - run: just formal-verify

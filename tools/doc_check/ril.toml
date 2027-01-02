@@ -1,6 +1,0 @@
-[package]
-name = "doc_check"
-entry = "src/main.ril"
-
-[dependencies]
-cli = { path = "../../packages/cli" }

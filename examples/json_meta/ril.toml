@@ -1,6 +1,0 @@
-[package]
-name = "json_meta"
-entry = "src/main.ril"
-
-[dependencies]
-json = { path = "../../packages/json" }

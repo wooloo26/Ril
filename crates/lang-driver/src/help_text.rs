@@ -169,7 +169,7 @@ Discovery layout:
 Examples:
   ril test .                          Run `meta[Test::Case]` tests in the current package
   ril test --doc std                  Run embedded standard-library doc tests
-  ril test packages/json --backend all
+  ril test pkgs/cbor --backend all
                                       Run package tests across JIT, AOT, C11, JS, and Python
   ril test . --filter parse --gc-stress
                                       Run matching tests under GC stress mode";

@@ -2,27 +2,28 @@
 
 ## Project overview
 
-Ril is a statically typed, expression-oriented language with static access modes, linear cleanup, one-shot algebraic effects, compile-time `meta`/`quote`/`type` layers, and uncolored mixing of GC and `@no(gc)` code. The `ril` toolchain targets Cranelift JIT/AOT, strict C11, JS ESM, and Python 3, paired with Lean 4 proofs (`formal/`).
+Ril is a statically typed, expression-oriented language with static access modes, linear cleanup, one-shot algebraic effects, compile-time `meta`/`quote`/`type` layers, and uncolored mixing of GC and `@no(gc)` code. The `ril` toolchain targets Cranelift JIT/AOT, strict C11, JS ESM, and Python 3, paired with Lean 4 proofs (`dev/formal/`).
 
 ## Repository rules
 
 - **Git workflow**: Work directly on `main` and commit there. Never create or switch branches unless asked.
-- **Commit messages** (`tools/commit_msg`): First non-blank, non-comment line starts with uppercase ASCII `A`–`Z`; **no line** before the Git scissors line may contain a colon `:`.
+- **Commit messages** (`dev/tools/commit_msg`): First non-blank, non-comment line starts with uppercase ASCII `A`–`Z`; **no line** before the Git scissors line may contain a colon `:`.
 - **Pre-1.0 / no legacy compatibility**: Never add backward-compatibility shims, legacy deserialization fallbacks, migration error messages ("has been removed", "formerly", "legacy"), or version-bump ceremonies. State directly what Ril is today.
 
 ## AI quick workflow
 
 - **API lookup**: After editing the compiler or embedded standard library, use `just _run-ril` to select a fresh binary. Run `ril doc std`, `ril doc std/<mod> --signatures-only`, `ril doc std --search <q>`, or `ril doc std/<mod> --no gc` instead of reading `std/*.ril` files directly.
 - **Fast edit-check loop**: Run `ril check --with-lint <target>` (batched multi-stage errors + lints + fix hints in one command) and `ril fix <target>` (auto-fixes call modes, `fn` prefixes, imports, and safe lints, and prints remaining errors). Use `...` expression holes to verify signatures and scopes before filling complex bodies.
-- **Range proofs**: Preserve the documented input domain. Derive bounds from lengths, widths or validated types. For a failed proof, isolate the missing fact and test the boundary. Never invent a cap, fallback, assertion or panic to satisfy the checker. Propagate real failures with `!<T, Error>` and test the error path. See [library bounds](doc/LIBRARIES.md#bounds-and-allocation).
-- **Verification gates**: `just ci-fast` (fast inner loop), `just doc-check`, `just verify-lang` (examples, doctests, doc snippet sync), `just test-suites`, `just runtime-checks`, and `just formal-verify` (when changing access/Horn semantics).
+- **Range proofs**: Preserve the documented input domain. Derive bounds from lengths, widths or validated types. For a failed proof, isolate the missing fact and test the boundary. Never invent a cap, fallback, assertion or panic to satisfy the checker. Propagate real failures with `!<T, Error>` and test the error path. See [library bounds](std/README.md#bounds-and-allocation).
+- **Verification gates**: `just ci-fast` (fast inner loop), `just doc-check`, `just verify-lang` (doctests, doc snippet sync), `just test-suites`, `just runtime-checks`, and `just formal-verify` (when changing access/Horn semantics).
 
 ## Repository structure
 
-- `doc/` — [`PARADIGMS.md`](doc/PARADIGMS.md) (language guide, mental model, cheat sheet, paradigms), [`LIBRARIES.md`](doc/LIBRARIES.md) (design rules for the standard library and official packages). Run `ril --help`, `ril help manifest`, and `ril help targets` for CLI, `ril.toml`, target, and FFI reference.
-- `std/` — embedded stdlib modules (`ril doc std`) + `std/tests/`.
+- `doc/` — [`PARADIGMS.md`](doc/PARADIGMS.md) (language guide, mental model, cheat sheet, paradigms). Run `ril --help`, `ril help manifest`, and `ril help targets` for CLI, `ril.toml`, target, and FFI reference.
+- `std/` — embedded stdlib modules (`ril doc std`, design rules in [`std/README.md`](std/README.md)) + `std/tests/`.
+- `pkgs/` — official libraries (layout & FFI rules in [`pkgs/README.md`](pkgs/README.md)).
 - `crates/` — 21 crates: `lang-source` → `lang-abi` → `lang-std-embed` → `lang-syntax` → `lang-hir` → `lang-solver` → `lang-ty` → `lang-access` → `lang-mir` → backends (`native`, `c`, `js`, `py`) & runtimes (`rt-core`, `rt`) → tooling (`session`, `lint`, `driver`, `lsp`, `cli`, `test`).
-- `compiler/` (self-hosted frontend), `packages/` (official libraries), `tests/` (`.ril` suites), `examples/`, `formal/` (Lean 4 proofs), `tools/`, `fuzz/`, `benches/`.
+- `compiler/` (self-hosted frontend), `tests/` (`.ril` suites), `fuzz/`, `dev/` (`tools/`, `benches/`, `formal/`).
 
 ## Ril is not Rust
 

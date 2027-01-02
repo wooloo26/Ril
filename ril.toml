@@ -2,7 +2,7 @@
 # Shared by `ril lint`, `ril fmt`, `ril fix`, and `ril check`.
 
 [targets]
-paths = ["std", "packages", "examples", "tools", "compiler", "benches"]
+paths = ["std", "pkgs", "dev/tools", "compiler", "dev/benches"]
 
 # Review range changes at the point of use in this repository.
 [lint]

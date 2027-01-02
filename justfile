@@ -87,11 +87,11 @@ _build-tool name: _ensure-compiler
         fi
     fi
     bin="{{tools_dir}}/$1"
-    if [ ! -x "$bin" ] || [ "$ril_bin" -nt "$bin" ] || [ -n "$(find "tools/$1" packages -type f -newer "$bin" -print -quit)" ]; then
+    if [ ! -x "$bin" ] || [ "$ril_bin" -nt "$bin" ] || [ -n "$(find "dev/tools/$1" pkgs -type f -newer "$bin" -print -quit)" ]; then
         tmp="{{tools_dir}}/.$1.tmp.$$"
         trap 'rm -f "$tmp"' EXIT
         echo "[tools] building $1 -> $bin" >&2
-        "$ril_bin" build "tools/$1" -o "$tmp"
+        "$ril_bin" build "dev/tools/$1" -o "$tmp"
         mv -f "$tmp" "$bin"
     fi
 
@@ -112,31 +112,31 @@ build-tools: _ensure-compiler
 
 # --- Named tool entrypoints ---
 
-# Validate a Git commit message file (tools/commit_msg)
+# Validate a Git commit message file (dev/tools/commit_msg)
 commit-msg file: (_build-tool "commit_msg")
     @"{{tools_dir}}/commit_msg" "$1"
 
-# Validate Markdown structure, local links, and EBNF grammar (tools/doc_check)
+# Validate Markdown structure, local links, and EBNF grammar (dev/tools/doc_check)
 doc-check *args: (_build-tool "doc_check")
     @"{{tools_dir}}/doc_check" "$@"
 
-# Audit SPEC.md <-> codes.rs parity, E0xxx coverage, and stdlib docs (tools/spec_audit)
+# Audit SPEC.md <-> codes.rs parity, E0xxx coverage, and stdlib docs (dev/tools/spec_audit)
 spec-audit *args: (_build-tool "spec_audit")
     @"{{tools_dir}}/spec_audit" "$@"
 
-# Run Lean 4 formal proof build, examples, and negative audit probes (tools/formal_check)
+# Run Lean 4 formal proof build, examples, and negative audit probes (dev/tools/formal_check)
 formal-check *args: (_build-tool "formal_check")
     @"{{tools_dir}}/formal_check" "$@"
 
-# Run compiler-independent benchmarks (tools/bench)
+# Run compiler-independent benchmarks (dev/tools/bench)
 bench *args: (_build-tool "bench")
     @"{{tools_dir}}/bench" "$@"
 
-# Run GC benchmark suite (benches/gc/)
+# Run GC benchmark suite (dev/benches/gc/)
 bench-gc *args: (_build-tool "bench")
     @"{{tools_dir}}/bench" --suite gc "$@"
 
-# Run zero-GC benchmark suite (benches/nogc/)
+# Run zero-GC benchmark suite (dev/benches/nogc/)
 bench-nogc *args: (_build-tool "bench")
     @"{{tools_dir}}/bench" --suite nogc "$@"
 
@@ -174,12 +174,6 @@ fmt-lang-check:
 lint-lang:
     just compiler="{{compiler}}" _run-ril lint --deny warnings
 
-# Run all showcase examples
-examples:
-    just compiler="{{compiler}}" _run-ril run examples/hello
-    just compiler="{{compiler}}" _run-ril run examples/json_meta
-    just compiler="{{compiler}}" _run-ril run examples/dag_check
-
 # Run embedded stdlib doc tests
 doc-test:
     just compiler="{{compiler}}" _run-ril test --doc std
@@ -188,7 +182,7 @@ doc-test:
 test-std *args:
     just compiler="{{compiler}}" _run-ril test std "$@"
 
-# Run all native tests discovered from ril.toml (std, examples, tools)
+# Run all native tests discovered from ril.toml (std, pkgs, dev/tools, compiler)
 test-lang *args:
     just compiler="{{compiler}}" _run-ril test "$@"
 
@@ -197,7 +191,7 @@ doc-packages: _ensure-compiler
     #!/usr/bin/env bash
     set -euo pipefail
     mkdir -p target/package-docs
-    for manifest in packages/*/ril.toml; do
+    for manifest in pkgs/*/ril.toml; do
         pkg="${manifest%/*}"
         just compiler="{{compiler}}" _run-ril doc "$pkg" --expand >"target/package-docs/${pkg##*/}.txt"
     done
@@ -208,8 +202,8 @@ test-packages *args: doc-packages
     set -euo pipefail
     shopt -s globstar nullglob
     sources=()
-    tests=(std/tests/**/*_test.ril packages/*/tests/**/*_test.ril)
-    for src in packages/*/src/**/*.ril; do
+    tests=(std/tests/**/*_test.ril pkgs/*/tests/**/*_test.ril)
+    for src in pkgs/*/src/**/*.ril; do
         if [[ "$src" == *_test.ril ]]; then
             tests+=("$src")
         else
@@ -225,10 +219,10 @@ test-packages *args: doc-packages
         just compiler="{{compiler}}" _run-ril check --target js/browser "$src"
     done
     # Mixed modules exercise their @no(gc) entry points in black-box tests.
-    for src in packages/codec/src/{crc,varint}.ril packages/crypto/src/crypto.ril; do
+    for src in pkgs/codec/src/{crc,varint}.ril pkgs/crypto/src/crypto.ril; do
         just compiler="{{compiler}}" _run-ril check --no gc "$src"
     done
-    for manifest in packages/*/ril.toml; do
+    for manifest in pkgs/*/ril.toml; do
         pkg="${manifest%/*}"
         echo "[packages] testing $pkg (--backend all)"
         just compiler="{{compiler}}" _run-ril test "$pkg" --backend all "$@"
@@ -240,8 +234,8 @@ spec-sync:
     just compiler="{{compiler}}" _run-ril test --sync-spec-md --stage access doc/PARADIGMS.md
     just compiler="{{compiler}}" _run-ril test --sync-spec-md --stage access README.md
 
-# Run combined examples, doctests, and SPEC snippet verification
-verify-lang: examples doc-test spec-sync
+# Run stdlib doctests and doc snippet verification
+verify-lang: doc-test spec-sync
 
 # --- Test suites (prefers cargo-nextest when available) ---
 
@@ -303,16 +297,16 @@ c-e2e-san:
 
 # Build Lean 4 proofs and run access-check + audit
 formal-build:
-    cd formal && lake build horn-oracle access-check audit
-    ./formal/.lake/build/bin/access-check
-    ./formal/.lake/build/bin/audit
+    cd dev/formal && lake build horn-oracle access-check audit
+    ./dev/formal/.lake/build/bin/access-check
+    ./dev/formal/.lake/build/bin/audit
 
 # Full Lean 4 verification (build + negative audit probes) plus Rust Horn oracle cross-check
 formal-verify: formal-check
     #!/usr/bin/env bash
     set -euo pipefail
-    (cd formal && lake build horn-oracle)
-    export HORN_ORACLE="$PWD/formal/.lake/build/bin/horn-oracle"
+    (cd dev/formal && lake build horn-oracle)
+    export HORN_ORACLE="$PWD/dev/formal/.lake/build/bin/horn-oracle"
     if command -v cargo-nextest >/dev/null 2>&1; then
         exec cargo nextest run -p lang-test --test interfaces --locked --run-ignored all
     else

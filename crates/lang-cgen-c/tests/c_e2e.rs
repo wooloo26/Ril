@@ -280,7 +280,7 @@ fn c_target_compiles_and_runs_all_nogc_benchmarks_strict_c11() -> Result<(), Str
         .parent()
         .and_then(Path::parent)
         .ok_or("cannot locate repo root")?;
-    let nogc_dir = repo_root.join("benches/nogc");
+    let nogc_dir = repo_root.join("dev/benches/nogc");
     let mut files: Vec<_> = fs::read_dir(&nogc_dir)
         .map_err(|e| format!("read {}: {e}", nogc_dir.display()))?
         .filter_map(|e| e.ok().map(|x| x.path()))

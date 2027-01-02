@@ -3932,7 +3932,7 @@ Target-scoped `[pub | pkg] ffi(<TargetPath>[: "<ModuleSpec>"]) <PascalCase> { ..
 
 ### Prelude Scope
 
-The implicit prelude (`std/prelude.ril`) encloses every compilation unit and inline `sub`. The [library design rules](LIBRARIES.md) cover the standard library and official packages. This section defines the language-coupled bindings. Use `ril doc std/<module>` for a module's full API.
+The implicit prelude (`std/prelude.ril`) encloses every compilation unit and inline `sub`. The library design rules in [std/README.md](../std/README.md) and [pkgs/README.md](../pkgs/README.md) cover the standard library and official packages. This section defines the language-coupled bindings. Use `ril doc std/<module>` for a module's full API.
 
 - **Language-coupled types & effects**: Primitive types, `Option<T>` (`?T`, `Some`, `None`), `Result<T, E>` (`!<T, E>`, `Ok`, `Err`), `Ordering`, `Panic::Report`, built-in `Set<T>`, `Ctl::Signature` and `Ctl<F |> Signature>` (from `std/ctl`), closed type sets `Float` (`f32 | f64`) and `Orderable` (`int | f32 | f64 | str | bytes`), foundational range/refinement aliases (`Nat`, `Positive`, `U8`–`U64` including `U62`, `I8`–`I64`, `NonZero`, `NonEmpty`, `InBounds`, `WithinLen`, `SameLen`, `LenEquals`), and `@io`.
 - **Language-coupled primitives & erased operators**: `len`, `clone`, `panic`, `Panic::recover`, `Panic::message`, `Ctl::resume`, `Ctl::unwind`, the five irreducible erased `std/core` primitives (`Len`, `Pre`, `pkg KeyIn`, `IsTag`, `All`, with `Len`/`Pre` re-exported in the prelude and `IsTag`/`All`/`HasLen`/logical combinators opt-in via `use std/core::(...)`), and the `Meta` static-introspection namespace (including `Meta::Fn`, `Meta::NonPortable`, etc.).

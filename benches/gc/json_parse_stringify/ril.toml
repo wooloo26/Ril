@@ -1,6 +1,0 @@
-[package]
-name = "json_parse_stringify"
-entry = "src/main.ril"
-
-[dependencies]
-json = { path = "../../../packages/json" }
