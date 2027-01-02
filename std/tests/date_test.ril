@@ -1,0 +1,134 @@
+--! lint: allow(explicit_forbid_alloc_gc) -- verify zero-GC calendar and timestamp APIs
+-- Black-box tests for `std/date`.
+
+use std/date
+use std/test
+use std/time
+
+meta[Test::Case]
+fn date_calendar_and_pre_1970() -> () {
+    -- Leap year rules (1900 not leap, 2000 leap, 2024 leap, 2025 not leap).
+    Test::assert(!Date::is_leap_year(1900))
+    Test::assert(Date::is_leap_year(2000))
+    Test::assert(Date::is_leap_year(2024))
+    Test::assert(!Date::is_leap_year(2025))
+    Test::assert_eq(Date::days_in_month(2024, 2), 29)
+    Test::assert_eq(Date::days_in_month(1900, 2), 28)
+
+    let epoch = Test::expect_ok(Date::create(1970, 1, 1))
+    Test::assert_eq(Date::to_unix_days(epoch), 0)
+    Test::assert_eq(Date::weekday(epoch), Date::Weekday::Thu)
+    Test::assert_eq(Date::weekday_number_mon(Date::Weekday::Thu), 4)
+
+    -- Pre-1970 dates & roundtrip.
+    let pre = Test::expect_ok(Date::create(1969, 12, 31))
+    Test::assert_eq(Date::to_unix_days(pre), -1)
+    Test::assert_eq(Date::weekday(pre), Date::Weekday::Wed)
+    Test::assert_eq(Test::expect_ok(Date::from_unix_days(-1)), pre)
+
+    let moon = Test::expect_ok(Date::create(1969, 7, 20))
+    let moon_days = Date::to_unix_days(moon)
+    Test::assert(moon_days < 0)
+    Test::assert_eq(Test::expect_ok(Date::from_unix_days(moon_days)), moon)
+    Test::assert_eq(Date::weekday(moon), Date::Weekday::Sun)
+
+    -- Leap day arithmetic & ordinal day.
+    let leap = Test::expect_ok(Date::create(2024, 2, 29))
+    Test::assert_eq(Date::ordinal_day(leap), 60)
+    let next = Test::expect_ok(Date::add_days(leap, 1))
+    Test::assert_eq(Date::format_iso(next), "2024-03-01")
+    Test::assert_eq(Test::expect_ok(Date::parse_iso("2024-02-29")), leap)
+    Test::assert_eq(Date::compare_dates(pre, epoch), Ordering::Less)
+
+    -- Invalid dates.
+    Test::assert_eq(
+        Test::expect_err(Date::create(2023, 2, 29)),
+        Date::Error::InvalidDate,
+    )
+    Test::assert_eq(
+        Test::expect_err(Date::create(2024, 13, 1)),
+        Date::Error::InvalidDate,
+    )
+    Test::assert_eq(Date::message(Date::Error::InvalidDate), "invalid calendar date")
+}
+
+meta[Test::Case]
+fn rfc3339_and_offsets() -> () {
+    let odt = Test::expect_ok(Date::OffsetDateTime::parse_rfc3339("2026-12-31T08:15:30.250+08:00"))
+    Test::assert_eq(
+        Date::year(Date::DateTime::date(Date::OffsetDateTime::datetime(odt))),
+        2026,
+    )
+    Test::assert_eq(
+        Date::Time::nanosecond(Date::DateTime::time(Date::OffsetDateTime::datetime(odt))),
+        250000000,
+    )
+    Test::assert_eq(Date::Offset::seconds(Date::OffsetDateTime::offset(odt)), 28800)
+    Test::assert_eq(Date::OffsetDateTime::format_rfc3339(odt), "2026-12-31T08:15:30.25+08:00")
+
+    let utc = Test::expect_ok(Date::OffsetDateTime::to_utc(odt))
+    Test::assert_eq(Date::OffsetDateTime::format_rfc3339(utc), "2026-12-31T00:15:30.25Z")
+    Test::assert_eq(
+        Date::OffsetDateTime::to_unix_seconds(utc),
+        Date::OffsetDateTime::to_unix_seconds(odt),
+    )
+
+    -- Negative offset & lowercase 't'/'z'.
+    let ny = Test::expect_ok(Date::OffsetDateTime::parse_rfc3339("1969-12-31t23:59:59z"))
+    Test::assert_eq(Date::OffsetDateTime::to_unix_seconds(ny), -1)
+
+    -- Fake SystemClock for now_utc & now_local.
+    with Time::system_clock_fake(1700000000500000000, 0, offset_seconds: Some(28800))
+    let now_u = Date::OffsetDateTime::now_utc()
+    let now_l = Test::expect_ok(Date::OffsetDateTime::now_local())
+    Test::assert_eq(Date::OffsetDateTime::to_unix_seconds(now_u), 1700000000)
+    Test::assert_eq(Date::OffsetDateTime::to_unix_ms(now_u), 1700000000500)
+    Test::assert_eq(Date::Offset::seconds(Date::OffsetDateTime::offset(now_l)), 28800)
+    Test::assert_eq(Date::OffsetDateTime::to_unix_seconds(now_l), 1700000000)
+}
+
+meta[Test::Case]
+fn http_date_all_three_formats() -> () {
+    let dt1 = Test::expect_ok(Date::DateTime::parse_http_date("Sun, 06 Nov 1994 08:49:37 GMT"))
+    let dt2 = Test::expect_ok(Date::DateTime::parse_http_date("Sunday, 06-Nov-94 08:49:37 GMT"))
+    let dt3 = Test::expect_ok(Date::DateTime::parse_http_date("Sun Nov  6 08:49:37 1994"))
+    Test::assert_eq(dt1, dt2)
+    Test::assert_eq(dt1, dt3)
+    Test::assert_eq(Date::DateTime::format_http_date(dt1), "Sun, 06 Nov 1994 08:49:37 GMT")
+    Test::assert_eq(
+        Test::expect_err(Date::DateTime::parse_http_date("invalid")),
+        Date::Error::InvalidFormat,
+    )
+}
+
+meta[Test::Case]
+fn datetime_nogc_boundary() @no(gc) -> () {
+    let Ok(d) = Date::create(2024, 2, 29) else {
+        Test::fail("valid leap day rejected")
+    }
+    let days = Date::to_unix_days(d)
+    let Ok(back) = Date::from_unix_days(days) else {
+        Test::fail("leap day did not round trip")
+    }
+    Test::assert(back == d)
+    Test::assert(Date::year(back) == 2024)
+    Test::assert(Date::month(back) == 2)
+    Test::assert(Date::day(back) == 29)
+    let yesterday = -Time::SECONDS_PER_DAY
+    let Ok(dt) = Date::DateTime::from_unix_seconds(
+        yesterday,
+        nanosecond: Time::NS_PER_SECOND / 2,
+    ) else {
+        Test::fail("pre-epoch time rejected")
+    }
+    Test::assert(Date::DateTime::to_unix_seconds(dt) == yesterday)
+    let Ok(off) = Date::Offset::from_hm(8, 0) else {
+        Test::fail("valid offset rejected")
+    }
+    let Ok(odt) = Date::OffsetDateTime::from_unix_seconds(0, off: off) else {
+        Test::fail("epoch with offset rejected")
+    }
+    let local = Date::OffsetDateTime::datetime(odt)
+    Test::assert(Date::Time::hour(Date::DateTime::time(local)) == 8)
+    Test::assert(Date::OffsetDateTime::to_unix_seconds(odt) == 0)
+}

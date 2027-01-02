@@ -1,0 +1,108 @@
+-- Fixed UTC offset in whole seconds (`-86399..=86399`, zero-GC flat sealed value).
+
+use std/date/types::(Error, pad2, parse_ascii_digits)
+use std/time::(SECONDS_PER_DAY, SECONDS_PER_HOUR, SECONDS_PER_MINUTE)
+
+-- The absolute offset must be less than one day.
+pub meta let MAX_SECONDS: int = SECONDS_PER_DAY - 1
+-- Whole seconds east of UTC.
+pub type Seconds = -MAX_SECONDS..=MAX_SECONDS
+
+-- Signed seconds east of UTC (`+28800` = `+08:00`).
+pub type(pkg) nom Offset(Seconds)
+
+-- Coordinated Universal Time (`+00:00`).
+pub meta let UTC: Offset = Offset::(0)
+
+-- Returns the signed offset in whole seconds east of UTC (`-86399..=86399`).
+pub fn seconds(off: Offset) -> Seconds {
+    off._
+}
+
+-- Validates and constructs an `Offset` from signed seconds (`-86399..=86399`).
+pub fn from_seconds(secs: I32) -> !<Offset, Error> {
+    if !in(secs, -MAX_SECONDS..=MAX_SECONDS) {
+        return Err(Error::InvalidOffset)
+    }
+    Ok(Offset::(secs))
+}
+
+-- Constructs an `Offset` from signed `hours` (`-23..=23`) and `minutes` (`-59..=59`, same sign when both non-zero).
+pub fn from_hm(hours: I32, minutes: I32) -> !<Offset, Error> {
+    if !in(hours, -23..=23) || !in(minutes, -59..=59) {
+        return Err(Error::InvalidOffset)
+    }
+    if (hours > 0 && minutes < 0) || (hours < 0 && minutes > 0) {
+        return Err(Error::InvalidOffset)
+    }
+    from_seconds(hours * SECONDS_PER_HOUR + minutes * SECONDS_PER_MINUTE)
+}
+
+-- Formats `off` as `"Z"`, `"+HH:MM"`, `"-HH:MM"`, or `±HH:MM:SS` when sub-minute seconds exist.
+pub fn format_iso(off: Offset) @gc -> str {
+    let secs = off._
+    if secs == 0 {
+        return "Z"
+    }
+    let abs_s = if secs < 0 { 0 - secs } else { secs }
+    let h = abs_s / SECONDS_PER_HOUR
+    let rem = abs_s % SECONDS_PER_HOUR
+    let m = rem / SECONDS_PER_MINUTE
+    let s = rem % SECONDS_PER_MINUTE
+    let sign = if secs < 0 { "-" } else { "+" }
+    if s == 0 {
+        "{sign}{pad2(h)}:{pad2(m)}"
+    } else {
+        "{sign}{pad2(h)}:{pad2(m)}:{pad2(s)}"
+    }
+}
+
+-- Parses `"Z"`, `"z"`, `±HH:MM`, `±HHMM`, or `±HH:MM:SS`.
+pub fn parse_iso(text: str) @gc -> !<Offset, Error> {
+    if text == "Z" || text == "z" {
+        return Ok(UTC)
+    }
+    let bs = String::encode_utf8(text)
+    let n = len(bs)
+    if n < 5 {
+        return Err(Error::InvalidFormat)
+    }
+    let neg = match bs[0] {
+        '+' -> false
+        '-' -> true
+        _ -> return Err(Error::InvalidFormat)
+    }
+    let Some(hh) = parse_ascii_digits(bs, 1, 2) else {
+        return Err(Error::InvalidFormat)
+    }
+    let zero: U32 = 0
+    let (mm, ss): (U32, U32) = match {
+        n == 5 -> {
+            let Some(m) = parse_ascii_digits(bs, 3, 2) else {
+                return Err(Error::InvalidFormat)
+            }
+            (m, zero)
+        }
+        n == 6 && bs[3] == ':' -> {
+            let Some(m) = parse_ascii_digits(bs, 4, 2) else {
+                return Err(Error::InvalidFormat)
+            }
+            (m, zero)
+        }
+        n == 9 && bs[3] == ':' && bs[6] == ':' -> {
+            let Some(m) = parse_ascii_digits(bs, 4, 2) else {
+                return Err(Error::InvalidFormat)
+            }
+            let Some(s) = parse_ascii_digits(bs, 7, 2) else {
+                return Err(Error::InvalidFormat)
+            }
+            (m, s)
+        }
+        _ -> return Err(Error::InvalidFormat)
+    }
+    if hh > 23 || mm > 59 || ss > 59 {
+        return Err(Error::InvalidOffset)
+    }
+    let total = hh * SECONDS_PER_HOUR + mm * SECONDS_PER_MINUTE + ss
+    from_seconds(if neg { 0 - total } else { total })
+}

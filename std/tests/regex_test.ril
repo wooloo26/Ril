@@ -1,0 +1,100 @@
+use std/regex
+use std/regex/glob
+use std/test
+
+meta[Test::Case]
+fn regex_core_matching_replace_and_split() -> () {
+    let re = Test::expect_ok(Regex::compile("[a-z]+-[0-9]{{2,4}}"))
+    Test::assert(Regex::is_match(re, "item-42"))
+    Test::assert(!Regex::is_match(re, "item-7"))
+
+    let m = Test::expect_some(Regex::find(re, "prefix foo-123 and bar-9999!"))
+    Test::assert_eq(m._.text, "foo-123")
+    Test::assert_eq(m._.start, 7)
+    Test::assert_eq(m._.end, 14)
+
+    let all = Regex::find_all(re, "a-10 b-200 c-3000")
+    let texts = [per all as item -> item._.text]
+    Test::assert_eq(texts, ["a-10", "b-200", "c-3000"])
+
+    Test::assert_eq(Regex::replace_all(re, "x-12, y-345", "ID"), "ID, ID")
+
+    let ws = Test::expect_ok(Regex::compile("\\s*,\\s*"))
+    let parts = Regex::split(ws, "alpha ,  beta,gamma")
+    Test::assert_eq(parts, ["alpha", "beta", "gamma"])
+
+    -- Anchors, alternation, escapes, negated classes
+    let anchored = Test::expect_ok(Regex::compile("^(?:http|https)://[^/]+$"))
+    Test::assert(Regex::is_match(anchored, "https://example.org"))
+    Test::assert(!Regex::is_match(anchored, "https://example.org/path"))
+    Test::assert(!Regex::is_match(anchored, "ftp://example.org"))
+}
+
+-- Classic ReDoS exponential-backtracking killer: `a?` x 25 + `a` x 25 on 25 `'a'`s.
+-- A backtracking engine takes 2^25 steps; our Thompson NFA completes in linear time.
+meta[Test::Case]
+fn regex_linear_time_redos_proof() -> () {
+    let mut pat_parts: []str = []
+    let mut input_parts: []str = []
+    per 0..25 {
+        Array::push(mut pat_parts, "a?")
+        Array::push(mut input_parts, "a")
+    }
+    per 0..25 {
+        Array::push(mut pat_parts, "a")
+    }
+    let pat = String::join(ref pat_parts, "")
+    let text = String::join(ref input_parts, "")
+    let re = Test::expect_ok(Regex::compile("^{pat}$"))
+    Test::assert(Regex::is_match(re, text))
+    Test::assert(!Regex::is_match(re, "{text}b"))
+}
+
+meta[Test::Case]
+fn regex_glob_path_filtering() -> () {
+    let g1 = Test::expect_ok(Glob::compile("src/**/*.ril"))
+    Test::assert(Glob::is_match(g1, "src/main.ril"))
+    Test::assert(Glob::is_match(g1, "src/net/http/server.ril"))
+    Test::assert(!Glob::is_match(g1, "tests/main.ril"))
+    Test::assert(!Glob::is_match(g1, "src/main.rs"))
+
+    let g2 = Test::expect_ok(Glob::compile("assets/img_[0-9]?.{{png,jpg,webp}}"))
+    Test::assert(Glob::is_match(g2, "assets/img_4a.png"))
+    Test::assert(Glob::is_match(g2, "assets/img_9z.webp"))
+    Test::assert(!Glob::is_match(g2, "assets/img_4a.gif"))
+    Test::assert(!Glob::is_match(g2, "assets/sub/img_4a.png"))
+
+    let g3 = Test::expect_ok(Glob::compile("[!.]*.md"))
+    Test::assert(Glob::is_match(g3, "README.md"))
+    Test::assert(!Glob::is_match(g3, ".hidden.md"))
+}
+
+meta[Test::Case]
+fn regex_group_depth_limit_and_flat_sequences() -> () {
+    let open = String::repeat("(", Regex::MAX_NESTING_DEPTH)
+    let close = String::repeat(")", Regex::MAX_NESTING_DEPTH)
+    let re = Test::expect_ok(Regex::compile("{open}x{close}"))
+    Test::assert(Regex::is_match(re, "x"))
+    let over = Test::expect_err(Regex::compile("({open}x{close})"))
+    Test::assert_eq(over, Regex::Error::PatternTooLarge)
+    let operators = String::repeat("?", Regex::MAX_NESTING_DEPTH + 1)
+    Test::assert_eq(Test::expect_err(Regex::compile("x{operators}")), Regex::Error::PatternTooLarge)
+    let flat = String::repeat("x", 256)
+    let seq = Test::expect_ok(Regex::compile(flat))
+    Test::assert(Regex::is_match(seq, flat))
+}
+
+meta[Test::Case]
+fn regex_search_keeps_leftmost_longest_offsets_and_empty_matches() -> () {
+    let re = Test::expect_ok(Regex::compile("a|ab+|b"))
+    let matches = Regex::find_all(re, "猫abb子ab")
+    Test::assert_eq(
+        [per matches as hit -> (hit._.start, hit._.end, hit._.text)],
+        [(3, 6, "abb"), (9, 11, "ab")],
+    )
+    let at_end = Test::expect_ok(Regex::compile("$"))
+    let suffixes = Regex::find_all(at_end, "猫a")
+    Test::assert_eq([per suffixes as m -> (m._.start, m._.end)], [(4, 4)])
+    let optional = Test::expect_ok(Regex::compile("x?"))
+    Test::assert_eq(Regex::replace_all(optional, "ab", "."), ".a.b.")
+}

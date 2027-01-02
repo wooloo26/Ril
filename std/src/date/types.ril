@@ -1,0 +1,117 @@
+-- Shared error, weekday, and ASCII formatting/parsing helpers for `std/date`.
+
+use std/number_text
+
+-- Structured error returned by date, time, and offset construction or parsing.
+pub type sum Error {
+    InvalidDate
+    InvalidTime
+    InvalidOffset
+    OffsetUnavailable
+    InvalidFormat
+    OutOfRange
+}
+
+-- Returns a human-readable diagnostic message for `error`.
+pub fn message(error: Error) -> str {
+    match error {
+        Error::InvalidDate -> "invalid calendar date"
+        Error::InvalidTime -> "invalid wall-clock time"
+        Error::InvalidOffset -> "invalid UTC offset"
+        Error::OffsetUnavailable -> "local UTC offset unavailable"
+        Error::InvalidFormat -> "invalid date-time format"
+        Error::OutOfRange -> "date-time value out of supported range"
+    }
+}
+
+-- Day of week (ISO 8601 Monday..Sunday).
+pub type sum Weekday {
+    Mon
+    Tue
+    Wed
+    Thu
+    Fri
+    Sat
+    Sun
+}
+
+-- Returns the ISO 8601 weekday number (`1` = Monday .. `7` = Sunday).
+pub fn weekday_number_mon(w: Weekday) -> 1..=7 {
+    match w {
+        Weekday::Mon -> 1
+        Weekday::Tue -> 2
+        Weekday::Wed -> 3
+        Weekday::Thu -> 4
+        Weekday::Fri -> 5
+        Weekday::Sat -> 6
+        Weekday::Sun -> 7
+    }
+}
+
+-- Returns the 3-letter English weekday abbreviation (`"Mon"` .. `"Sun"`).
+pub fn weekday_short_name(w: Weekday) -> str {
+    match w {
+        Weekday::Mon -> "Mon"
+        Weekday::Tue -> "Tue"
+        Weekday::Wed -> "Wed"
+        Weekday::Thu -> "Thu"
+        Weekday::Fri -> "Fri"
+        Weekday::Sat -> "Sat"
+        Weekday::Sun -> "Sun"
+    }
+}
+
+pkg fn pad2(v: 0..=99) @gc -> str {
+    if v < 10 { "0{v}" } else { "{v}" }
+}
+
+pkg fn pad4_year(y: I32) @gc -> str {
+    let y64: I64 = y
+    let prefix = if y64 < 0 { "-" } else { "" }
+    let ay: U32 = if y64 < 0 { 0 - y64 } else { y64 }
+    match {
+        ay < 10 -> "{prefix}000{ay}"
+        ay < 100 -> "{prefix}00{ay}"
+        ay < 1000 -> "{prefix}0{ay}"
+        _ -> "{prefix}{ay}"
+    }
+}
+
+pkg ref fn parse_ascii_digits(ref bs: []U8, start: U62, count: 1..=9) -> ?U32 {
+    Result::to_option(NumberText::parse_u32(ref bs, start, count))
+}
+
+pkg fn month_short_name(month: 1..=12) -> str {
+    match month {
+        2 -> "Feb"
+        3 -> "Mar"
+        4 -> "Apr"
+        5 -> "May"
+        6 -> "Jun"
+        7 -> "Jul"
+        8 -> "Aug"
+        9 -> "Sep"
+        10 -> "Oct"
+        11 -> "Nov"
+        12 -> "Dec"
+        _ -> "Jan"
+    }
+}
+
+pkg fn parse_month_short(name: str) -> ?U8 {
+    match name {
+        "Jan" -> Some(1)
+        "Feb" -> Some(2)
+        "Mar" -> Some(3)
+        "Apr" -> Some(4)
+        "May" -> Some(5)
+        "Jun" -> Some(6)
+        "Jul" -> Some(7)
+        "Aug" -> Some(8)
+        "Sep" -> Some(9)
+        "Oct" -> Some(10)
+        "Nov" -> Some(11)
+        "Dec" -> Some(12)
+        _ -> None
+    }
+}

@@ -1,0 +1,60 @@
+-- A typed JSON event literal. The domain owns its braces and field order.
+use std/json
+use std/test::(Case, assert_eq, expect_err, expect_ok)
+
+quote fn reading(body: Macro::Body) -> !<Json::Value, Json::Error> {
+    quote[match body {
+        quote { { "name": {let name: str}, "sample": {let sample: f64}, "extra": null } } ->
+            quote {
+                Json::to_value(sample) |> Result::map(\number -> Json::Value::Object([
+                    "sample": number,
+                    "name": Json::Value::Str(name),
+                    "extra": Json::Value::Null,
+                ]))
+            }
+        _ -> Meta::compile_error("expected a name, a sample and a null extra field")
+    }]
+}
+
+mut fn label(mut visits: []int) -> str {
+    Array::push(mut visits, 1)
+    #"sensor }"#
+}
+
+mut fn temperature(mut visits: []int, value: f64) -> f64 {
+    Array::push(mut visits, 2)
+    value
+}
+
+meta[Case]
+fn json_body_preserves_input_order_and_null() -> () {
+    let mut visits: []int = []
+    let result = macro(reading {
+        {
+            "name": {label(mut visits)},
+            -- This is a comment in the domain.
+            "sample": {temperature(mut visits, 23.5)},
+            "extra": null
+        }
+    })
+    let value = expect_ok(result)
+    assert_eq(ref visits, [1, 2])
+    assert_eq(Json::get(value, "sample"), Some(expect_ok(Json::to_value(23.5))))
+    assert_eq(Json::get(value, "name"), Some(Json::Value::Str(#"sensor }"#)))
+    assert_eq(Json::get(value, "extra"), Some(Json::Value::Null))
+    assert_eq(Json::get(value, "missing"), None)
+}
+
+meta[Case]
+fn json_body_reports_invalid_numbers() -> () {
+    let mut visits: []int = []
+    let result = macro(reading {
+        {
+            "name": {label(mut visits)},
+            "sample": {temperature(mut visits, Float::NAN)},
+            "extra": null
+        }
+    })
+    assert_eq(ref visits, [1, 2])
+    assert_eq(expect_err(result), Json::Error::NonFiniteNumber)
+}

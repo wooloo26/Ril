@@ -4,14 +4,14 @@
 -- - True random access over `@Archive::Source`: `list_entries` reads ONLY the End of Central
 --   Directory (EOCD) + Central Directory without scanning or loading file payloads.
 -- - `read_entry` seeks straight to the target Local File Header, supports Stored (method 0)
---   across all 5 targets, and verifies IEEE CRC-32 via `codec/crc`.
+--   across all 5 targets, and verifies IEEE CRC-32 via `std/codec/crc`.
 -- - `read_entry_deflate` & `write_zip_deflate` add Raw Deflate (method 8) on native targets via
 --   `compress/deflate` while keeping the module checkable on `--target js/browser`.
 -- - Strict Zip Slip path-traversal protection via `Archive::validate_entry_path`.
 
+use std/codec/crc
 use std/core::(U16_MAX, U32_MAX)
 use std/platform
-use codec/crc
 use compress
 use compress/deflate
 use pkg as Archive

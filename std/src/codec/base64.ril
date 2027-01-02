@@ -1,0 +1,273 @@
+-- RFC 4648 Base64 and Base64URL encoding and decoding with zero-GC slice primitives.
+
+use std/codec
+
+-- Base64 alphabet variant (RFC 4648 section 4 Standard or section 5 URL-safe).
+pub type sum Alphabet {
+    Standard
+    UrlSafe
+}
+
+type Sextet = 0..64
+
+fn encode_byte(v: Sextet, alphabet: Alphabet) -> 0..=127 {
+    match {
+        v < 26 -> 'A' + v
+        v < 52 -> 'a' + (v - 26)
+        v < 62 -> '0' + (v - 52)
+        v == 62 -> match alphabet {
+            Alphabet::Standard -> '+'
+            Alphabet::UrlSafe -> '-'
+        }
+        _ -> match alphabet {
+            Alphabet::Standard -> '/'
+            Alphabet::UrlSafe -> '_'
+        }
+    }
+}
+
+fn decode_byte(b: U8, alphabet: Alphabet) -> !<Sextet, Codec::Error> {
+    match {
+        in(b, 'A'..='Z') -> Ok(b - 'A')
+        in(b, 'a'..='z') -> Ok(b - 'a' + 26)
+        in(b, '0'..='9') -> Ok(b - '0' + 52)
+        _ -> match (alphabet, b) {
+            (Alphabet::Standard, '+') | (Alphabet::UrlSafe, '-') -> Ok(62)
+            (Alphabet::Standard, '/') | (Alphabet::UrlSafe, '_') -> Ok(63)
+            _ -> Err(Codec::Error::InvalidInput)
+        }
+    }
+}
+
+-- Returns the exact Base64 encoded byte length for `input_len` raw bytes.
+pub fn encoded_len(input_len: U62, padded: bool = true) -> U64 {
+    let full: U64 = input_len / 3
+    let rem = input_len % 3
+    if padded {
+        let groups = if rem == 0 { full } else { full + 1 }
+        groups * 4
+    } else {
+        match {
+            rem == 0 -> full * 4
+            rem == 1 -> full * 4 + 2
+            _ -> full * 4 + 3
+        }
+    }
+}
+
+-- Returns an upper bound on decoded byte length for `input_len` Base64 bytes.
+pub fn max_decoded_len(input_len: U62) -> U62 {
+    let full = input_len / 4
+    let rem = input_len % 4
+    let extra: 0..=2 = match {
+        rem == 3 -> 2
+        rem == 2 -> 1
+        _ -> 0
+    }
+    full * 3 + extra
+}
+
+-- Encodes `src` as Base64 into `dst`, returning the number of ASCII bytes written.
+pub mut fn encode_into(
+    ref src: []U8,
+    mut dst: [n]U8,
+    alphabet: Alphabet = Alphabet::Standard,
+    padded: bool = true,
+) -> !<U62 |> WithinLen<dst>, Codec::Error> {
+    let src_len = len(ref src)
+    let dst_len = len(ref dst)
+    let full = src_len / 3
+    if full * 4 > dst_len {
+        return Err(Codec::Error::BufferTooSmall)
+    }
+    -- Check and write the tail first. A short buffer leaves all of dst unchanged.
+    let si = full * 3
+    let di = full * 4
+    let rem = src_len - si
+    var need: 0..=dst_len = di
+    match {
+        rem == 2 -> {
+            if di + 3 > dst_len || (padded && di + 4 > dst_len) {
+                return Err(Codec::Error::BufferTooSmall)
+            }
+            let b0 = src[si]
+            let b1 = src[si + 1]
+            let (first, second, third) = macro {
+                bits(b0, b1) { b0 | b1 | 0:2 -> 6 | 6 | 6 }
+            }
+            dst[di] = encode_byte(first, alphabet)
+            dst[di + 1] = encode_byte(second, alphabet)
+            dst[di + 2] = encode_byte(third, alphabet)
+            if padded {
+                dst[di + 3] = '='
+                need = di + 4
+            } else {
+                need = di + 3
+            }
+        }
+        rem == 1 -> {
+            if di + 2 > dst_len || (padded && di + 4 > dst_len) {
+                return Err(Codec::Error::BufferTooSmall)
+            }
+            let b0 = src[si]
+            let (first, second) = macro {
+                bits(b0) { b0 | 0:4 -> 6 | 6 }
+            }
+            dst[di] = encode_byte(first, alphabet)
+            dst[di + 1] = encode_byte(second, alphabet)
+            if padded {
+                dst[di + 2] = '='
+                dst[di + 3] = '='
+                need = di + 4
+            } else {
+                need = di + 2
+            }
+        }
+        _ -> ()
+    }
+    per 0..full as group {
+        let si = group * 3
+        let di = group * 4
+        let b0 = src[si]
+        let b1 = src[si + 1]
+        let b2 = src[si + 2]
+        -- Destructure the layout here so each group stays in scalar registers.
+        let (first, second, third, fourth) = macro {
+            bits(b0, b1, b2) { b0 | b1 | b2 -> 6 | 6 | 6 | 6 }
+        }
+        dst[di] = encode_byte(first, alphabet)
+        dst[di + 1] = encode_byte(second, alphabet)
+        dst[di + 2] = encode_byte(third, alphabet)
+        dst[di + 3] = encode_byte(fourth, alphabet)
+    }
+    Ok(need)
+}
+
+-- Decodes Base64 ASCII bytes from `src` into `dst`, returning the number of bytes written.
+-- A short buffer is unchanged. Invalid input can leave partially decoded bytes in `dst`.
+pub mut fn decode_into(
+    ref src: []U8,
+    mut dst: [n]U8,
+    alphabet: Alphabet = Alphabet::Standard,
+    padded: bool = true,
+) -> !<U62 |> WithinLen<dst>, Codec::Error> {
+    let raw_len = len(ref src)
+    let dst_len = len(ref dst)
+    if raw_len == 0 {
+        return Ok(0)
+    }
+    let rem4 = raw_len % 4
+    match {
+        padded && (raw_len < 4 || rem4 != 0) -> return Err(Codec::Error::InvalidLength)
+        !padded && rem4 == 1 -> return Err(Codec::Error::InvalidLength)
+        _ -> ()
+    }
+    let pad_count: 0..=2 = if padded {
+        let last1 = src[raw_len - 1]
+        let last2 = src[raw_len - 2]
+        match {
+            last1 == '=' && last2 == '=' -> 2
+            last1 == '=' -> 1
+            _ -> 0
+        }
+    } else {
+        0
+    }
+    let eff_len = raw_len - pad_count
+    let full = eff_len / 4
+    if full * 3 > dst_len {
+        return Err(Codec::Error::BufferTooSmall)
+    }
+    -- Check the partial group before writing any full groups.
+    let si = full * 4
+    let di = full * 3
+    let rem = eff_len - si
+    var out_len: 0..=dst_len = di
+    match {
+        rem == 3 -> {
+            if di + 2 > dst_len {
+                return Err(Codec::Error::BufferTooSmall)
+            }
+            let v0 = ^decode_byte(src[si], alphabet)
+            let v1 = ^decode_byte(src[si + 1], alphabet)
+            let v2 = ^decode_byte(src[si + 2], alphabet)
+            let (first, second, padding) = macro {
+                bits(v0, v1, v2) { v0 | v1 | v2 -> 8 | 8 | 2 }
+            }
+            if padding != 0 {
+                return Err(Codec::Error::InvalidPadding)
+            }
+            dst[di] = first
+            dst[di + 1] = second
+            out_len = di + 2
+        }
+        rem == 2 -> {
+            if di + 1 > dst_len {
+                return Err(Codec::Error::BufferTooSmall)
+            }
+            let v0 = ^decode_byte(src[si], alphabet)
+            let v1 = ^decode_byte(src[si + 1], alphabet)
+            let (first, padding) = macro {
+                bits(v0, v1) { v0 | v1 -> 8 | 4 }
+            }
+            if padding != 0 {
+                return Err(Codec::Error::InvalidPadding)
+            }
+            dst[di] = first
+            out_len = di + 1
+        }
+        _ -> ()
+    }
+    per 0..(raw_len / 4) as group {
+        -- A padded final quartet was consumed by the tail above.
+        if group >= full { leave }
+        let si = group * 4
+        let di = group * 3
+        let v0 = ^decode_byte(src[si], alphabet)
+        let v1 = ^decode_byte(src[si + 1], alphabet)
+        let v2 = ^decode_byte(src[si + 2], alphabet)
+        let v3 = ^decode_byte(src[si + 3], alphabet)
+        let (first, second, third) = macro {
+            bits(v0, v1, v2, v3) { v0 | v1 | v2 | v3 -> 8 | 8 | 8 }
+        }
+        dst[di] = first
+        dst[di + 1] = second
+        dst[di + 2] = third
+    }
+    Ok(out_len)
+}
+
+-- Encodes arbitrary bytes. Reports Overflow if the output cannot fit one Ril string.
+pub fn encode(
+    data: bytes,
+    alphabet: Alphabet = Alphabet::Standard,
+    padded: bool = true,
+) @gc -> !<str, Codec::Error> {
+    let need = ^Codec::output_size(encoded_len(len(data), padded: padded))
+    let mut buf = Array::repeat<U8>(0, need)
+    let written = ^encode_into(data, mut buf, alphabet: alphabet, padded: padded)
+    Codec::text(ref buf, written)
+}
+
+-- Decodes a Base64 string into raw bytes.
+pub fn decode(
+    text: str,
+    alphabet: Alphabet = Alphabet::Standard,
+    padded: bool = true,
+) @gc -> !<bytes, Codec::Error> {
+    let raw = String::encode_utf8(text)
+    let cap = max_decoded_len(len(raw))
+    let mut buf: []U8 = Array::repeat<U8>(0, cap)
+    let written = ^decode_into(raw, mut buf, alphabet: alphabet, padded: padded)
+    Ok(Bytes::from_slice(ref buf, 0, written))
+}
+
+-- Encodes `data` as unpadded Base64URL (RFC 4648 section 5).
+pub fn encode_url(data: bytes) @gc -> !<str, Codec::Error> {
+    encode(data, alphabet: Alphabet::UrlSafe, padded: false)
+}
+
+-- Decodes an unpadded Base64URL string (RFC 4648 section 5).
+pub fn decode_url(text: str) @gc -> !<bytes, Codec::Error> {
+    decode(text, alphabet: Alphabet::UrlSafe, padded: false)
+}

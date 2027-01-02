@@ -1,4 +1,4 @@
--- Black-box tests for `packages/log`.
+-- Black-box tests for `pkgs/log`.
 
 use std/io
 use std/test

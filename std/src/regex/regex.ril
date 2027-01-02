@@ -1,0 +1,834 @@
+-- Linear-time regular expression engine (`std/regex`).
+--
+-- Architecture:
+-- - Compiles regular expressions to a flat Thompson NFA instruction program (`[]Inst`).
+-- - Simulates active NFA states in lockstep with generation-stamped deduplication, guaranteeing
+--   strict O(m * n) worst-case time complexity (zero catastrophic backtracking / ReDoS-proof).
+-- - 100% pure Ril with zero C dependencies across all targets.
+-- - Companion `std/regex/glob` submodule provides path glob matching (`*`, `**`, `?`, `[...]`, `{a,b}`).
+
+-- Structured regular expression compilation error.
+pub type sum Error {
+    EmptyPattern
+    UnclosedGroup
+    UnclosedClass
+    UnexpectedToken(str)
+    InvalidQuantifier(str)
+    InvalidEscape(str)
+    InvalidRange(str)
+    PatternTooLarge
+}
+
+-- Returns a human-readable diagnostic message for `error`.
+pub fn message(error: Error) @gc -> str {
+    match error {
+        Error::EmptyPattern -> "empty regular expression pattern"
+        Error::UnclosedGroup -> "unclosed '(' group in regular expression"
+        Error::UnclosedClass -> "unclosed '[' character class in regular expression"
+        Error::UnexpectedToken(tok) -> "unexpected token in regular expression: {tok}"
+        Error::InvalidQuantifier(msg) -> "invalid quantifier: {msg}"
+        Error::InvalidEscape(msg) -> "invalid escape sequence: {msg}"
+        Error::InvalidRange(msg) -> "invalid character class range: {msg}"
+        Error::PatternTooLarge -> "regular expression exceeds nesting or instruction limits"
+    }
+}
+
+-- Match span returned by `find` and `find_all` (UTF-8 byte offsets `[start, end)`).
+pub type nom Match(.{
+    start: int,
+    end: int,
+    text: str,
+})
+
+type nom CharRange(.{
+    lo: int,
+    hi: int,
+})
+
+type nom CharClass(.{
+    negated: bool,
+    ranges: []CharRange,
+})
+
+type sum Inst {
+    Match
+    Literal(int)
+    AnyNotNewline
+    Class(int)
+    StartAnchor
+    EndAnchor
+    Jump(int)
+    Split(int, int)
+}
+
+-- Compiled linear-time Thompson NFA regular expression.
+pub type(sub) nom Regex(.{
+    source: str,
+    ops: []Inst,
+    classes: []CharClass,
+})
+
+type sum Ast {
+    Empty
+    Literal(int)
+    Any
+    StartAnchor
+    EndAnchor
+    Class(int)
+    Concat([]Ast)
+    Alt([]Ast)
+    Star(Ast)
+    Plus(Ast)
+    Opt(Ast)
+    Repeat(Ast, int, ?int)
+}
+
+type nom Parser(.{
+    scalars: []int,
+    var pos: int,
+    mut classes: []CharClass,
+})
+
+meta let MAX_NFA_INSTS: int = 8192
+-- Bounds group parsing and recursive pattern compilation.
+pub meta let MAX_NESTING_DEPTH: int = 64
+
+fn scalar_text(cp: int) @gc -> str {
+    String::from_scalar(cp) ?? "?"
+}
+
+mut fn add_class(mut p: Parser, negated: bool, ranges: []CharRange) @gc -> int {
+    let id: int = len(ref p._.classes)
+    Array::push(mut p._.classes, CharClass::(.{ negated, ranges }))
+    id
+}
+
+mut fn add_builtin_class(mut p: Parser, kind: int) @gc -> ?int {
+    match kind {
+        'd' -> Some(add_class(mut p, false, [CharRange::(.{ lo: '0', hi: '9' })]))
+        'D' -> Some(add_class(mut p, true, [CharRange::(.{ lo: '0', hi: '9' })]))
+        'w' ->
+            Some(add_class(
+                mut p,
+                false,
+                [
+                    CharRange::(.{ lo: '0', hi: '9' }),
+                    CharRange::(.{ lo: 'A', hi: 'Z' }),
+                    CharRange::(.{ lo: 'a', hi: 'z' }),
+                    CharRange::(.{ lo: '_', hi: '_' }),
+                ],
+            ))
+        'W' ->
+            Some(add_class(
+                mut p,
+                true,
+                [
+                    CharRange::(.{ lo: '0', hi: '9' }),
+                    CharRange::(.{ lo: 'A', hi: 'Z' }),
+                    CharRange::(.{ lo: 'a', hi: 'z' }),
+                    CharRange::(.{ lo: '_', hi: '_' }),
+                ],
+            ))
+        's' ->
+            Some(add_class(
+                mut p,
+                false,
+                [
+                    CharRange::(.{ lo: 9, hi: 13 }),
+                    CharRange::(.{ lo: ' ', hi: ' ' }),
+                ],
+            ))
+        'S' ->
+            Some(add_class(
+                mut p,
+                true,
+                [
+                    CharRange::(.{ lo: 9, hi: 13 }),
+                    CharRange::(.{ lo: ' ', hi: ' ' }),
+                ],
+            ))
+        _ -> None
+    }
+}
+
+mut fn push_builtin_ranges(mut out: []CharRange, kind: int) @gc -> bool {
+    match kind {
+        'd' -> {
+            Array::push(mut out, CharRange::(.{ lo: '0', hi: '9' }))
+            true
+        }
+        'w' -> {
+            Array::push(mut out, CharRange::(.{ lo: '0', hi: '9' }))
+            Array::push(mut out, CharRange::(.{ lo: 'A', hi: 'Z' }))
+            Array::push(mut out, CharRange::(.{ lo: 'a', hi: 'z' }))
+            Array::push(mut out, CharRange::(.{ lo: '_', hi: '_' }))
+            true
+        }
+        's' -> {
+            Array::push(mut out, CharRange::(.{ lo: 9, hi: 13 }))
+            Array::push(mut out, CharRange::(.{ lo: ' ', hi: ' ' }))
+            true
+        }
+        _ -> false
+    }
+}
+
+fn escape_char_code(c: int) @gc -> ?int {
+    match c {
+        'n' -> Some(10)
+        'r' -> Some(13)
+        't' -> Some(9)
+        '0' -> Some(0)
+        | '\\'
+        | '.'
+        | '+'
+        | '*'
+        | '?'
+        | '('
+        | ')'
+        | '['
+        | ']'
+        | '{'
+        | '}'
+        | '|'
+        | '^'
+        | '$'
+        | '-'
+        | '/' -> Some(c)
+        _ -> None
+    }
+}
+
+ref fn p_peek(ref p: Parser) @gc -> ?int {
+    let pos = p._.pos
+    if in(pos, 0..len(p._.scalars)) { Some(p._.scalars[pos]) } else { None }
+}
+
+ref fn p_peek_at(ref p: Parser, offset: int) @gc -> ?int {
+    let idx = p._.pos + offset
+    if in(idx, 0..len(p._.scalars)) { Some(p._.scalars[idx]) } else { None }
+}
+
+mut fn p_next(mut p: Parser) @gc -> ?int {
+    let pos = p._.pos
+    if in(pos, 0..len(p._.scalars)) {
+        let ch = p._.scalars[pos]
+        p._.pos = pos + 1
+        Some(ch)
+    } else {
+        None
+    }
+}
+
+mut fn parse_uint_digits(mut p: Parser) @gc -> !<int, Error> {
+    var acc: int = 0
+    var count: int = 0
+    loop @diverge {
+        let Some(cp) = p_peek(ref p) else { leave }
+        if !in(cp, '0'..='9') {
+            leave
+        }
+        p._.pos += 1
+        if acc > 10000 {
+            return Err(Error::PatternTooLarge)
+        }
+        acc = acc * 10 + (cp - '0')
+        count += 1
+        recur()
+    }
+    if count == 0 {
+        return Err(Error::InvalidQuantifier("expected integer bound inside {{...}}"))
+    }
+    Ok(acc)
+}
+
+mut fn parse_class_range_end(mut p: Parser, lo: int) @gc -> !<CharRange, Error> {
+    let Some(hi_ch) = p_next(mut p) else {
+        return Err(Error::UnclosedClass)
+    }
+    let hi = if hi_ch == '\\' {
+        let Some(esc2) = p_next(mut p) else {
+            return Err(Error::InvalidEscape("trailing backslash in range"))
+        }
+        escape_char_code(esc2) ?? esc2
+    } else {
+        hi_ch
+    }
+    if hi < lo {
+        return Err(Error::InvalidRange("range end precedes range start"))
+    }
+    Ok(CharRange::(.{ lo, hi }))
+}
+
+mut fn parse_class(mut p: Parser) @gc -> !<Ast, Error> {
+    var negated = false
+    if let Some('^') = p_peek(ref p) {
+        negated = true
+        p._.pos += 1
+    }
+    let mut ranges: []CharRange = []
+    var first = true
+    loop @diverge {
+        let Some(ch) = p_next(mut p) else {
+            return Err(Error::UnclosedClass)
+        }
+        if ch == ']' && !first {
+            leave
+        }
+        first = false
+        var lo: int = 0
+        var is_multi = false
+        if ch == '\\' {
+            let Some(esc) = p_next(mut p) else {
+                return Err(Error::InvalidEscape("trailing backslash inside character class"))
+            }
+            if push_builtin_ranges(mut ranges, esc) {
+                is_multi = true
+            } else {
+                lo = escape_char_code(esc) ?? esc
+            }
+        } else {
+            lo = ch
+        }
+
+        if !is_multi {
+            if let Some('-') = p_peek(ref p) &&
+                let Some(after) = p_peek_at(ref p, 1) &&
+                after != ']' {
+                p._.pos += 1
+                let rng = ^parse_class_range_end(mut p, lo)
+                Array::push(mut ranges, rng)
+            } else {
+                Array::push(mut ranges, CharRange::(.{ lo, hi: lo }))
+            }
+        }
+        recur()
+    }
+    let frozen_ranges = clone(ref ranges)
+    let cid = add_class(mut p, negated, frozen_ranges)
+    Ok(Ast::Class(cid))
+}
+
+mut fn parse_atom(mut p: Parser, depth: int) @gc -> !<Ast, Error> {
+    if depth > MAX_NESTING_DEPTH {
+        return Err(Error::PatternTooLarge)
+    }
+    let Some(ch) = p_next(mut p) else {
+        return Err(Error::UnexpectedToken("end of pattern"))
+    }
+    match ch {
+        '.' -> Ok(Ast::Any)
+        '^' -> Ok(Ast::StartAnchor)
+        '$' -> Ok(Ast::EndAnchor)
+        '[' -> parse_class(mut p)
+        '(' -> {
+            -- Support non-capturing `(?:...)` cleanly alongside `(...)`.
+            if let Some('?') = p_peek(ref p) {
+                let Some(':') = p_peek_at(ref p, 1) else {
+                    return Err(Error::UnexpectedToken("unsupported '(?' group extension"))
+                }
+                p._.pos += 2
+            }
+            -- lint: allow(may_abort, may_diverge) -- recursion depth capped at MAX_NESTING_DEPTH (64)
+            let inner = ^parse_alt(mut p, depth + 1)
+            match p_next(mut p) {
+                Some(')') -> Ok(inner)
+                _ -> Err(Error::UnclosedGroup)
+            }
+        }
+        '\\' -> {
+            let Some(esc) = p_next(mut p) else {
+                return Err(Error::InvalidEscape("trailing backslash"))
+            }
+            if let Some(cid) = add_builtin_class(mut p, esc) {
+                return Ok(Ast::Class(cid))
+            }
+            match escape_char_code(esc) {
+                Some(code) -> Ok(Ast::Literal(code))
+                None -> Err(Error::InvalidEscape("\\{scalar_text(esc)}"))
+            }
+        }
+        '*' | '+' | '?' | '{' | ')' | '|' -> Err(Error::UnexpectedToken(scalar_text(ch)))
+        _ -> Ok(Ast::Literal(ch))
+    }
+}
+
+mut fn parse_brace_quantifier(mut p: Parser, node: Ast) @gc -> !<Ast, Error> {
+    let min_n = ^parse_uint_digits(mut p)
+    var max_opt: ?int = Some(min_n)
+    match p_peek(ref p) {
+        Some(',') -> {
+            p._.pos += 1
+            if let Some('}') = p_peek(ref p) {
+                max_opt = None
+            } else {
+                let max_n = ^parse_uint_digits(mut p)
+                if max_n < min_n {
+                    return Err(Error::InvalidQuantifier("max < min in {{m,n}}"))
+                }
+                max_opt = Some(max_n)
+            }
+        }
+        Some('}') -> ()
+        _ -> return Err(Error::InvalidQuantifier("expected ',' or '}}'"))
+    }
+    match p_next(mut p) {
+        Some('}') -> Ok(Ast::Repeat(node, min_n, max_opt))
+        _ -> Err(Error::InvalidQuantifier("unclosed '{{' quantifier"))
+    }
+}
+
+mut fn parse_quantified(mut p: Parser, depth: int) @gc -> !<Ast, Error> {
+    -- lint: allow(may_abort, may_diverge) -- recursion depth capped at MAX_NESTING_DEPTH (64)
+    var node = ^parse_atom(mut p, depth)
+    loop @diverge {
+        let Some(ch) = p_peek(ref p) else { leave }
+        match ch {
+            '*' -> {
+                p._.pos += 1
+                node = Ast::Star(node)
+                recur()
+            }
+            '+' -> {
+                p._.pos += 1
+                node = Ast::Plus(node)
+                recur()
+            }
+            '?' -> {
+                p._.pos += 1
+                node = Ast::Opt(node)
+                recur()
+            }
+            '{' -> {
+                p._.pos += 1
+                node = ^parse_brace_quantifier(mut p, node)
+                recur()
+            }
+            _ -> leave
+        }
+    }
+    Ok(node)
+}
+
+mut fn parse_concat(mut p: Parser, depth: int) @gc -> !<Ast, Error> {
+    let mut items: []Ast = []
+    loop @diverge {
+        let Some(ch) = p_peek(ref p) else { leave }
+        if ch == '|' || ch == ')' {
+            leave
+        }
+        -- lint: allow(may_abort, may_diverge) -- recursion depth capped at MAX_NESTING_DEPTH (64)
+        let part = ^parse_quantified(mut p, depth)
+        Array::push(mut items, part)
+        recur()
+    }
+    let n = len(ref items)
+    match {
+        n == 0 -> Ok(Ast::Empty)
+        n == 1 -> Ok(items[0])
+        _ -> {
+            let frozen: []Ast = clone(ref items)
+            Ok(Ast::Concat(frozen))
+        }
+    }
+}
+
+mut fn parse_alt(mut p: Parser, depth: int) @gc -> !<Ast, Error> {
+    -- lint: allow(may_abort, may_diverge) -- recursion depth capped at MAX_NESTING_DEPTH (64)
+    let first = ^parse_concat(mut p, depth)
+    let mut branches: []Ast = [first]
+    loop @diverge {
+        let Some('|') = p_peek(ref p) else { leave }
+        p._.pos += 1
+        let next_b = ^parse_concat(mut p, depth)
+        Array::push(mut branches, next_b)
+        recur()
+    }
+    if len(ref branches) == 1 {
+        Ok(first)
+    } else {
+        let frozen: []Ast = clone(ref branches)
+        Ok(Ast::Alt(frozen))
+    }
+}
+
+mut fn emit_inst(mut ops: []Inst, inst: Inst) @gc -> !<int, Error> {
+    let idx: int = len(ref ops)
+    if idx >= MAX_NFA_INSTS {
+        return Err(Error::PatternTooLarge)
+    }
+    Array::push(mut ops, inst)
+    Ok(idx)
+}
+
+mut fn patch_inst(mut ops: []Inst, idx: int, inst: Inst) -> () {
+    if in(idx, 0..len(ref ops)) {
+        ops[idx] = inst
+    }
+}
+
+mut fn compile_ast(mut ops: []Inst, node: Ast, depth: int) @gc -> !<(), Error> {
+    if depth > MAX_NESTING_DEPTH {
+        return Err(Error::PatternTooLarge)
+    }
+    match node {
+        Ast::Empty -> Ok()
+        Ast::Literal(cp) -> {
+            ^emit_inst(mut ops, Inst::Literal(cp))
+            Ok()
+        }
+        Ast::Any -> {
+            ^emit_inst(mut ops, Inst::AnyNotNewline)
+            Ok()
+        }
+        Ast::StartAnchor -> {
+            ^emit_inst(mut ops, Inst::StartAnchor)
+            Ok()
+        }
+        Ast::EndAnchor -> {
+            ^emit_inst(mut ops, Inst::EndAnchor)
+            Ok()
+        }
+        Ast::Class(cid) -> {
+            ^emit_inst(mut ops, Inst::Class(cid))
+            Ok()
+        }
+        Ast::Concat(parts) -> {
+            per parts as part {
+                -- lint: allow(may_abort, may_diverge) -- AST depth bounded by MAX_NESTING_DEPTH (64)
+                ^compile_ast(mut ops, part, depth + 1)
+            }
+            Ok()
+        }
+        Ast::Alt(branches) -> {
+            let nb = len(branches)
+            if nb == 0 {
+                return Ok()
+            }
+            let mut end_jumps: []int = []
+            per 0..nb as i {
+                if i + 1 == nb {
+                    ^compile_ast(mut ops, branches[i], depth + 1)
+                } else {
+                    let split_pc = ^emit_inst(mut ops, Inst::Split(0, 0))
+                    let branch_start: int = len(ref ops)
+                    ^compile_ast(mut ops, branches[i], depth + 1)
+                    let jmp_pc = ^emit_inst(mut ops, Inst::Jump(0))
+                    Array::push(mut end_jumps, jmp_pc)
+                    let next_start: int = len(ref ops)
+                    patch_inst(mut ops, split_pc, Inst::Split(branch_start, next_start))
+                }
+            }
+            let after_all: int = len(ref ops)
+            per end_jumps as jpc {
+                patch_inst(mut ops, jpc, Inst::Jump(after_all))
+            }
+            Ok()
+        }
+        Ast::Star(inner) -> {
+            let split_pc = ^emit_inst(mut ops, Inst::Split(0, 0))
+            let body_start: int = len(ref ops)
+            ^compile_ast(mut ops, inner, depth + 1)
+            ^emit_inst(mut ops, Inst::Jump(split_pc))
+            let after: int = len(ref ops)
+            patch_inst(mut ops, split_pc, Inst::Split(body_start, after))
+            Ok()
+        }
+        Ast::Plus(inner) -> {
+            let body_start: int = len(ref ops)
+            ^compile_ast(mut ops, inner, depth + 1)
+            let split_pc = ^emit_inst(mut ops, Inst::Split(0, 0))
+            let after: int = len(ref ops)
+            patch_inst(mut ops, split_pc, Inst::Split(body_start, after))
+            Ok()
+        }
+        Ast::Opt(inner) -> {
+            let split_pc = ^emit_inst(mut ops, Inst::Split(0, 0))
+            let body_start: int = len(ref ops)
+            ^compile_ast(mut ops, inner, depth + 1)
+            let after: int = len(ref ops)
+            patch_inst(mut ops, split_pc, Inst::Split(body_start, after))
+            Ok()
+        }
+        Ast::Repeat(inner, min_n, max_opt) -> {
+            if min_n > 0 {
+                per 0..min_n {
+                    ^compile_ast(mut ops, inner, depth + 1)
+                }
+            }
+            match max_opt {
+                None -> compile_ast(mut ops, Ast::Star(inner), depth + 1)
+                Some(max_n) -> {
+                    if max_n > min_n {
+                        per 0..(max_n - min_n) {
+                            ^compile_ast(mut ops, Ast::Opt(inner), depth + 1)
+                        }
+                    }
+                    Ok()
+                }
+            }
+        }
+    }
+}
+
+-- Compiles `src` into a linear-time Thompson NFA `Regex`.
+pub fn compile(src: str) @gc -> !<Regex, Error> {
+    let scalars = String::scalars(src)
+    if len(scalars) == 0 {
+        return Err(Error::EmptyPattern)
+    }
+    let mut p = Parser::(.{ scalars, var pos: 0, mut classes: [] })
+    let ast = ^parse_alt(mut p, 0)
+    if let Some(rem) = p_peek(ref p) {
+        return Err(Error::UnexpectedToken(scalar_text(rem)))
+    }
+    let mut ops: []Inst = []
+    ^compile_ast(mut ops, ast, 0)
+    ^emit_inst(mut ops, Inst::Match)
+    let frozen_ops: []Inst = clone(ref ops)
+    let frozen_classes: []CharClass = clone(ref p._.classes)
+    Ok(Regex::(.{
+        source: src,
+        ops: frozen_ops,
+        classes: frozen_classes,
+    }))
+}
+
+-- Returns the source pattern string of `re`.
+pub fn pattern(re: Regex) -> str {
+    re._.source
+}
+
+fn match_class(cls: CharClass, cp: int) -> bool {
+    var hit = false
+    per cls._.ranges as r {
+        if in(cp, r._.lo..=r._.hi) {
+            hit = true
+            leave
+        }
+    }
+    if cls._.negated { !hit } else { hit }
+}
+
+fn utf8_scalar_byte_len(cp: int) -> int {
+    match {
+        cp <= 0x7F -> 1
+        cp <= 0x7FF -> 2
+        cp <= 0xFFFF -> 3
+        _ -> 4
+    }
+}
+
+type nom StateSet(.{
+    mut seen_gen: []int,
+    mut state_start: []int,
+    mut active: []int,
+})
+
+fn state_set(n: Nat) @gc -> new StateSet {
+    StateSet::(.{
+        mut seen_gen: [per 0..n -> 0],
+        mut state_start: [per 0..n -> 0],
+        mut active: [],
+    })
+}
+
+-- Every epsilon edge in this closure has the same start offset.
+mut fn add_state(
+    re: Regex,
+    pc: int,
+    start: int,
+    bounds: (int, int),
+    mut set: StateSet,
+) @gc -> () {
+    let (pos, end) = bounds
+    let gen = pos + 1
+    let mut work = [pc]
+    loop @diverge {
+        let Some(cur) = Array::pop(mut work) else { leave }
+        if !in(cur, 0..len(re._.ops)) || cur >= len(ref set._.seen_gen) ||
+            cur >= len(ref set._.state_start) {
+            recur()
+        }
+        if set._.seen_gen[cur] == gen && set._.state_start[cur] <= start { recur() }
+        if set._.seen_gen[cur] != gen {
+            set._.seen_gen[cur] = gen
+            Array::push(mut set._.active, cur)
+        }
+        set._.state_start[cur] = start
+        match re._.ops[cur] {
+            Inst::Jump(dst) -> Array::push(mut work, dst)
+            Inst::Split(a, b) -> {
+                Array::push(mut work, b)
+                Array::push(mut work, a)
+            }
+            Inst::StartAnchor if pos == 0 -> Array::push(mut work, cur + 1)
+            Inst::EndAnchor if pos == end -> Array::push(mut work, cur + 1)
+            _ -> ()
+        }
+        recur()
+    }
+}
+
+type Span = .{ start: int, end: int }
+
+ref fn accepted(re: Regex, ref set: StateSet, end: int, previous: ?Span) @gc -> ?Span {
+    per set._.active as pc, previous as best {
+        if !in(pc, 0..len(re._.ops)) || pc >= len(ref set._.state_start) { onward best }
+        let Inst::Match = re._.ops[pc] else { onward best }
+        let start = set._.state_start[pc]
+        if let Some(old) = best && old.start < start { onward best }
+        Some(Span.{ start, end })
+    }
+}
+
+fn matches_scalar(re: Regex, inst: Inst, cp: int) -> bool {
+    match inst {
+        Inst::Literal(expected) -> cp == expected
+        Inst::AnyNotNewline -> cp != '\n'
+        Inst::Class(id) ->
+            if in(id, 0..len(re._.classes)) { match_class(re._.classes[id], cp) } else { false }
+        _ -> false
+    }
+}
+
+fn find_span(re: Regex, scalars: []int, from_char: int) @gc -> ?Span {
+    let n = len(scalars)
+    if !in(from_char, 0..=n) { return None }
+    let size = len(re._.ops)
+    let mut sets: [mut]StateSet = [state_set(size), state_set(size)]
+    var best: ?Span = None
+    per from_char..=n as idx {
+        if best == None {
+            add_state(re, 0, idx, (idx, n), mut sets[0])
+        }
+        best = accepted(re, ref sets[0], idx, best)
+        if idx == n { leave }
+        let active = advance(ref sets[0], mut sets[1], idx, scalars[idx], best)
+        if best != None && !active { leave }
+        Array::swap(mut sets, 0, 1)
+    }
+    best
+where
+    mut fn advance(
+        ref cur: StateSet,
+        mut next: StateSet,
+        idx: int,
+        cp: int,
+        best: ?Span,
+    ) @gc -> bool {
+        Array::clear(mut next._.active)
+        per cur._.active as pc {
+            if !in(pc, 0..len(re._.ops)) || pc >= len(ref cur._.state_start) { onward }
+            let start = cur._.state_start[pc]
+            if let Some(hit) = best && start > hit.start { onward }
+            if matches_scalar(re, re._.ops[pc], cp) {
+                add_state(re, pc + 1, start, (idx + 1, n), mut next)
+            }
+        }
+        len(ref next._.active) > 0
+    }
+}
+
+fn materialize(span: Span, offsets: []int, raw: bytes) @gc -> ?Match {
+    let start = ^offsets?[span.start]
+    let end = ^offsets?[span.end]
+    let text = ^String::decode_utf8(^raw?[start..end])
+    Some(Match::(.{ start, end, text }))
+}
+
+fn build_scalar_index(text: str) @gc -> ([]int, []int) {
+    let scalars = String::scalars(text)
+    let offsets = {
+        let mut arr: []int = []
+        var bpos: int = 0
+        per scalars as cp {
+            Array::push(mut arr, bpos)
+            bpos += utf8_scalar_byte_len(cp)
+        }
+        Array::push(mut arr, bpos)
+        arr
+    }
+    (scalars, offsets)
+}
+
+-- Returns `true` if `re` matches anywhere inside `text`.
+pub fn is_match(re: Regex, text: str) @gc -> bool {
+    find_span(re, String::scalars(text), 0) != None
+}
+
+-- Returns the leftmost match of `re` in `text`, or `None`.
+pub fn find(re: Regex, text: str) @gc -> ?Match {
+    let (scalars, offsets) = build_scalar_index(text)
+    let span = ^find_span(re, scalars, 0)
+    materialize(span, offsets, String::encode_utf8(text))
+}
+
+-- Returns all non-overlapping matches of `re` in `text`.
+pub fn find_all(re: Regex, text: str) @gc -> new []Match {
+    let (scalars, offsets) = build_scalar_index(text)
+    let raw = String::encode_utf8(text)
+    let mut out: []Match = []
+    loop 0..=len(scalars) as pos {
+        let Some(hit) = find_span(re, scalars, pos) else { leave }
+        let Some(m) = materialize(hit, offsets, raw) else { leave }
+        Array::push(mut out, m)
+        if hit.end > hit.start && hit.end > pos {
+            recur(hit.end)
+        }
+        if hit.start > pos {
+            recur(hit.start + 1)
+        }
+        recur(pos + 1)
+    }
+    out
+}
+
+-- Replaces every non-overlapping match of `re` in `text` with literal `replacement`.
+pub fn replace_all(re: Regex, text: str, replacement: str) @gc -> str {
+    let matches = find_all(re, text)
+    if len(matches) == 0 {
+        return text
+    }
+    let raw = String::encode_utf8(text)
+    let rep_bytes = String::encode_utf8(replacement)
+    let total = len(raw)
+    let mut b = Bytes::Builder::create()
+    var last: int = 0
+    per matches as m {
+        if in(last, 0..m._.start) && m._.start <= total {
+            Bytes::Builder::push_range(mut b, raw, last, m._.start - last)
+        }
+        Bytes::Builder::push(mut b, rep_bytes)
+        last = m._.end
+    }
+    if in(last, 0..total) {
+        Bytes::Builder::push_range(mut b, raw, last, total - last)
+    }
+    String::decode_utf8(Bytes::Builder::finish(ref b)) ?? text
+}
+
+-- Splits `text` by every non-overlapping match of `re`.
+pub fn split(re: Regex, text: str) @gc -> new []str {
+    let matches = find_all(re, text)
+    let raw = String::encode_utf8(text)
+    let total = len(raw)
+    let mut parts: []str = []
+    var last: int = 0
+    per matches as m {
+        let piece = if in(last, 0..=m._.start) && m._.start <= total {
+            String::decode_utf8(raw[last..m._.start]) ?? ""
+        } else {
+            ""
+        }
+        Array::push(mut parts, piece)
+        last = m._.end
+    }
+    let tail = if in(last, 0..=total) {
+        String::decode_utf8(raw[last..]) ?? ""
+    } else {
+        ""
+    }
+    Array::push(mut parts, tail)
+    parts
+}

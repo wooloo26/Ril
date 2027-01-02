@@ -1,0 +1,98 @@
+-- Function combinators and higher-order adapters (`std/fp/fn`).
+--
+-- Direct combinators can run without GC when their arguments and invoked callbacks allow it.
+-- Returning a captured closure can require allocation even before that closure runs.
+
+-- Identity function returning `x` unchanged.
+pub fn identity<T>(x: T) -> T {
+    x
+}
+
+-- Applies `f` to `x`.
+pub fn apply<A, B, @E>(x: A, f: fn(A) @E &.. -> B) @E -> B {
+    f(x)
+}
+
+-- Observes `x` via `side` and returns `x` unchanged.
+pub fn tap<T, @E>(x: T, side: fn(T) @E &.. -> ()) @E -> T {
+    side(x)
+    x
+}
+
+-- Mutates `x` in place via `side`.
+pub mut fn tap_mut<T |> Meta::Writable, @E>(mut x: T, side: fn(mut T) @E &.. -> ()) @E -> () {
+    side(mut x)
+}
+
+-- Projects both `a` and `b` through `proj` and combines them with `combine` (Haskell's `on`).
+pub fn on<A, B, C, @E1, @E2>(
+    a: A,
+    b: A,
+    proj: fn(A) @E1 &.. -> B,
+    combine: fn(B, B) @E2 &.. -> C,
+) @E1 @E2 -> C {
+    combine(proj(a), proj(b))
+}
+
+-- Calls binary function `f` with swapped argument order `(b, a)`.
+pub fn flip_apply<A, B, C, @E>(a: A, b: B, f: fn(B, A) @E &.. -> C) @E -> C {
+    f(b, a)
+}
+
+-- Applies `f` and `g` to the same input `x`, returning both results as a pair.
+pub fn both<A, B, C, @E1, @E2>(
+    x: A,
+    f: fn(A) @E1 &.. -> B,
+    g: fn(A) @E2 &.. -> C,
+) @E1 @E2 -> (B, C) {
+    (f(x), g(x))
+}
+
+-- Applies `f` to `x` when `cond` is true; otherwise returns `x` unchanged.
+pub fn apply_if<T, @E>(x: T, cond: bool, f: fn(T) @E &.. -> T) @E -> T {
+    if cond { f(x) } else { x }
+}
+
+-- Applies `step` to `init` exactly `count` times, returning the final value.
+pub fn iterate_n<T, @E>(init: T, count: U62, step: fn(T) @E &.. -> T) @E -> T {
+    var acc = init
+    per 0..count {
+        acc = step(acc)
+    }
+    acc
+}
+
+-- Returns a closure that ignores its argument and always produces `value`.
+pub fn always<A, B>(value: A) -> fn(B) -> A {
+    \_ -> value
+}
+
+-- Forward composition: `then(f, g)` yields `\x -> g(f(x))`.
+pub fn then<A, B, C>(f: fn(A) -> B, g: fn(B) -> C) -> fn(A) -> C {
+    \x -> g(f(x))
+}
+
+-- Mathematical composition: `compose(g, f)` yields `\x -> g(f(x))`.
+pub fn compose<A, B, C>(g: fn(B) -> C, f: fn(A) -> B) -> fn(A) -> C {
+    \x -> g(f(x))
+}
+
+-- Flips the parameter order of a binary function `f`.
+pub fn flip<A, B, C>(f: fn(A, B) -> C) -> fn(B, A) -> C {
+    \b, a -> f(a, b)
+}
+
+-- Negates a predicate function.
+pub fn negate<T>(pred: fn(T) -> bool) -> fn(T) -> bool {
+    \x -> !pred(x)
+}
+
+-- Combines two predicates with logical conjunction (`&&`).
+pub fn all_of<T>(p1: fn(T) -> bool, p2: fn(T) -> bool) -> fn(T) -> bool {
+    \x -> p1(x) && p2(x)
+}
+
+-- Combines two predicates with logical disjunction (`||`).
+pub fn any_of<T>(p1: fn(T) -> bool, p2: fn(T) -> bool) -> fn(T) -> bool {
+    \x -> p1(x) || p2(x)
+}

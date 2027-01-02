@@ -1,5 +1,0 @@
-[package]
-name = "regex"
-version = "0.1.0"
-edition = "2026"
-description = "Official Ril linear-time backtrack-free Thompson NFA regular expressions and path globs"

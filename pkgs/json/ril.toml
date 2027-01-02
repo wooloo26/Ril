@@ -1,5 +1,0 @@
-[package]
-name = "json"
-
-[dependencies]
-codec = { path = "../codec" }

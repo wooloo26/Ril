@@ -1,5 +1,0 @@
-[package]
-name = "fp"
-version = "0.1.0"
-edition = "2026"
-description = "Idiomatic Ril functional programming combinators, ordering helpers, algebraic effects, accumulative validation, pull iterators, and linear Ctl generators"

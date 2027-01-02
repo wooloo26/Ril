@@ -2,10 +2,10 @@
 
 use std/fs
 use std/io
+use std/json
 use std/path
 use std/time
 use cli
-use json
 use pkg/coverage
 use pkg/spec
 

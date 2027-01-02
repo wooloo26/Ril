@@ -10,12 +10,12 @@
 --   + `Net::simulate()` + `Tls::passthrough()`.
 
 use std/bits
+use std/codec
+use std/codec/base64
 use std/endian
 use std/net
 use std/sync
 use std/task
-use codec
-use codec/base64
 use tls
 use pkg as Http
 use pkg/wire

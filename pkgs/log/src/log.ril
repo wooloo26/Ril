@@ -1,7 +1,7 @@
 -- Minimal capability-based structured logging contract (`eff Log`, lexical spans, 4 basic handlers, and `@no(gc)` `RawLog`).
 
 use std/io
-use json
+use std/json
 
 -- Severity level ordered from most verbose (`Trace`) to most severe (`Error`).
 pub type sum Level {

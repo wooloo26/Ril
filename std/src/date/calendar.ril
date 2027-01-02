@@ -1,0 +1,204 @@
+-- Proleptic Gregorian calendar dates from year -99999 through year 99999.
+
+use std/core::compare
+use std/date/types::(Error, Weekday, pad2, pad4_year, parse_ascii_digits)
+
+-- Earliest supported year, inclusive.
+pub meta let MIN_YEAR: int = -99999
+-- Latest supported year, inclusive.
+pub meta let MAX_YEAR: int = 99999
+
+-- March starts a year so that February 29 always ends a four-year block.
+-- Three century years omit that leap day in every 400-year era.
+meta let YEARS_PER_ERA: int = 400
+meta let DAYS_PER_QUAD: int = 4 * 365 + 1
+meta let DAYS_PER_CENTURY: int = 25 * DAYS_PER_QUAD - 1
+meta let DAYS_PER_ERA: int = 4 * DAYS_PER_CENTURY + 1
+
+-- March..July and August..December have the same 31, 30, 31, 30, 31 pattern.
+meta let DAYS_PER_FIVE_MONTHS: int = 31 + 30 + 31 + 30 + 31
+
+fn day_number(y: MIN_YEAR..=MAX_YEAR, m: 1..=12, d: 1..=31) -> I32 {
+    let adjusted = if m <= 2 { y - 1 } else { y }
+    let q = adjusted / YEARS_PER_ERA
+    let r = adjusted % YEARS_PER_ERA
+    let era = if r < 0 { q - 1 } else { q }
+    let yoe: 0..YEARS_PER_ERA = if r < 0 { r + YEARS_PER_ERA } else { r }
+    let mp = if m > 2 { m - 3 } else { m + 9 }
+    let doy = (DAYS_PER_FIVE_MONTHS * mp + 2) / 5 + d - 1
+    era * DAYS_PER_ERA + yoe * 365 + yoe / 4 - yoe / 100 + doy
+}
+
+meta let EPOCH_DAY: int = day_number(1970, 1, 1)
+
+-- First representable day since the Unix epoch.
+pub meta let MIN_UNIX_DAY: int = day_number(MIN_YEAR, 1, 1) - EPOCH_DAY
+-- Last representable day since the Unix epoch.
+pub meta let MAX_UNIX_DAY: int = day_number(MAX_YEAR, 12, 31) - EPOCH_DAY
+-- Signed days since 1970-01-01 in the supported calendar.
+pub type UnixDay = MIN_UNIX_DAY..=MAX_UNIX_DAY
+
+-- Calendar date, stored as a signed count of days since 1970-01-01.
+pub type(pkg) nom Date(UnixDay)
+
+-- Unix epoch date (1970-01-01).
+pub meta let EPOCH: Date = Date::(0)
+
+-- The last day of a full era or four-year block is a leap day.
+fn year_and_day(doe: 0..DAYS_PER_ERA) -> (0..YEARS_PER_ERA, 0..=365) {
+    let century = doe / DAYS_PER_CENTURY
+    if century == 4 {
+        return (YEARS_PER_ERA - 1, 365)
+    }
+    let within = doe % DAYS_PER_CENTURY
+    let quad = within / DAYS_PER_QUAD
+    let dq = within % DAYS_PER_QUAD
+    let y = dq / 365
+    let base = century * 100 + quad * 4
+    if y == 4 { (base + 3, 365) } else { (base + y, dq % 365) }
+}
+
+pkg fn parts(d: Date) -> (I32, 1..=12, 1..=31) {
+    let z = d._ + EPOCH_DAY
+    let q = z / DAYS_PER_ERA
+    let r = z % DAYS_PER_ERA
+    let era = if r < 0 { q - 1 } else { q }
+    let doe = if r < 0 { r + DAYS_PER_ERA } else { r }
+    let (yoe, doy) = year_and_day(doe)
+    let scaled = 5 * doy + 2
+    let mp = scaled / DAYS_PER_FIVE_MONTHS
+    let dy = (scaled % DAYS_PER_FIVE_MONTHS) / 5 + 1
+    let mo = if mp < 10 { mp + 3 } else { mp - 9 }
+    let yr = era * YEARS_PER_ERA + yoe
+    (if mo <= 2 { yr + 1 } else { yr }, mo, dy)
+}
+
+-- Returns the year component.
+pub fn year(d: Date) -> I32 {
+    parts(d).[0]
+}
+
+-- Returns the month component.
+pub fn month(d: Date) -> 1..=12 {
+    parts(d).[1]
+}
+
+-- Returns the day-of-month component.
+pub fn day(d: Date) -> 1..=31 {
+    parts(d).[2]
+}
+
+-- Returns `true` if `y` is a leap year in the proleptic Gregorian calendar.
+pub fn is_leap_year(y: I32) -> bool {
+    (y % 4 == 0 && y % 100 != 0) || y % 400 == 0
+}
+
+-- Returns the number of days in `(y, m)`, or `0` if `m` is outside `1..=12`.
+pub fn days_in_month(y: I32, m: U8) -> U8 {
+    match m {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 -> 31
+        4 | 6 | 9 | 11 -> 30
+        2 -> if is_leap_year(y) { 29 } else { 28 }
+        _ -> 0
+    }
+}
+
+-- Validates and constructs a calendar date.
+pub fn create(y: I32, m: U8, d: U8) -> !<Date, Error> {
+    if !in(y, MIN_YEAR..=MAX_YEAR) {
+        return Err(Error::OutOfRange)
+    }
+    if !in(m, 1..=12) || !in(d, 1..=31) || d > days_in_month(y, m) {
+        return Err(Error::InvalidDate)
+    }
+    from_unix_days(day_number(y, m, d) - EPOCH_DAY)
+}
+
+-- Returns signed days since 1970-01-01.
+pub fn to_unix_days(d: Date) -> UnixDay {
+    d._
+}
+
+pkg fn from_day(days: UnixDay) -> Date {
+    Date::(days)
+}
+
+-- Converts signed days since 1970-01-01 to a calendar date.
+pub fn from_unix_days(days: I64) -> !<Date, Error> {
+    if !in(days, MIN_UNIX_DAY..=MAX_UNIX_DAY) {
+        return Err(Error::OutOfRange)
+    }
+    Ok(from_day(days))
+}
+
+-- Returns the day of week for this date. The Unix epoch was a Thursday.
+pub fn weekday(d: Date) -> Weekday {
+    let r = (d._ + 3) % 7
+    match if r < 0 { r + 7 } else { r } {
+        0 -> Weekday::Mon
+        1 -> Weekday::Tue
+        2 -> Weekday::Wed
+        3 -> Weekday::Thu
+        4 -> Weekday::Fri
+        5 -> Weekday::Sat
+        _ -> Weekday::Sun
+    }
+}
+
+-- Returns the 1-based ordinal day of the year.
+pub fn ordinal_day(d: Date) -> 1..=366 {
+    let (y, m, dy) = parts(d)
+    match {
+        m == 1 -> dy
+        m == 2 -> 31 + dy
+        _ -> (if is_leap_year(y) { 60 } else { 59 }) + (DAYS_PER_FIVE_MONTHS * (m - 3) + 2) / 5 + dy
+    }
+}
+
+-- Adds signed days and rejects results outside the calendar.
+pub fn add_days(d: Date, delta: I64) -> !<Date, Error> {
+    let span = MAX_UNIX_DAY - MIN_UNIX_DAY
+    if !in(delta, -span..=span) {
+        return Err(Error::OutOfRange)
+    }
+    from_unix_days(d._ + delta)
+}
+
+-- Compares two dates chronologically.
+pub fn compare_dates(a: Date, b: Date) -> Ordering {
+    compare(a._, b._)
+}
+
+-- Formats a calendar date with at least four year digits and a leading minus for negative years.
+pub fn format_iso(d: Date) @gc -> str {
+    let (y, m, dy) = parts(d)
+    "{pad4_year(y)}-{pad2(m)}-{pad2(dy)}"
+}
+
+-- Parses a calendar date with four or five year digits and an optional leading minus.
+pub fn parse_iso(text: str) @gc -> !<Date, Error> {
+    let bs = String::encode_utf8(text)
+    let n = len(bs)
+    if !in(n, 10..=12) {
+        return Err(Error::InvalidFormat)
+    }
+    let neg = bs[0] == '-'
+    let start = if neg { 1 } else { 0 }
+    let digits = n - start - 6
+    if !in(digits, 4..=5) || bs[n - 6] != '-' || bs[n - 3] != '-' {
+        return Err(Error::InvalidFormat)
+    }
+    let Some(yr) = parse_ascii_digits(bs, start, digits) else {
+        return Err(Error::InvalidFormat)
+    }
+    let Some(mo) = parse_ascii_digits(bs, n - 5, 2) else {
+        return Err(Error::InvalidFormat)
+    }
+    let Some(dy) = parse_ascii_digits(bs, n - 2, 2) else {
+        return Err(Error::InvalidFormat)
+    }
+    if yr > MAX_YEAR || mo > 12 || dy > 31 {
+        return Err(Error::InvalidDate)
+    }
+    create(if neg { 0 - yr } else { yr }, mo, dy)
+}

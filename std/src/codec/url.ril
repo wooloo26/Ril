@@ -1,0 +1,291 @@
+-- RFC 3986 percent-encoding, query-string encoding/decoding, and structured URL parsing.
+
+use std/codec
+use std/core::(U16_MAX, U62_MAX)
+
+-- Parsed URL components.
+pub type nom Url(.{
+    scheme: str,
+    host: str,
+    port: ?U16,
+    path: str,
+    query: ?str,
+    fragment: ?str,
+})
+
+fn is_unreserved(b: U8) -> bool {
+    in(b, 'A'..='Z') || in(b, 'a'..='z') || in(b, '0'..='9') || b == '-' || b == '.' || b == '_' ||
+        b == '~'
+}
+
+fn hex_upper(nibble: 0..=15) -> U8 {
+    if nibble < 10 { '0' + nibble } else { 'A' + (nibble - 10) }
+}
+
+fn hex_value(b: U8) -> -1..=15 {
+    match {
+        in(b, '0'..='9') -> b - '0'
+        in(b, 'A'..='F') -> b - 'A' + 10
+        in(b, 'a'..='f') -> b - 'a' + 10
+        _ -> -1
+    }
+}
+
+-- Returns the exact percent-encoded length for `src`.
+pub ref fn encoded_component_len(ref src: []U8, space_as_plus: bool = false) -> U64 {
+    let n = len(ref src)
+    var escaped: U62 = 0
+    per 0..n as i {
+        if !is_unreserved(src[i]) && !(space_as_plus && src[i] == ' ') {
+            escaped += 1
+        }
+    }
+    let base: U64 = n
+    let extra: U64 = escaped
+    base + extra + extra
+}
+
+-- Percent-encodes `src` into `dst` (RFC 3986 unreserved set), returning bytes written.
+pub mut fn encode_component_into(
+    ref src: []U8,
+    mut dst: [n]U8,
+    space_as_plus: bool = false,
+) -> !<U62 |> WithinLen<dst>, Codec::Error> {
+    let src_len = len(ref src)
+    let dst_len = len(ref dst)
+    var out = 0
+    per 0..src_len as i {
+        let b = src[i]
+        match {
+            is_unreserved(b) -> {
+                if out >= dst_len {
+                    return Err(Codec::Error::BufferTooSmall)
+                }
+                dst[out] = b
+                out += 1
+            }
+            space_as_plus && b == ' ' -> {
+                if out >= dst_len {
+                    return Err(Codec::Error::BufferTooSmall)
+                }
+                dst[out] = '+'
+                out += 1
+            }
+            _ -> {
+                if out + 3 > dst_len {
+                    return Err(Codec::Error::BufferTooSmall)
+                }
+                let (high, low) = macro(bits(b) { b -> 4 | 4 })
+                dst[out] = '%'
+                dst[out + 1] = hex_upper(high)
+                dst[out + 2] = hex_upper(low)
+                out += 3
+            }
+        }
+    }
+    Ok(out)
+}
+
+-- Percent-decodes `src` into `dst`, returning bytes written.
+pub mut fn decode_component_into(
+    ref src: []U8,
+    mut dst: [n]U8,
+    plus_as_space: bool = false,
+) -> !<U62 |> WithinLen<dst>, Codec::Error> {
+    let src_len = len(ref src)
+    let dst_len = len(ref dst)
+    var out = 0
+    loop 0..src_len as i {
+        let b = src[i]
+        if out >= dst_len {
+            return Err(Codec::Error::BufferTooSmall)
+        }
+        match {
+            b == '%' -> {
+                if i + 2 >= src_len {
+                    return Err(Codec::Error::UnexpectedEof)
+                }
+                let hi = hex_value(src[i + 1])
+                let lo = hex_value(src[i + 2])
+                if hi < 0 || lo < 0 {
+                    return Err(Codec::Error::InvalidInput)
+                }
+                dst[out] = macro(bits(hi, lo) { hi:4 | lo:4 })
+                out += 1
+                recur(i + 3)
+            }
+            plus_as_space && b == '+' -> {
+                dst[out] = ' '
+                out += 1
+                recur(i + 1)
+            }
+            _ -> {
+                dst[out] = b
+                out += 1
+                recur(i + 1)
+            }
+        }
+    }
+    Ok(out)
+}
+
+-- Percent-encodes text. Reports Overflow when the result cannot fit one string.
+pub fn encode_component(text: str, space_as_plus: bool = false) @gc -> !<str, Codec::Error> {
+    let raw = String::encode_utf8(text)
+    let size = ^Codec::output_size(encoded_component_len(raw, space_as_plus: space_as_plus))
+    let mut buf = Array::repeat<U8>(0, size)
+    let written = ^encode_component_into(raw, mut buf, space_as_plus: space_as_plus)
+    Codec::text(ref buf, written)
+}
+
+-- Percent-decodes `text` into a UTF-8 string.
+pub fn decode_component(text: str, plus_as_space: bool = false) @gc -> !<str, Codec::Error> {
+    let raw = String::encode_utf8(text)
+    let cap = len(raw)
+    if cap == 0 {
+        return Ok("")
+    }
+    let mut buf: []U8 = Array::repeat<U8>(0, cap)
+    let written = ^decode_component_into(raw, mut buf, plus_as_space: plus_as_space)
+    Codec::text(ref buf, written)
+}
+
+-- Encodes key-value pairs into an `application/x-www-form-urlencoded` query string.
+pub fn encode_query(pairs: [](str, str)) @gc -> !<str, Codec::Error> {
+    let mut b = String::Builder::create()
+    var total: Nat = 0
+    per 0..len(pairs) as i {
+        let (k, v) = pairs[i]
+        let key = ^encode_component(k, space_as_plus: true)
+        let value = ^encode_component(v, space_as_plus: true)
+        -- One equals sign and an ampersand before each subsequent pair.
+        total += len(key) + len(value) + (if i == 0 { 1 } else { 2 })
+        if total > U62_MAX { return Err(Codec::Error::Overflow) }
+        if i > 0 { String::Builder::push(mut b, "&") }
+        String::Builder::push(mut b, key)
+        String::Builder::push(mut b, "=")
+        String::Builder::push(mut b, value)
+    }
+    Ok(String::Builder::finish(ref b))
+}
+
+-- Decodes an `application/x-www-form-urlencoded` query string (with or without leading `?`).
+pub fn decode_query(query: str) @gc -> !<[](str, str), Codec::Error> {
+    let body = String::strip_prefix(query, "?") ?? query
+    if len(body) == 0 {
+        return Ok([])
+    }
+    let parts = String::split(body, "&")
+    let frozen = {
+        let mut out: [](str, str) = []
+        per parts as part {
+            if len(part) > 0 {
+                let (k_raw, v_raw) = match String::split_once(part, "=") {
+                    Some(k, v) -> (k, v)
+                    None -> (part, "")
+                }
+                let k = ^decode_component(k_raw, plus_as_space: true)
+                let v = ^decode_component(v_raw, plus_as_space: true)
+                Array::push(mut out, (k, v))
+            }
+        }
+        out
+    }
+    Ok(frozen)
+}
+
+fn parse_port(raw: str) @gc -> !<U16, Codec::Error> {
+    if len(raw) == 0 {
+        return Err(Codec::Error::InvalidInput)
+    }
+    match Int::parse(raw) {
+        Some(n) ->
+            if in(n, 0..=U16_MAX) {
+                Ok(n)
+            } else {
+                Err(Codec::Error::Overflow)
+            }
+        None -> Err(Codec::Error::InvalidInput)
+    }
+}
+
+fn parse_authority(authority: str) @gc -> !<(str, ?U16), Codec::Error> {
+    if len(authority) == 0 {
+        return Err(Codec::Error::InvalidInput)
+    }
+    if let Some(bracketed) = String::strip_prefix(authority, "[") {
+        let Some(host, rest) = String::split_once(bracketed, "]") else {
+            return Err(Codec::Error::InvalidInput)
+        }
+        if len(host) == 0 {
+            return Err(Codec::Error::InvalidInput)
+        }
+        if len(rest) == 0 {
+            return Ok(host, None)
+        }
+        let Some(port_s) = String::strip_prefix(rest, ":") else {
+            return Err(Codec::Error::InvalidInput)
+        }
+        let p = ^parse_port(port_s)
+        return Ok(host, Some(p))
+    }
+    match String::split_once(authority, ":") {
+        Some(host, port_s) -> {
+            if len(host) == 0 {
+                return Err(Codec::Error::InvalidInput)
+            }
+            let p = ^parse_port(port_s)
+            Ok(host, Some(p))
+        }
+        None -> Ok(authority, None)
+    }
+}
+
+-- Parses an absolute `scheme://host[:port][/path][?query][#fragment]` URL.
+pub fn parse(raw: str) @gc -> !<Url, Codec::Error> {
+    let Some(scheme, after_scheme) = String::split_once(raw, "://") else {
+        return Err(Codec::Error::InvalidInput)
+    }
+    if len(scheme) == 0 {
+        return Err(Codec::Error::InvalidInput)
+    }
+    let (before_frag, fragment) = match String::split_once(after_scheme, "#") {
+        Some(pre, frag) -> (pre, Some(frag))
+        None -> (after_scheme, None)
+    }
+    let (before_query, query) = match String::split_once(before_frag, "?") {
+        Some(pre, q) -> (pre, Some(q))
+        None -> (before_frag, None)
+    }
+    let (authority, path) = match String::split_once(before_query, "/") {
+        Some(auth, tail) -> (auth, "/{tail}")
+        None -> (before_query, "/")
+    }
+    let (host, port) = ^parse_authority(authority)
+    Ok(Url::(.{ scheme, host, port, path, query, fragment }))
+}
+
+-- Formats a parsed `Url` back into its canonical string representation.
+pub fn format(url: Url) @gc -> str {
+    let mut b = String::Builder::create()
+    String::Builder::push(mut b, url._.scheme)
+    String::Builder::push(mut b, "://")
+    if String::contains(url._.host, ":") {
+        String::Builder::push(mut b, "[")
+        String::Builder::push(mut b, url._.host)
+        String::Builder::push(mut b, "]")
+    } else {
+        String::Builder::push(mut b, url._.host)
+    }
+    if let Some(p) = url._.port {
+        String::Builder::push(mut b, ":{p}")
+    }
+    String::Builder::push(mut b, url._.path)
+    if let Some(q) = url._.query {
+        String::Builder::push(mut b, "?{q}")
+    }
+    if let Some(f) = url._.fragment {
+        String::Builder::push(mut b, "#{f}")
+    }
+    String::Builder::finish(ref b)
+}

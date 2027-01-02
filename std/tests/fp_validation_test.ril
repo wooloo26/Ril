@@ -1,0 +1,77 @@
+use std/fp/data
+use std/test
+
+meta[Test::Case]
+fn an_invalid_item_stays_invalid_even_with_no_messages() -> () {
+    let checks: []Data::Validation<int, str> = [
+        Data::valid(1),
+        Data::invalid_all([]),
+        Data::valid(2),
+    ]
+    Test::assert_eq(Data::sequence_validations(checks), Data::Validation::Invalid([]))
+    let empty: []Data::Validation<int, str> = []
+    Test::assert_eq(Data::sequence_validations(empty), Data::Validation::Valid([]))
+}
+
+meta[Test::Case]
+fn arrays_accumulate_all_errors_and_preserve_their_order() -> () {
+    let checks: []Data::Validation<int, str> = [
+        Data::invalid_all([]),
+        Data::invalid_all(["a", "b"]),
+        Data::valid(3),
+        Data::invalid("c"),
+        Data::invalid_all(["d", "e"]),
+    ]
+    Test::assert_eq(
+        Data::sequence_validations(checks),
+        Data::Validation::Invalid(["a", "b", "c", "d", "e"]),
+    )
+    let good: []Data::Validation<int, str> = [Data::valid(9), Data::valid(1), Data::valid(4)]
+    Test::assert_eq(Data::sequence_validations(good), Data::Validation::Valid([9, 1, 4]))
+}
+
+mut fn check<T>(
+    mut log: []str,
+    name: str,
+    value: Data::Validation<T, str>,
+) -> Data::Validation<T, str> {
+    Array::push(mut log, name)
+    value
+}
+
+meta[Test::Case]
+fn independent_record_checks_run_once_before_combining_by_key() -> () {
+    let mut log: []str = []
+    let fields = .{
+        zip: check(mut log, "zip", Data::invalid<int, str>("zip format")),
+        age: check(mut log, "age", Data::invalid_all<int, str>(["missing age", "age range"])),
+        name: check(mut log, "name", Data::valid<str, str>("Ril")),
+    }
+    var assembled = false
+    let result = Data::combine3(fields.age, fields.name, fields.zip, \age, name, zip -> {
+        assembled = true
+        .{ age, name, zip }
+    })
+    Test::assert(log == ["zip", "age", "name"])
+    Test::assert(!assembled)
+    Test::assert_eq(result, Data::Validation::Invalid(["missing age", "age range", "zip format"]))
+}
+
+meta[Test::Case]
+fn tuple_values_keep_nested_results_and_do_not_trigger_tasks() -> () {
+    let pair = (Data::valid<int, str>(3), Data::valid<(int, bool), str>((7, true)))
+    let result = Data::combine2(pair.0, pair.1, \a, b -> (a, b))
+    Test::assert_eq(result, Data::Validation::Valid(3, (7, true)))
+    var calls = 0
+    let total = Data::map_valid(result, \values -> {
+        calls += 1
+        values.0 + values.1.0
+    })
+    let invalid = Data::map_valid(Data::invalid_all<int, str>([]), \n -> {
+        calls += 1
+        n + 1
+    })
+    Test::assert_eq(total, Data::Validation::Valid(10))
+    Test::assert_eq(invalid, Data::Validation::Invalid([]))
+    Test::assert_eq(calls, 1)
+}

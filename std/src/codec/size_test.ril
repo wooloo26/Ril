@@ -1,0 +1,23 @@
+use std/codec
+use std/codec/base64
+use std/core::U62_MAX
+use std/test
+
+meta[Test::Case]
+fn output_size_preserves_the_largest_representable_length() -> () {
+    let whole = (U62_MAX / 4) * 3
+    let last = Base64::encoded_len(whole + 2, padded: false)
+    Test::assert_eq(Test::expect_ok(Codec::output_size(last)), U62_MAX)
+    let next = Base64::encoded_len(whole + 3, padded: false)
+    Test::assert_eq(Test::expect_err(Codec::output_size(next)), Codec::Error::Overflow)
+    let padded = Base64::encoded_len(whole + 1)
+    Test::assert_eq(Test::expect_err(Codec::output_size(padded)), Codec::Error::Overflow)
+}
+
+meta[Test::Case]
+fn text_checks_only_the_written_prefix() -> () {
+    let raw: [3]U8 = ['a', 'b', 0xff]
+    Test::assert_eq(Test::expect_ok(Codec::text(raw, 0)), "")
+    Test::assert_eq(Test::expect_ok(Codec::text(raw, 2)), "ab")
+    Test::assert_eq(Test::expect_err(Codec::text(raw, 3)), Codec::Error::InvalidInput)
+}

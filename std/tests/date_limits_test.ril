@@ -1,0 +1,149 @@
+--! lint: allow(explicit_forbid_alloc_gc) -- verify timestamp boundary conversions without GC
+
+use std/core::(I64_MAX, I64_MIN)
+use std/date
+use std/test
+use std/time
+
+meta[Test::Case]
+fn unix_ns_handles_the_entire_signed_clock() -> () {
+    check(I64_MIN, -9223372037, 145224192)
+    check(I64_MAX, 9223372036, 854775807)
+    check(-1, -1, 999999999)
+    check(0, 0, 0)
+where
+    fn check(ns: I64, want_s: I64, want_ns: U32) -> () {
+        with Time::system_clock_fake(ns, 0)
+        let dt = Date::DateTime::now_utc()
+        Test::assert_eq<int>(Date::DateTime::to_unix_seconds(dt), want_s)
+        Test::assert_eq<int>(Date::Time::nanosecond(Date::DateTime::time(dt)), want_ns)
+    }
+}
+
+meta[Test::Case]
+fn calendar_endpoints_and_first_rejected_values() -> () {
+    let first = Test::expect_ok(Date::create(-99999, 1, 1))
+    let last = Test::expect_ok(Date::create(99999, 12, 31))
+    -- Independently counted from January 1 of year 1, 719162 days before the epoch.
+    check(first, -37243412, "-99999-01-01")
+    check(last, 35804721, "99999-12-31")
+    let lo = Date::to_unix_days(first)
+    let hi = Date::to_unix_days(last)
+    let error = Date::Error::OutOfRange
+    Test::assert_eq(Test::expect_err(Date::from_unix_days(lo - 1)), error)
+    Test::assert_eq(Test::expect_err(Date::from_unix_days(hi + 1)), error)
+    Test::assert_eq(Test::expect_err(Date::create(-100000, 12, 31)), error)
+    Test::assert_eq(Test::expect_err(Date::create(100000, 1, 1)), error)
+    Test::assert_eq(Test::expect_ok(Date::add_days(first, hi - lo)), last)
+    Test::assert_eq(Test::expect_ok(Date::add_days(last, lo - hi)), first)
+    Test::assert_eq(Test::expect_err(Date::add_days(first, I64_MIN)), error)
+    Test::assert_eq(Test::expect_err(Date::add_days(last, I64_MAX)), error)
+where
+    fn check(d: Date, days: I32, iso: str) -> () {
+        Test::assert_eq<int>(Date::to_unix_days(d), days)
+        Test::assert_eq(Test::expect_ok(Date::from_unix_days(days)), d)
+        Test::assert_eq(Date::format_iso(d), iso)
+        Test::assert_eq(Test::expect_ok(Date::parse_iso(iso)), d)
+    }
+}
+
+meta[Test::Case]
+fn unix_seconds_ms_and_offset_endpoints() -> () {
+    let lo = Date::DateTime::MIN_SECONDS
+    let hi = Date::DateTime::MAX_SECONDS
+    let first = Test::expect_ok(Date::DateTime::from_unix_seconds(lo))
+    let last = Test::expect_ok(Date::DateTime::from_unix_seconds(hi))
+    let error = Date::Error::OutOfRange
+    Test::assert_eq(Test::expect_ok(Date::DateTime::add_seconds(first, hi - lo)), last)
+    Test::assert_eq(Test::expect_ok(Date::DateTime::add_seconds(last, lo - hi)), first)
+    Test::assert_eq(Test::expect_err(Date::DateTime::add_seconds(first, -1)), error)
+    Test::assert_eq(Test::expect_err(Date::DateTime::add_seconds(last, 1)), error)
+    Test::assert_eq(Test::expect_err(Date::DateTime::add_seconds(first, I64_MIN)), error)
+    Test::assert_eq(Test::expect_err(Date::DateTime::add_seconds(last, I64_MAX)), error)
+    check_ms(lo * 1000)
+    check_ms(hi * 1000 + 999)
+    check_ms(-1)
+    check_ms(-86400000)
+    Test::assert_eq(Test::expect_err(Date::DateTime::from_unix_ms(lo * 1000 - 1)), error)
+    Test::assert_eq(Test::expect_err(Date::DateTime::from_unix_ms((hi + 1) * 1000)), error)
+    Test::assert_eq(Test::expect_err(Date::DateTime::from_unix_ms(I64_MIN)), error)
+    Test::assert_eq(Test::expect_err(Date::DateTime::from_unix_ms(I64_MAX)), error)
+    check_offset(first, 86399, lo - 86399)
+    check_offset(last, -86399, hi + 86399)
+where
+    fn check_ms(ms: I64) -> () {
+        let dt = Test::expect_ok(Date::DateTime::from_unix_ms(ms))
+        Test::assert_eq<int>(Date::DateTime::to_unix_ms(dt), ms)
+    }
+    fn check_offset(dt: Date::DateTime, seconds: I32, utc: I64) -> () {
+        let off = Test::expect_ok(Date::Offset::from_seconds(seconds))
+        let odt = Test::expect_ok(Date::OffsetDateTime::from_unix_seconds(utc, off: off))
+        Test::assert_eq(Date::OffsetDateTime::datetime(odt), dt)
+        Test::assert_eq<int>(Date::OffsetDateTime::to_unix_seconds(odt), utc)
+        Test::assert_eq(
+            Test::expect_err(Date::OffsetDateTime::to_utc(odt)),
+            Date::Error::OutOfRange,
+        )
+    }
+}
+
+meta[Test::Case]
+fn fractional_seconds_validate_even_discarded_digits() -> () {
+    let t = Test::expect_ok(Date::Time::parse_iso("23:59:59.1234567899"))
+    Test::assert_eq(Date::Time::nanosecond(t), 123456789)
+    Test::assert_eq(Date::Time::format_iso(t), "23:59:59.123456789")
+    Test::assert_eq(
+        Test::expect_err(Date::Time::parse_iso("23:59:59.123456789x")),
+        Date::Error::InvalidFormat,
+    )
+    Test::assert_eq(
+        Test::expect_err(Date::Time::create(0, 0, 0, ns: Time::NS_PER_SECOND)),
+        Date::Error::InvalidTime,
+    )
+}
+
+meta[Test::Case]
+fn unix_ns_endpoints_without_gc() @no(gc) -> () {
+    let lo = Date::DateTime::from_unix_ns(I64_MIN)
+    let hi = Date::DateTime::from_unix_ns(I64_MAX)
+    if Date::DateTime::to_unix_seconds(lo) != -9223372037 ||
+        Date::Time::nanosecond(Date::DateTime::time(lo)) != 145224192 ||
+        Date::DateTime::to_unix_seconds(hi) != 9223372036 ||
+        Date::Time::nanosecond(Date::DateTime::time(hi)) != 854775807 {
+        panic("Unix nanosecond conversion lost precision")
+    }
+}
+
+meta[Test::Case]
+fn local_time_preserves_unavailable_and_invalid_offsets() -> () {
+    with Time::system_clock_fake(0, 0, offset_seconds: None)
+    Test::assert_eq(
+        Test::expect_err(Date::OffsetDateTime::now_local()),
+        Date::Error::OffsetUnavailable,
+    )
+    with Time::system_clock_fake(0, 0, offset_seconds: Some(Time::SECONDS_PER_DAY))
+    Test::assert_eq(
+        Test::expect_err(Date::OffsetDateTime::now_local()),
+        Date::Error::InvalidOffset,
+    )
+    with Time::system_clock_fake(0, 0, offset_seconds: Some(0))
+    Test::assert_eq(
+        Test::expect_ok(Date::OffsetDateTime::now_local()),
+        Date::OffsetDateTime::now_utc(),
+    )
+}
+
+meta[Test::Case]
+fn fractional_seconds_trim_only_trailing_zeroes() -> () {
+    check(0, "00:00:00")
+    check(1, "00:00:00.000000001")
+    check(100, "00:00:00.0000001")
+    check(Time::NS_PER_MS, "00:00:00.001")
+    check(Time::NS_PER_SECOND - 1, "00:00:00.999999999")
+where
+    fn check(nanos: Date::Time::Nanosecond, expected: str) -> () {
+        let t = Test::expect_ok(Date::Time::create(0, 0, 0, ns: nanos))
+        Test::assert_eq(Date::Time::format_iso(t), expected)
+        Test::assert_eq(Test::expect_ok(Date::Time::parse_iso(expected)), t)
+    }
+}

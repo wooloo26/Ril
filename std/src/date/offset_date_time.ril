@@ -1,0 +1,140 @@
+-- Civil date-time paired with a fixed UTC offset (RFC 3339 instant).
+
+use std/date/calendar
+use std/date/date_time
+use std/date/offset
+use std/date/time
+use std/date/types::Error
+use std/time as StdTime
+use std/time::(MS_PER_SECOND, NS_PER_MS)
+
+-- Earliest UTC second representable with a positive offset.
+pub meta let MIN_SECONDS: int = DateTime::MIN_SECONDS - Offset::MAX_SECONDS
+-- Latest UTC second representable with a negative offset.
+pub meta let MAX_SECONDS: int = DateTime::MAX_SECONDS + Offset::MAX_SECONDS
+
+-- Local `DateTime` paired with its UTC `Offset` (zero-GC flat sealed value).
+pub type(pkg) nom OffsetDateTime(.{
+    datetime: DateTime,
+    offset: Offset,
+})
+
+-- Combines a local `dt` and its UTC `off`.
+pub fn create(dt: DateTime, off: Offset) -> OffsetDateTime {
+    OffsetDateTime::(.{ datetime: dt, offset: off })
+}
+
+-- Returns the local `DateTime` component.
+pub fn datetime(odt: OffsetDateTime) -> DateTime {
+    odt._.datetime
+}
+
+-- Returns the UTC `Offset` component.
+pub fn offset(odt: OffsetDateTime) -> Offset {
+    odt._.offset
+}
+
+-- Constructs an `OffsetDateTime` from UTC Unix seconds and target `off` (`@no(gc)`).
+pub fn from_unix_seconds(
+    secs: I64,
+    off: Offset = Offset::UTC,
+    nanosecond: U32 = 0,
+) -> !<OffsetDateTime, Error> {
+    if !in(secs, MIN_SECONDS..=MAX_SECONDS) {
+        return Err(Error::OutOfRange)
+    }
+    let off_s = Offset::seconds(off)
+    let local = ^DateTime::from_unix_seconds(secs + off_s, nanosecond: nanosecond)
+    Ok(OffsetDateTime::(.{ datetime: local, offset: off }))
+}
+
+-- Returns the UTC Unix timestamp in whole seconds (`@no(gc)`).
+pub fn to_unix_seconds(odt: OffsetDateTime) -> MIN_SECONDS..=MAX_SECONDS {
+    let local_s = DateTime::to_unix_seconds(odt._.datetime)
+    let off_s = Offset::seconds(odt._.offset)
+    local_s - off_s
+}
+
+-- Returns the UTC Unix timestamp in milliseconds (`@no(gc)`).
+pub fn to_unix_ms(odt: OffsetDateTime) -> I64 {
+    let secs = to_unix_seconds(odt)
+    let ns = Time::nanosecond(DateTime::time(odt._.datetime))
+    secs * MS_PER_SECOND + ns / NS_PER_MS
+}
+
+-- Converts `odt` to the same instant at `target_offset` (`@no(gc)`).
+pub fn to_offset(
+    odt: OffsetDateTime,
+    target_offset: Offset,
+) -> !<OffsetDateTime, Error> {
+    from_unix_seconds(
+        to_unix_seconds(odt),
+        off: target_offset,
+        nanosecond: Time::nanosecond(DateTime::time(odt._.datetime)),
+    )
+}
+
+-- Converts `odt` to the same instant in UTC (`@no(gc)`).
+pub fn to_utc(odt: OffsetDateTime) -> !<OffsetDateTime, Error> {
+    to_offset(odt, Offset::UTC)
+}
+
+-- Returns the current UTC instant as an `OffsetDateTime`.
+pub fn now_utc() @StdTime::SystemClock -> OffsetDateTime {
+    OffsetDateTime::(.{ datetime: DateTime::now_utc(), offset: Offset::UTC })
+}
+
+-- Returns the current local instant or an error if the clock has no valid UTC offset.
+pub fn now_local() @StdTime::SystemClock -> !<OffsetDateTime, Error> {
+    let utc = now_utc()
+    let secs = to_unix_seconds(utc)
+    let Some(off_secs) = StdTime::SystemClock::local_offset_seconds(secs) else {
+        return Err(Error::OffsetUnavailable)
+    }
+    let off = ^Offset::from_seconds(off_secs)
+    to_offset(utc, off)
+}
+
+-- Formats `odt` as an RFC 3339 timestamp (`YYYY-MM-DDTHH:MM:SS[.frac](Z|±HH:MM)`).
+pub fn format_rfc3339(odt: OffsetDateTime) @gc -> str {
+    let d = Calendar::format_iso(DateTime::date(odt._.datetime))
+    let t = Time::format_iso(DateTime::time(odt._.datetime))
+    let o = Offset::format_iso(odt._.offset)
+    "{d}T{t}{o}"
+}
+
+-- Parses an RFC 3339 timestamp (`T`/`t`/` ` separator, optional fractional seconds, `Z`/`z`/`±HH:MM`).
+pub fn parse_rfc3339(text: str) @gc -> !<OffsetDateTime, Error> {
+    let bs = String::encode_utf8(text)
+    let n = len(bs)
+    if n < 20 {
+        return Err(Error::InvalidFormat)
+    }
+    let sep = bs[10]
+    if sep != 'T' && sep != 't' && sep != ' ' {
+        return Err(Error::InvalidFormat)
+    }
+    var tz_idx: U62 = n
+    per 19..n as i {
+        let b = bs[i]
+        if tz_idx == n && (b == 'Z' || b == 'z' || b == '+' || b == '-') {
+            tz_idx = i
+        }
+    }
+    if tz_idx >= n {
+        return Err(Error::InvalidFormat)
+    }
+    let Some(date_s) = String::decode_utf8(bs[..10]) else {
+        return Err(Error::InvalidFormat)
+    }
+    let Some(time_s) = String::decode_utf8(bs[11..tz_idx]) else {
+        return Err(Error::InvalidFormat)
+    }
+    let Some(off_s) = String::decode_utf8(bs[tz_idx..]) else {
+        return Err(Error::InvalidFormat)
+    }
+    let d = ^Calendar::parse_iso(date_s)
+    let t = ^Time::parse_iso(time_s)
+    let off = ^Offset::parse_iso(off_s)
+    Ok(OffsetDateTime::(.{ datetime: DateTime::create(d, t), offset: off }))
+}

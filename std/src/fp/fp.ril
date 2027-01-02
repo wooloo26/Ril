@@ -1,0 +1,24 @@
+-- Functional programming foundations (`std/fp`).
+--
+-- Thin module root exporting shared lightweight error definitions. Submodules are imported
+-- directly on demand:
+-- - `std/fp/fn` (direct combinators and closure-returning adapters)
+-- - `std/fp/order` (orderings, key projections and comparators)
+-- - `std/fp/effect` (`Ask`, `State` with rollback, `Fail`, and `Emit` with zero-GC folds or allocating collection)
+-- - `std/fp/data` (`Either<L, R>` and `Validation<T, E>` with an array of accumulated errors)
+-- - `std/fp/iter` (lazy, replayable pipelines driven by `Gen::Yield<T>`)
+-- - `std/fp/gen` (`@gc` linear one-shot `Ctl` coroutine generators)
+
+-- Structured error sum for FP collection and generator operations.
+pub type sum Error {
+    EmptyInput
+    Cancelled
+}
+
+-- Returns a human-readable diagnostic message for `error`.
+pub fn message(error: Error) -> str {
+    match error {
+        Error::EmptyInput -> "functional operation received empty input"
+        Error::Cancelled -> "functional stream was cancelled"
+    }
+}

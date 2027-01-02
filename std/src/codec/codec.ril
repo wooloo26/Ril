@@ -1,0 +1,34 @@
+-- Low-level encoding, framing, checksum, and identifier primitives (`std/codec/base64`, `std/codec/url`, `std/codec/varint`, `std/codec/crc`, `std/codec/cobs`, `std/codec/uuid`).
+
+-- Zero-GC structured codec error shared across `std/codec/*` submodules.
+pub type sum Error {
+    InvalidInput
+    InvalidLength
+    InvalidPadding
+    BufferTooSmall
+    Overflow
+    UnexpectedEof
+}
+
+-- Returns a human-readable diagnostic message for `error`.
+pub fn message(error: Error) -> str {
+    match error {
+        Error::InvalidInput -> "invalid encoded input"
+        Error::InvalidLength -> "invalid encoded length"
+        Error::InvalidPadding -> "invalid padding"
+        Error::BufferTooSmall -> "destination buffer too small"
+        Error::Overflow -> "encoded length or integer overflow"
+        Error::UnexpectedEof -> "unexpected end of encoded input"
+    }
+}
+
+-- The encoded length can exceed the length of a single string or array.
+pkg fn output_size(length: U64) -> !<U62, Error> {
+    if length > Int::U62_MAX { Err(Error::Overflow) } else { Ok(length) }
+}
+
+-- Decode only the initialized prefix. Malformed text is never silently dropped.
+pkg ref fn text(ref src: []U8, count |> WithinLen<src>) @gc -> !<str, Error> {
+    let data = Bytes::from_slice(ref src, 0, count)
+    Option::to_result(String::decode_utf8(data), Error::InvalidInput)
+}

@@ -1,4 +1,4 @@
--- Unit tests for `packages/cli`.
+-- Unit tests for `pkgs/cli`.
 
 use std/test::(Case, assert_contains, assert_eq, expect_err, expect_ok)
 use cli

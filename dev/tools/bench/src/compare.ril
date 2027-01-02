@@ -3,11 +3,11 @@
 use std/env
 use std/fs
 use std/io
+use std/json
 use std/path
 use std/process
 use std/time
 use cli
-use json
 use pkg/common
 
 type nom ToolAvailability(.{

@@ -1,4 +1,4 @@
--- Black-box tests for `packages/crypto` against official NIST FIPS 180-4, BLAKE3, RFC 4231, RFC 5869, RFC 8439, and RFC 9106 vectors.
+-- Black-box tests for `pkgs/crypto` against official NIST FIPS 180-4, BLAKE3, RFC 4231, RFC 5869, RFC 8439, and RFC 9106 vectors.
 
 use std/test
 use crypto

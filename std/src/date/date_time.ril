@@ -1,0 +1,214 @@
+-- Civil date and time without timezone offset (commonly interpreted as UTC).
+
+use std/date/calendar
+use std/date/calendar::Date
+use std/date/time
+use std/date/types::(
+    Error,
+    month_short_name,
+    pad2,
+    pad4_year,
+    parse_month_short,
+    weekday_short_name,
+)
+use std/time as StdTime
+use std/time::(MS_PER_SECOND, NS_PER_MS, NS_PER_SECOND, SECONDS_PER_DAY)
+
+-- Combined `Date` and `Time` (zero-GC flat sealed value).
+pub type(pkg) nom DateTime(.{
+    date: Date,
+    time: Time,
+})
+
+-- Combines `d` and `t` into a `DateTime`.
+pub fn create(d: Date, t: Time) -> DateTime {
+    DateTime::(.{ date: d, time: t })
+}
+
+-- Returns the `Date` component.
+pub fn date(dt: DateTime) -> Date {
+    dt._.date
+}
+
+-- Returns the `Time` component.
+pub fn time(dt: DateTime) -> Time {
+    dt._.time
+}
+
+-- First UTC second in the supported calendar.
+pub meta let MIN_SECONDS: int = Calendar::MIN_UNIX_DAY * SECONDS_PER_DAY
+-- Last UTC second in the supported calendar.
+pub meta let MAX_SECONDS: int = (Calendar::MAX_UNIX_DAY + 1) * SECONDS_PER_DAY - 1
+-- Signed Unix seconds representable as a civil date and time.
+pub type UnixSeconds = MIN_SECONDS..=MAX_SECONDS
+
+fn build(secs: UnixSeconds, ns: Time::Nanosecond) -> DateTime {
+    -- Integer division truncates toward zero. Shift by one before division
+    -- to round a negative timestamp down, including at exact midnights.
+    let days = if secs < 0 { (secs + 1) / SECONDS_PER_DAY - 1 } else { secs / SECONDS_PER_DAY }
+    let r = secs % SECONDS_PER_DAY
+    let sod = if r < 0 { r + SECONDS_PER_DAY } else { r }
+    create(Calendar::from_day(days), Time::from_day_seconds(sod, ns))
+}
+
+-- Converts signed Unix seconds and a nanosecond fraction to UTC.
+pub fn from_unix_seconds(secs: I64, nanosecond: U32 = 0) -> !<DateTime, Error> {
+    if nanosecond >= NS_PER_SECOND {
+        return Err(Error::InvalidTime)
+    }
+    if !in(secs, MIN_SECONDS..=MAX_SECONDS) {
+        return Err(Error::OutOfRange)
+    }
+    Ok(build(secs, nanosecond))
+}
+
+-- Converts signed Unix milliseconds to UTC.
+pub fn from_unix_ms(ms: I64) -> !<DateTime, Error> {
+    let q = ms / MS_PER_SECOND
+    let r = ms % MS_PER_SECOND
+    let secs = if r < 0 { q - 1 } else { q }
+    let rem_ms = if r < 0 { r + MS_PER_SECOND } else { r }
+    from_unix_seconds(secs, nanosecond: rem_ms * NS_PER_MS)
+}
+
+-- Returns signed Unix seconds, interpreting the civil time as UTC.
+pub fn to_unix_seconds(dt: DateTime) -> UnixSeconds {
+    let days = Calendar::to_unix_days(dt._.date)
+    let sod = Time::seconds_since_midnight(dt._.time)
+    days * SECONDS_PER_DAY + sod
+}
+
+-- Returns signed Unix milliseconds rounded down, interpreting the civil time as UTC.
+pub fn to_unix_ms(dt: DateTime) -> I64 {
+    to_unix_seconds(dt) * MS_PER_SECOND + Time::nanosecond(dt._.time) / NS_PER_MS
+}
+
+-- Adds signed seconds and rejects results outside the calendar.
+pub fn add_seconds(dt: DateTime, delta: I64) -> !<DateTime, Error> {
+    let span = MAX_SECONDS - MIN_SECONDS
+    if !in(delta, -span..=span) {
+        return Err(Error::OutOfRange)
+    }
+    from_unix_seconds(
+        to_unix_seconds(dt) + delta,
+        nanosecond: Time::nanosecond(dt._.time),
+    )
+}
+
+-- Converts signed Unix nanoseconds to UTC. Every I64 nanosecond count fits the calendar.
+pub fn from_unix_ns(ns: I64) -> DateTime {
+    let q = ns / NS_PER_SECOND
+    let r = ns % NS_PER_SECOND
+    let secs = if r < 0 { q - 1 } else { q }
+    let sub_ns = if r < 0 { r + NS_PER_SECOND } else { r }
+    build(secs, sub_ns)
+}
+
+-- Returns the current UTC time.
+pub fn now_utc() @StdTime::SystemClock -> DateTime {
+    from_unix_ns(StdTime::SystemClock::unix_ns())
+}
+
+-- Formats a UTC date and time as an HTTP-date ("Sun, 06 Nov 1994 08:49:37 GMT").
+pub fn format_http_date(dt: DateTime) @gc -> str {
+    let d = dt._.date
+    let t = dt._.time
+    let w = weekday_short_name(Calendar::weekday(d))
+    let (y, m, dy) = Calendar::parts(d)
+    let mon = month_short_name(m)
+    let yr = pad4_year(y)
+    let h = Time::hour(t)
+    let minute = Time::minute(t)
+    let s = Time::second(t)
+    "{w}, {pad2(dy)} {mon} {yr} {pad2(h)}:{pad2(minute)}:{pad2(s)} GMT"
+}
+
+fn parse_hms_only(text: str) @gc -> !<Time, Error> {
+    let bs = String::encode_utf8(text)
+    if len(bs) != 8 || bs[2] != ':' || bs[5] != ':' {
+        return Err(Error::InvalidFormat)
+    }
+    Time::parse_iso(text)
+}
+
+-- Parses an RFC 9110 HTTP-date (IMF-fixdate, obsolete RFC 850, or ANSI C `asctime()`).
+pub fn parse_http_date(text: str) @gc -> !<DateTime, Error> {
+    let trimmed = String::trim(text)
+    match String::split_once(trimmed, ", ") {
+        Some(_, rest) -> {
+            let parts = String::split(rest, " ")
+            match {
+                len(parts) == 5 && parts[4] == "GMT" -> {
+                    let Some(dy) = Int::parse(parts[0]) else {
+                        return Err(Error::InvalidFormat)
+                    }
+                    let Some(mo) = parse_month_short(parts[1]) else {
+                        return Err(Error::InvalidFormat)
+                    }
+                    let Some(yr) = Int::parse(parts[2]) else {
+                        return Err(Error::InvalidFormat)
+                    }
+                    if !in(dy, 1..=31) || !in(yr, 0..=9999) {
+                        return Err(Error::InvalidDate)
+                    }
+                    let d = ^Calendar::create(yr, mo, dy)
+                    let t = ^parse_hms_only(parts[3])
+                    Ok(DateTime::(.{ date: d, time: t }))
+                }
+                len(parts) == 3 && parts[2] == "GMT" -> {
+                    let dparts = String::split(parts[0], "-")
+                    if len(dparts) != 3 {
+                        return Err(Error::InvalidFormat)
+                    }
+                    let Some(dy) = Int::parse(dparts[0]) else {
+                        return Err(Error::InvalidFormat)
+                    }
+                    let Some(mo) = parse_month_short(dparts[1]) else {
+                        return Err(Error::InvalidFormat)
+                    }
+                    let Some(yy) = Int::parse(dparts[2]) else {
+                        return Err(Error::InvalidFormat)
+                    }
+                    if !in(dy, 1..=31) || !in(yy, 0..=99) {
+                        return Err(Error::InvalidDate)
+                    }
+                    let yr: I32 = if yy >= 70 { 1900 + yy } else { 2000 + yy }
+                    let d = ^Calendar::create(yr, mo, dy)
+                    let t = ^parse_hms_only(parts[1])
+                    Ok(DateTime::(.{ date: d, time: t }))
+                }
+                _ -> Err(Error::InvalidFormat)
+            }
+        }
+        None -> {
+            let raw_parts = String::split(trimmed, " ")
+            let tokens = {
+                let mut acc: []str = []
+                per raw_parts as p {
+                    if len(p) > 0 {
+                        Array::push(mut acc, p)
+                    }
+                }
+                acc
+            }
+            if len(tokens) != 5 {
+                return Err(Error::InvalidFormat)
+            }
+            let Some(mo) = parse_month_short(tokens[1]) else {
+                return Err(Error::InvalidFormat)
+            }
+            let Some(dy) = Int::parse(tokens[2]) else {
+                return Err(Error::InvalidFormat)
+            }
+            let Some(yr) = Int::parse(tokens[4]) else {
+                return Err(Error::InvalidFormat)
+            }
+            if !in(dy, 1..=31) || !in(yr, 0..=9999) {
+                return Err(Error::InvalidDate)
+            }
+            let d = ^Calendar::create(yr, mo, dy)
+            let t = ^parse_hms_only(tokens[3])
+            Ok(DateTime::(.{ date: d, time: t }))
+        }
+    }
+}

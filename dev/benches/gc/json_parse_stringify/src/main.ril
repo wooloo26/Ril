@@ -1,9 +1,9 @@
 --! lint: allow(unhandled_panic_in_main) -- benchmark asserts expected result via panic
 
 -- Benchmark: JSON parse + stringify roundtrip over a realistic nested payload.
--- Exercises Bytes::Cursor, String::Builder, Map, Array, Record, Sum, and packages/json.
+-- Exercises Bytes::Cursor, String::Builder, Map, Array, Record, Sum, and std/json.
 
-use json
+use std/json
 
 fn build_payload(count: int) -> str {
     let mut b = String::Builder::create()

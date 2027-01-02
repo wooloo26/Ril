@@ -1,0 +1,121 @@
+-- Wall-clock time of day with nanosecond precision (zero-GC flat sealed value).
+
+use std/date/types::(Error, pad2, parse_ascii_digits)
+use std/time::(NS_PER_SECOND, SECONDS_PER_DAY, SECONDS_PER_HOUR, SECONDS_PER_MINUTE)
+
+-- Fraction of a second measured in nanoseconds.
+pub type Nanosecond = 0..NS_PER_SECOND
+
+meta let FRACTION_DIGITS = len(Int::format(NS_PER_SECOND - 1))
+
+-- Time of day (`hour: 0..=23`, `minute: 0..=59`, `second: 0..=59`, `nanosecond: 0..=999_999_999`).
+pub type(pkg) nom Time(.{
+    hour: 0..24,
+    minute: 0..60,
+    second: 0..60,
+    nanosecond: Nanosecond,
+})
+
+-- Midnight (`00:00:00`).
+pub meta let MIDNIGHT: Time = Time::(.{ hour: 0, minute: 0, second: 0, nanosecond: 0 })
+
+-- Returns the hour component (`0..=23`).
+pub fn hour(t: Time) -> 0..24 {
+    t._.hour
+}
+
+-- Returns the minute component (`0..=59`).
+pub fn minute(t: Time) -> 0..60 {
+    t._.minute
+}
+
+-- Returns the second component (`0..=59`).
+pub fn second(t: Time) -> 0..60 {
+    t._.second
+}
+
+-- Returns the sub-second nanosecond component (`0..=999_999_999`).
+pub fn nanosecond(t: Time) -> Nanosecond {
+    t._.nanosecond
+}
+
+-- Validates and constructs a `Time`.
+pub fn create(h: U8, m: U8, s: U8, ns: U32 = 0) -> !<Time, Error> {
+    if h > 23 || m > 59 || s > 59 || ns >= NS_PER_SECOND {
+        return Err(Error::InvalidTime)
+    }
+    Ok(Time::(.{ hour: h, minute: m, second: s, nanosecond: ns }))
+}
+
+-- Returns whole seconds since midnight.
+pub fn seconds_since_midnight(t: Time) -> 0..SECONDS_PER_DAY {
+    t._.hour * SECONDS_PER_HOUR + t._.minute * SECONDS_PER_MINUTE + t._.second
+}
+
+pkg fn from_day_seconds(secs: 0..SECONDS_PER_DAY, ns: Nanosecond) -> Time {
+    Time::(.{
+        hour: secs / SECONDS_PER_HOUR,
+        minute: (secs % SECONDS_PER_HOUR) / SECONDS_PER_MINUTE,
+        second: secs % SECONDS_PER_MINUTE,
+        nanosecond: ns,
+    })
+}
+
+-- Formats a time as HH:MM:SS with trailing zeros trimmed from fractional seconds.
+pub fn format_iso(t: Time) @gc -> str {
+    let base = "{pad2(t._.hour)}:{pad2(t._.minute)}:{pad2(t._.second)}"
+    let ns = t._.nanosecond
+    if ns == 0 {
+        return base
+    }
+    let digits = String::pad_start("{ns}", FRACTION_DIGITS, "0")
+    let frac = loop len(digits) as end {
+        if end > 0 && String::scalar_at(digits, end - 1) == '0' {
+            recur(end - 1)
+        }
+        digits[..end]
+    }
+    "{base}.{frac}"
+}
+
+-- Parses HH:MM:SS[.fraction], truncating fractional digits beyond nanosecond precision.
+pub fn parse_iso(text: str) @gc -> !<Time, Error> {
+    let bs = String::encode_utf8(text)
+    let n = len(bs)
+    if n < 8 || bs[2] != ':' || bs[5] != ':' {
+        return Err(Error::InvalidFormat)
+    }
+    let Some(hh) = parse_ascii_digits(bs, 0, 2) else {
+        return Err(Error::InvalidFormat)
+    }
+    let Some(mm) = parse_ascii_digits(bs, 3, 2) else {
+        return Err(Error::InvalidFormat)
+    }
+    let Some(ss) = parse_ascii_digits(bs, 6, 2) else {
+        return Err(Error::InvalidFormat)
+    }
+    if hh > 23 || mm > 59 || ss > 59 {
+        return Err(Error::InvalidTime)
+    }
+    if n == 8 {
+        return create(hh, mm, ss)
+    }
+    if n < 10 || bs[8] != '.' {
+        return Err(Error::InvalidFormat)
+    }
+    -- Normalize the first nine digits, checking any discarded digits too.
+    let mut digits: [9]U8 = [per 0..9 -> '0']
+    per 9..n as i {
+        let b = bs[i]
+        if !in(b, '0'..='9') {
+            return Err(Error::InvalidFormat)
+        }
+        if i - 9 < len(ref digits) {
+            digits[i - 9] = b
+        }
+    }
+    let Some(ns) = parse_ascii_digits(ref digits, 0, 9) else {
+        return Err(Error::InvalidFormat)
+    }
+    create(hh, mm, ss, ns: ns)
+}

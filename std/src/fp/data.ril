@@ -1,0 +1,225 @@
+-- Zero-GC FP sum data types (`std/fp/data`): `Either<L, R>` and accumulative `Validation<T, E>`.
+--
+-- Deliberately omits `Lazy`, `NonEmpty`, `Lens`, and `Monoid` (Ril uses value closures,
+-- `|> NonEmpty` refinements, `derive`, and explicit functions instead).
+
+-- Tagged disjoint union carrying either a `Left(L)` or `Right(R)` value.
+pub type sum Either<L, R> {
+    Left(L)
+    Right(R)
+}
+
+-- Reports whether `e` is `Either::Left`.
+pub fn is_left<L, R>(e: Either<L, R>) -> bool {
+    match e {
+        Either::Left(_) -> true
+        Either::Right(_) -> false
+    }
+}
+
+-- Reports whether `e` is `Either::Right`.
+pub fn is_right<L, R>(e: Either<L, R>) -> bool {
+    match e {
+        Either::Left(_) -> false
+        Either::Right(_) -> true
+    }
+}
+
+-- Maps the `Left` branch of `e` via `f`.
+pub fn map_left<L, L2, R, @E>(e: Either<L, R>, f: fn(L) @E &.. -> L2) @E -> Either<L2, R> {
+    match e {
+        Either::Left(l) -> Either::Left(f(l))
+        Either::Right(r) -> Either::Right(r)
+    }
+}
+
+-- Maps the `Right` branch of `e` via `f`.
+pub fn map_right<L, R, R2, @E>(e: Either<L, R>, f: fn(R) @E &.. -> R2) @E -> Either<L, R2> {
+    match e {
+        Either::Left(l) -> Either::Left(l)
+        Either::Right(r) -> Either::Right(f(r))
+    }
+}
+
+-- Maps both branches of `e` via `fl` and `fr`.
+pub fn bimap<L, L2, R, R2, @E1, @E2>(
+    e: Either<L, R>,
+    fl: fn(L) @E1 &.. -> L2,
+    fr: fn(R) @E2 &.. -> R2,
+) @E1 @E2 -> Either<L2, R2> {
+    match e {
+        Either::Left(l) -> Either::Left(fl(l))
+        Either::Right(r) -> Either::Right(fr(r))
+    }
+}
+
+-- Folds `Either<L, R>` into a single result type `T`.
+pub fn fold_either<L, R, T, @E1, @E2>(
+    e: Either<L, R>,
+    on_left: fn(L) @E1 &.. -> T,
+    on_right: fn(R) @E2 &.. -> T,
+) @E1 @E2 -> T {
+    match e {
+        Either::Left(l) -> on_left(l)
+        Either::Right(r) -> on_right(r)
+    }
+}
+
+-- Swaps `Left` and `Right`.
+pub fn swap<L, R>(e: Either<L, R>) -> Either<R, L> {
+    match e {
+        Either::Left(l) -> Either::Right(l)
+        Either::Right(r) -> Either::Left(r)
+    }
+}
+
+-- Converts a `!<R, L>` into `Either<L, R>`.
+pub fn either_from_result<L, R>(res: !<R, L>) -> Either<L, R> {
+    match res {
+        Ok(r) -> Either::Right(r)
+        Err(l) -> Either::Left(l)
+    }
+}
+
+-- Converts `Either<L, R>` into `!<R, L>`.
+pub fn either_to_result<L, R>(e: Either<L, R>) -> !<R, L> {
+    match e {
+        Either::Left(l) -> Err(l)
+        Either::Right(r) -> Ok(r)
+    }
+}
+
+-- Partitions an array of `Either<L, R>` into `(lefts, rights)`.
+pub ref fn partition_eithers<L, R>(ref xs: []Either<L, R>) @gc -> ([]L, []R) {
+    let mut lefts: []L = []
+    let mut rights: []R = []
+    per ref xs as item {
+        match item {
+            Either::Left(l) -> Array::push(mut lefts, l)
+            Either::Right(r) -> Array::push(mut rights, r)
+        }
+    }
+    (Array::concat([], ref lefts), Array::concat([], ref rights))
+}
+
+-- Applicative error-accumulating validation sum complementing fail-fast `Result`.
+pub type sum Validation<T, E> {
+    Valid(T)
+    Invalid([]E)
+}
+
+-- Constructs a valid `Validation<T, E>`.
+pub fn valid<T, E>(value: T) @gc -> Validation<T, E> {
+    Validation::Valid(value)
+}
+
+-- Constructs an invalid `Validation<T, E>` with a single error.
+pub fn invalid<T, E>(err: E) @gc -> new Validation<T, E> {
+    Validation::Invalid([err])
+}
+
+-- Constructs an invalid `Validation<T, E>` from an existing error list.
+pub fn invalid_all<T, E>(errs: []E) @gc -> Validation<T, E> {
+    Validation::Invalid(errs)
+}
+
+-- Converts a fail-fast `!<T, E>` into `Validation<T, E>`.
+pub fn validation_from_result<T, E>(res: !<T, E>) @gc -> Validation<T, E> {
+    match res {
+        Ok(v) -> Validation::Valid(v)
+        Err(err) -> Validation::Invalid([err])
+    }
+}
+
+-- Converts `Validation<T, E>` back into `!<T, []E>`.
+pub fn validation_to_result<T, E>(v: Validation<T, E>) @gc -> !<T, []E> {
+    match v {
+        Validation::Valid(x) -> Ok(x)
+        Validation::Invalid(errs) -> Err(errs)
+    }
+}
+
+-- Reports whether `v` is `Validation::Valid`.
+pub fn is_valid<T, E>(v: Validation<T, E>) -> bool {
+    match v {
+        Validation::Valid(_) -> true
+        Validation::Invalid(_) -> false
+    }
+}
+
+-- Maps the valid value of `v` via `f`.
+pub fn map_valid<T, U, E, @Eff>(v: Validation<T, E>, f: fn(T) @Eff &.. -> U)
+    @Eff @gc -> Validation<U, E> {
+    match v {
+        Validation::Valid(x) -> Validation::Valid(f(x))
+        Validation::Invalid(errs) -> Validation::Invalid(errs)
+    }
+}
+
+-- Maps every accumulated error of `v` via `f`.
+pub fn map_errors<T, E, E2, @Eff>(v: Validation<T, E>, f: fn(E) @Eff &.. -> E2)
+    @Eff @gc -> Validation<T, E2> {
+    match v {
+        Validation::Valid(x) -> Validation::Valid(x)
+        Validation::Invalid(errs) -> {
+            let mapped = [per errs as e -> f(e)]
+            Validation::Invalid(mapped)
+        }
+    }
+}
+
+-- Combines two independent validations with `f`, accumulating errors from BOTH when invalid.
+pub fn combine2<A, B, R, E, @Eff>(
+    va: Validation<A, E>,
+    vb: Validation<B, E>,
+    f: fn(A, B) @Eff &.. -> R,
+) @Eff @gc -> Validation<R, E> {
+    match (va, vb) {
+        (Validation::Valid(a), Validation::Valid(b)) -> Validation::Valid(f(a, b))
+        (Validation::Invalid(ea), Validation::Invalid(eb)) ->
+            Validation::Invalid(Array::concat(ea, eb))
+        (Validation::Invalid(ea), _) -> Validation::Invalid(ea)
+        (_, Validation::Invalid(eb)) -> Validation::Invalid(eb)
+    }
+}
+
+-- Combines three independent validations with `f`, accumulating errors from all invalid inputs.
+pub fn combine3<A, B, C, R, E, @Eff>(
+    va: Validation<A, E>,
+    vb: Validation<B, E>,
+    vc: Validation<C, E>,
+    f: fn(A, B, C) @Eff &.. -> R,
+) @Eff @gc -> Validation<R, E> {
+    match combine2(va, vb, \a, b -> (a, b)) {
+        Validation::Valid(a, b) -> match vc {
+            Validation::Valid(c) -> Validation::Valid(f(a, b, c))
+            Validation::Invalid(ec) -> Validation::Invalid(ec)
+        }
+        Validation::Invalid(eab) -> match vc {
+            Validation::Valid(_) -> Validation::Invalid(eab)
+            Validation::Invalid(ec) -> Validation::Invalid(Array::concat(eab, ec))
+        }
+    }
+}
+
+-- Sequences an array of `Validation<T, E>` into either `Valid([]T)` or `Invalid(all_errors)`.
+-- Preserves the order of every error list. `Invalid([])` still rejects the input.
+pub ref fn sequence_validations<T, E>(ref xs: []Validation<T, E>) @gc -> new Validation<[]T, E> {
+    let mut vals: []T = []
+    let mut errs: []E = []
+    var failed = false
+    per ref xs as item {
+        match item {
+            Validation::Valid(v) -> if !failed { Array::push(mut vals, v) }
+            Validation::Invalid(es) -> {
+                failed = true
+                Array::extend(mut errs, es)
+            }
+        }
+    }
+    if failed {
+        Validation::Invalid(errs)
+    } else {
+        Validation::Valid(vals)
+    }
+}

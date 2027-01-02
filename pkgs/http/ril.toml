@@ -5,6 +5,4 @@ edition = "2026"
 description = "Sans-I/O HTTP/1.1 core types, wire codec, MIME and multipart, streaming client and server, SSE, and full-duplex WebSocket"
 
 [dependencies]
-codec = { path = "../codec" }
-datetime = { path = "../datetime" }
 tls = { path = "../tls" }

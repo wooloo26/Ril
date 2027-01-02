@@ -1,0 +1,136 @@
+--! lint: allow(explicit_forbid_alloc_gc) -- verify fixed-buffer codec length bounds without allocation
+
+use std/codec
+use std/codec/base64
+use std/codec/cobs
+use std/codec/url
+use std/codec/varint
+use std/core::U62_MAX
+use std/test
+
+meta[Test::Case]
+fn base64_capacity_is_the_exact_encoded_length() @no(alloc) -> () {
+    let src: [2]U8 = ['f', 'o']
+    let mut dst: [3]U8 = [0, 0, 0]
+    let short = Base64::encode_into(src, mut dst)
+    Test::assert(short == Err(Codec::Error::BufferTooSmall))
+    Test::assert(dst[0] == 0 && dst[1] == 0 && dst[2] == 0)
+    let Ok(n) = Base64::encode_into(src, mut dst, padded: false) else { panic("unpadded encode") }
+    Test::assert(n == 3)
+    let mut plain: [2]U8 = [0, 0]
+    let Ok(written) = Base64::decode_into(ref dst, mut plain, padded: false) else {
+        panic("unpadded decode")
+    }
+    Test::assert(written == 2 && plain[0] == 'f' && plain[1] == 'o')
+}
+
+meta[Test::Case]
+fn base64_machine_endpoint_needs_no_large_allocation() @no(alloc) -> () {
+    let groups = U62_MAX / 4
+    let whole = groups * 3
+    Test::assert(Base64::encoded_len(whole) == 4 * groups)
+    Test::assert(Base64::encoded_len(whole + 1) > U62_MAX)
+    Test::assert(Base64::encoded_len(whole + 2, padded: false) == U62_MAX)
+    Test::assert(Base64::encoded_len(whole + 3, padded: false) > U62_MAX)
+}
+
+meta[Test::Case]
+fn leb128_u32_limits_final_group_to_four_bits() @no(alloc) -> () {
+    let input: [5]U8 = [0xff, 0xff, 0xff, 0xff, 0x0f]
+    let invalid: [5]U8 = [0x80, 0x80, 0x80, 0x80, 0x10]
+    let Ok(n, count) = Varint::decode_u32(input) else { panic("valid five-byte varint") }
+    Test::assert(n == Int::U32_MAX && count == 5)
+    let Err(e) = Varint::decode_u32(invalid) else { panic("oversized varint") }
+    Test::assert(e == Codec::Error::Overflow)
+}
+
+meta[Test::Case]
+fn leb128_split_words_preserve_offsets_and_final_bit() @no(alloc) -> () {
+    let input: [11]U8 = [0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 1]
+    let Ok(low, high, used) = Varint::decode_u64_parts(input, offset: 1) else {
+        panic("valid ten-byte varint")
+    }
+    Test::assert(low == Int::U32_MAX && high == Int::U32_MAX && used == 10)
+    let crossed: [5]U8 = [0x81, 0x80, 0x80, 0x80, 0x10]
+    let Ok(first, second, length) = Varint::decode_u64_parts(crossed) else {
+        panic("valid split varint")
+    }
+    Test::assert(first == 1 && second == 1 && length == 5)
+    let oversized: [10]U8 = [0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 2]
+    let Err(overflow) = Varint::decode_u64_parts(oversized) else { panic("oversized varint") }
+    Test::assert(overflow == Codec::Error::Overflow)
+    let partial: [2]U8 = [0, 0x80]
+    let Err(truncated) = Varint::decode_u64_parts(partial, offset: 1) else {
+        panic("expected truncated varint")
+    }
+    Test::assert(truncated == Codec::Error::UnexpectedEof)
+}
+
+meta[Test::Case]
+fn variable_length_codecs_agree_with_their_sizing_functions() -> () {
+    Test::assert_eq(Url::encoded_component_len(bytes"a b"), 5)
+    Test::assert_eq(Url::encoded_component_len(bytes"a b", space_as_plus: true), 3)
+    Test::assert_eq(Test::expect_ok(Url::encode_component("")), "")
+    Test::assert_eq(Test::expect_ok(Url::encode_query([])), "")
+    Test::assert_eq(Test::expect_ok(Base64::encode_url(bytes"")), "")
+    let lengths: []U62 = [0, 1, 253, 254, 255, 507, 508, 509]
+    per lengths as n {
+        let raw = Bytes::from_u8_slice(Array::repeat<U8>(42, n))
+        let zeros = Bytes::from_u8_slice(Array::repeat<U8>(0, n))
+        per [raw, zeros, Bytes::concat_all([raw, bytes"\x00", raw])] as data {
+            let encoded = Test::expect_ok(Cobs::encode(data))
+            Test::assert_eq(len(encoded), Cobs::encoded_len(data))
+            Test::assert(len(encoded) <= Cobs::max_encoded_len(len(data)))
+            Test::assert_eq(Test::expect_ok(Cobs::decode(encoded)), data)
+        }
+    }
+}
+
+meta[Test::Case]
+fn base64_complete_groups_cross_byte_boundaries() @no(alloc) -> () {
+    let plain: [6]U8 = [0xfb, 0xff, 0xbf, 0x03, 0x0f, 0xc0]
+    let expected: [8]U8 = ['+', '/', '+', '/', 'A', 'w', '/', 'A']
+    let mut encoded: [8]U8 = [per 0..8 -> 0]
+    Test::assert(Base64::encode_into(plain, mut encoded) == Ok(8))
+    let mut decoded: [6]U8 = [per 0..6 -> 0]
+    Test::assert(Base64::decode_into(expected, mut decoded) == Ok(6))
+    per 0..8 as index {
+        Test::assert(encoded[index] == expected[index])
+    }
+    per 0..6 as index {
+        Test::assert(decoded[index] == plain[index])
+    }
+}
+
+meta[Test::Case]
+fn base64_short_tail_buffers_are_unchanged() @no(alloc) -> () {
+    let plain: [5]U8 = ['f', 'o', 'o', 'b', 'a']
+    let mut encoded: [7]U8 = ['!', '!', '!', '!', '!', '!', '!']
+    Test::assert(Base64::encode_into(plain, mut encoded) == Err(Codec::Error::BufferTooSmall))
+    Test::assert(Array::all(ref encoded, \b -> b == '!'))
+    let mut unpadded: [6]U8 = ['!', '!', '!', '!', '!', '!']
+    Test::assert(
+        Base64::encode_into(plain, mut unpadded, padded: false) == Err(Codec::Error::BufferTooSmall)
+    )
+    Test::assert(Array::all(ref unpadded, \b -> b == '!'))
+    let wire: [8]U8 = ['Z', 'm', '9', 'v', 'Y', 'm', 'E', '=']
+    let mut decoded: [4]U8 = ['!', '!', '!', '!']
+    Test::assert(Base64::decode_into(wire, mut decoded) == Err(Codec::Error::BufferTooSmall))
+    Test::assert(Array::all(ref decoded, \b -> b == '!'))
+}
+
+meta[Test::Case]
+fn base64_alphabets_and_tail_widths_round_trip() -> () {
+    let all = Bytes::from_u8_slice([per 0..256 as b -> b])
+    per 0..=len(all) as n {
+        let raw = all[..n]
+        let standard = Test::expect_ok(Base64::encode(raw))
+        let url = Test::expect_ok(Base64::encode_url(raw))
+        Test::assert_eq(len(standard), Base64::encoded_len(n))
+        Test::assert_eq(len(url), Base64::encoded_len(n, padded: false))
+        Test::assert_eq(Test::expect_ok(Base64::decode(standard)), raw)
+        Test::assert_eq(Test::expect_ok(Base64::decode_url(url)), raw)
+    }
+    Test::assert_eq(Test::expect_err(Base64::decode("-_8=")), Codec::Error::InvalidInput)
+    Test::assert_eq(Test::expect_err(Base64::decode_url("+/8")), Codec::Error::InvalidInput)
+}
