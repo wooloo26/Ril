@@ -189,6 +189,8 @@ meta let PUB_DECL_PREFIXES: []str = [
     "pub meta ref fn ",
     "pub meta mut fn ",
     "pub meta ^mut fn ",
+    "pub quote fn ",
+    "pub macro(",
     "pub type ",
     "pub type(",
     "pub linear ",

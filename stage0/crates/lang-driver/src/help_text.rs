@@ -256,12 +256,24 @@ pub const fn macro_position_doc(position: MacroPosition) -> (&'static str, &'sta
 
 /// All compiler-known `Macro::*` builtins merged into `ril doc std/macro`.
 pub fn macro_builtin_docs() -> Vec<MacroBuiltinDoc> {
-    let mut out = Vec::with_capacity(MacroPosition::ALL.len() + 2);
+    let mut out = Vec::with_capacity(MacroPosition::ALL.len() + 6);
+    out.push(MacroBuiltinDoc {
+        kind: "type",
+        name: "Body",
+        signature: "pub type Body",
+        doc: "Trailing domain macro body exposing `.text`, `.span`, and `.view`, and supporting `quote { ... }` pattern matching.",
+    });
+    out.push(MacroBuiltinDoc {
+        kind: "type",
+        name: "Text",
+        signature: "pub type Text",
+        doc: "Trailing domain macro body parameter receiving raw source text between braces.",
+    });
     out.push(MacroBuiltinDoc {
         kind: "type",
         name: "Call",
         signature: "pub type Call",
-        doc: "Domain-macro invocation handle exposing `.view` (bound inputs and logical `Token` nodes).",
+        doc: "Open-argument / domain-macro invocation handle exposing `.body` and `.view`.",
     });
     for &position in MacroPosition::ALL {
         let (signature, doc) = macro_position_doc(position);
@@ -274,9 +286,21 @@ pub fn macro_builtin_docs() -> Vec<MacroBuiltinDoc> {
     }
     out.push(MacroBuiltinDoc {
         kind: "meta fn",
+        name: "fresh",
+        signature: "pub meta fn fresh() -> Identifier",
+        doc: "Creates a unique hygienic identifier linking a binding to its references across fragments.",
+    });
+    out.push(MacroBuiltinDoc {
+        kind: "meta fn",
         name: "identifier",
         signature: "pub meta fn identifier(name: str) -> Identifier",
         doc: "Constructs a syntax identifier from a static string for insertion via `quote[Macro::identifier(name)]`.",
+    });
+    out.push(MacroBuiltinDoc {
+        kind: "meta fn",
+        name: "input",
+        signature: "pub meta fn input(site: Call, key: int | str) -> quote<T>",
+        doc: "Selects a bound strict input from a `Macro::Call` by index or name (or `Macro::input(value)` on a strict parameter) without re-evaluating it.",
     });
     out
 }
@@ -780,7 +804,7 @@ mod tests {
             assert!(!summary.is_empty(), "empty doc summary for {position:?}");
         }
         let builtins = macro_builtin_docs();
-        assert_eq!(builtins.len(), MacroPosition::ALL.len() + 2);
+        assert_eq!(builtins.len(), MacroPosition::ALL.len() + 6);
         assert!(render_guide_topic().contains("Reserved keywords"));
         assert!(render_manifest_topic().contains("Behavior exclusions"));
         assert!(render_targets_topic().contains("Native cross-compilation"));

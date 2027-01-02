@@ -10,14 +10,15 @@ Access modes, refinements, and static proofs are erased at compile time: `@no(gc
 
 Surprisingly, putting all of these in one language did not pile up the cognitive load. The pieces fit together far more cleanly than they have any right to.
 
-- **Pony / Go / Trio / sans-I/O**: capability-safe concurrency & parallelism (disjoint writes, portability, scoped task trees, parallel joins), sans-I/O protocol cores, and deterministic simulated host handlers
+- **Pony / Go / Trio / Rayon / sans-I/O / FoundationDB**: capability-safe concurrency & fork-join parallelism (disjoint writes, portability, scoped task trees, parallel joins), sans-I/O protocol cores, and deterministic simulated host handlers
 - **Rust / Hylo / Vale**: exclusive mutation and mutable value semantics, without lifetimes or pointer syntax
 - **Immer / Clojure / Swift**: deep immutability by default and copy-on-write snapshot drafts (`derive`)
 - **Koka / Eff / OCaml 5 / Frank**: one-shot algebraic effects & lexical handlers (`eff`, `@ctl`, `with`), no `async`/`sync` coloring
 - **D / Nim / Zig / Odin / Austral / Linear Haskell**: uncolored `@no(gc)` / `@no(alloc)` / `@no(panic, ...)` boundaries, explicit `defer` / `defer?`, must-consume `linear` types, `comptime`-style `meta`, arenas, and freestanding C11
-- **Liquid Haskell / F\* / Ada / Idris**: erased refinement types, integer ranges, proved bounds, and termination checking by default
-- **ML / OCaml / Haskell / Elm / Elixir / Clojure**: expression-oriented ADTs & GADTs, exhaustive `match`, explicit nominal wrappers (`._`), pipelines (`|>`), and `loop`/`recur`
-- **MetaOCaml / Scheme / Erlang**: typed hygienic quoting (`quote` / `macro`) and declarative bit layouts (`macro(bits)`)
+- **Liquid Haskell / F\* / Dafny / Ada / Idris 2**: erased refinement types, integer ranges, `where` contracts & `Pre<x>`, 0-quantity erased indices, proved bounds, and termination checking by default
+- **TypeScript / Elm / PureScript**: flow-sensitive narrowing, literal unions, optional chaining (`?.` / `??`), open record rows (`..`), and mapped record types (`T.[k]`, `KeyOf`)
+- **ML / OCaml / Haskell / Elixir / Clojure**: expression-oriented ADTs & GADTs, exhaustive `match`, explicit nominal wrappers (`._`), `where` clauses, pipelines (`|>`), and `loop`/`recur`
+- **MetaOCaml / Scheme / Racket / Erlang**: typed hygienic quoting (`quote` / `macro`), syntax pattern matching, domain macros, and declarative bit layouts (`macro(bits)`)
 
 ## Innovation
 

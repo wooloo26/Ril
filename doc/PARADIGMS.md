@@ -111,9 +111,7 @@ type sum Event {
 let _: Event = Event::Running
 ```
 
-The last expression can also be a fragment. In `macro { let part = quote(20 + 1); quote { quote[part] * 2 } }`, only the final expression supplies code to the caller.
-
-A planner receives bound inputs and separating words in source order. In `{x} plus {y} plus {z}`, the three inputs and two words take five positions in `view.nodes`. Use ordinary array operations to parse them. For a complete sequence of consecutive inputs, `Macro::input_run(view.nodes)` returns the slot range and optional separator. The planner decides what `plus` means.
+The last expression can also be a fragment. In `macro { let part = quote(20 + 1); quote { quote[part] * 2 } }`, only the final expression supplies code to the caller. Use `macro(name) fn` when a domain macro supplies the body of an ordinary function signature (as in `macro(bits) fn` below).
 
 ### Bit layouts and integer operations
 
@@ -279,7 +277,7 @@ Ordinary GC code and `@no(gc)` / `@no(alloc)` code share one language without fu
 | Boundary | Default (GC) | `@no(gc)` (`@alloc`) | `@no(gc, alloc)` / `--freestanding` |
 | :--- | :--- | :--- | :--- |
 | **Collections & text** | GC `[]T`, `[K: V]`, `Set<T>`, `str`, `bytes` | Linear `Sys::Buffer<T>` (supports `buf[i]` and coerces to `ref []T`/`mut [n]T` preserving `LenEquals`), fixed `[N]T`, `Sys::Arena`, static literals | Fixed `[N]T` (flat ≤ 512 B), caller `Sys::Buffer`/`Sys::Arena::fixed`, static literals |
-| **Integer bounds (`int`)** | Arbitrary-precision `BigInt` fallback | Static 64-bit fit proof (`I64`/`U64`) or `Bits` (`E0628`) | Same 64-bit proof (narrow C registers on 32-bit `--freestanding`) |
+| **Integer bounds (`int`)** | Arbitrary-precision `BigInt` fallback | Static 64-bit fit proof (`I64`/`U64`) or `Bits` (`E0628`) | Same 64-bit proof |
 | **Closures & composites** | Any closure or cyclic graph | Non-escaping closures, escaping pure/read-only closures, flat composites ≤ 512 B | Stack/value-only |
 | **Effects & `@ctl`** | Direct `eff fn`, stackful `@ctl` (`Task` fibers) | Direct `eff fn`, abort-only `@ctl -> never`, tail-resumptive `@ctl` (`AsyncIo::host`) | Same as `@no(gc)` |
 | **Concurrency** | `Sync::SharedCell`, `Mutex`, `Channel`, `Task`, `Parallel::join`, `AsyncIo`, `Sys::Atomic` | `Sync::Mutex`, `Channel`, `Parallel::join`, `AsyncIo`, `Sys::Atomic` | `Sys::Atomic::{scoped, static_cell}`, `Sys::Mmio`, `Sys::Static`, `Parallel::join`, `AsyncIo` |
