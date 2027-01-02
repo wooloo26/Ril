@@ -4,6 +4,9 @@
 -- Branch expressions are evaluated once in source order. Records are scheduled
 -- in field-name order. All branches finish before the first panic is raised.
 -- Each branch requires @no(ctl, block), portable results and disjoint writes.
+-- Uses OS threads on native and hosted C11; runs sequentially with identical
+-- result order on freestanding C11, JS, and Python. Dynamic job arrays require
+-- managed storage; use a statically known group on C11.
 pub fn join<Jobs, @E>(jobs: Jobs) @E @no(Effect::Suspend) -> Jobs |> Meta::JoinOut
 
 -- Returns the number of hardware threads available for parallel execution (`>= 1`).

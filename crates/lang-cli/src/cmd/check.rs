@@ -15,41 +15,73 @@ use crate::common::{
     render_lint_diagnostic, resolve_incremental_dir, resolve_package_targets, run_watch_loop,
 };
 
+const CHECK_AFTER_LONG_HELP: &str = "\
+Behavior exclusions (`--no`):
+  `ril check --no panic,block` checks entry points or exports against forbidden behaviors.
+  Accepts: gc, alloc, io, ctl, block, panic, abort, diverge, all.
+  Effect aliases belong in Ril source. Only `native` and `c` support excluding `gc` or `alloc`.
+  Target `c` excludes `gc` by default.
+
+Interfaces & compatibility:
+  ril check --unit lib --emit-interface api.rili .
+  ril check --unit lib --verify-compat api.rili .
+
+See also: `ril help manifest`, `ril help targets`.";
+
 #[derive(Args)]
+#[command(after_long_help = CHECK_AFTER_LONG_HELP)]
 pub(crate) struct CheckArgs {
+    /// Package directory, `.ril` file, or `.rili` interface (defaults to `.`)
     pub(crate) path: Option<PathBuf>,
+    /// Check all workspace members defined in `ril.toml`
     #[arg(long)]
     pub(crate) workspace: bool,
+    /// Check specific workspace member package(s) by name
     #[arg(short = 'p', long = "package", value_name = "PKG")]
     pub(crate) packages: Vec<String>,
+    /// Stop after the given compiler stage (`parse`, `hir`, `type`, `access`, `mir`)
     #[arg(long, default_value = "access")]
     pub(crate) stage: Stage,
+    /// Compilation unit kind (`bin`, `lib`, `cdylib`)
     #[arg(long)]
     pub(crate) unit: Option<Unit>,
+    /// Override compilation target
     #[arg(long, value_name = "native|c|js/node|js/browser|py")]
     pub(crate) target: Option<String>,
+    /// Enforce forbidden behavior/effect atoms on entry points or exports
     #[arg(long = "no", value_name = super::NO_ATOMS)]
     pub(crate) no: Vec<String>,
+    /// 64-bit native target triple override (see `ril target --help`)
     #[arg(long, value_name = "TRIPLE")]
     pub(crate) triple: Option<String>,
+    /// Write a binary `.rili` module interface snapshot
     #[arg(long)]
     pub(crate) emit_interface: Option<PathBuf>,
+    /// Write a JSON module interface snapshot
     #[arg(long)]
     pub(crate) emit_interface_json: Option<PathBuf>,
+    /// Verify backward compatibility against a baseline `.rili` interface
     #[arg(long, value_name = "BASELINE_RILI")]
     pub(crate) verify_compat: Option<PathBuf>,
+    /// Enable stack-promotion optimization analysis
     #[arg(long)]
     pub(crate) opt_stack_promote: bool,
+    /// Enable or override the incremental cache directory (defaults to `target/ril-cache`)
     #[arg(long, num_args = 0..=1, default_missing_value = ".ril-cache", value_name = "CACHE_DIR")]
     pub(crate) incremental: Option<PathBuf>,
+    /// Bypass the incremental analysis cache
     #[arg(long, conflicts_with = "incremental")]
     pub(crate) no_incremental: bool,
+    /// Diagnostic output format
     #[arg(long, value_enum, default_value = "human")]
     pub(crate) message_format: MessageFormat,
+    /// Print stage timing breakdown
     #[arg(long)]
     pub(crate) timings: bool,
+    /// Run static lints alongside type and access checking
     #[arg(long)]
     pub(crate) with_lint: bool,
+    /// Re-run automatically when source files change
     #[arg(long)]
     pub(crate) watch: bool,
 }

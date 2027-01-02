@@ -2292,3 +2292,114 @@ pub fn excluded<@E>(f: fn() @E @no(io) -> int) @E @no(io) -> int { f() }
         .collect();
     assert_eq!(symbols, ["closed", "skip", "excluded"]);
 }
+
+#[test]
+fn cli_help_subcommands_and_topics_cover_manifest_targets_and_cross_compile() {
+    let root_help = Command::new(ril_bin()).arg("--help").output().unwrap();
+    assert!(root_help.status.success());
+    let root_out = String::from_utf8(root_help.stdout).unwrap();
+    for needle in [
+        "ril help manifest",
+        "ril help targets",
+        "ril check --with-lint",
+        "target/ril-cache",
+    ] {
+        assert!(
+            root_out.contains(needle),
+            "missing `{needle}` in root --help:\n{root_out}"
+        );
+    }
+
+    let manifest = Command::new(ril_bin())
+        .args(["help", "manifest"])
+        .output()
+        .unwrap();
+    assert!(manifest.status.success());
+    let manifest_out = String::from_utf8(manifest.stdout).unwrap();
+    for section in [
+        "[package]",
+        "[workspace]",
+        "[dependencies]",
+        "[resources]",
+        "[targets]",
+        "[test]",
+        "[lint]",
+        "[lint.options]",
+        "[target.native]",
+        "[target.c]",
+        "[[ffi.c]]",
+        "gc, alloc, io, ctl, block, panic, abort, diverge, all",
+    ] {
+        assert!(
+            manifest_out.contains(section),
+            "missing `{section}` in `ril help manifest`:\n{manifest_out}"
+        );
+    }
+
+    let targets = Command::new(ril_bin())
+        .args(["help", "targets"])
+        .output()
+        .unwrap();
+    assert!(targets.status.success());
+    let targets_out = String::from_utf8(targets.stdout).unwrap();
+    for needle in [
+        "ril_core_rt.h",
+        "<stem>.decl.d.ts",
+        "<stem>.decl.pyi",
+        "<stem>.decl.h",
+        "--emit-interface",
+        "--verify-compat",
+        "Parallel::join",
+        "Task::join",
+    ] {
+        assert!(
+            targets_out.contains(needle),
+            "missing `{needle}` in `ril help targets`:\n{targets_out}"
+        );
+    }
+
+    let target_help = Command::new(ril_bin())
+        .args(["help", "target"])
+        .output()
+        .unwrap();
+    assert!(target_help.status.success());
+    let target_out = String::from_utf8(target_help.stdout).unwrap();
+    assert!(target_out.contains("CC_T") && target_out.contains("RIL_RT_DIR"));
+
+    let nested = Command::new(ril_bin())
+        .args(["help", "target", "check-rt"])
+        .output()
+        .unwrap();
+    assert!(nested.status.success());
+    assert!(
+        String::from_utf8(nested.stdout)
+            .unwrap()
+            .contains("--core-only")
+    );
+
+    let unknown = Command::new(ril_bin())
+        .args(["help", "not-a-topic"])
+        .output()
+        .unwrap();
+    assert!(!unknown.status.success());
+    let unknown_err = String::from_utf8(unknown.stderr).unwrap();
+    assert!(
+        unknown_err.contains("ril help manifest") && unknown_err.contains("ril help targets"),
+        "{unknown_err}"
+    );
+
+    for cmd in [
+        "check", "build", "doc", "fmt", "lint", "fix", "inspect", "lsp", "run", "emit-ir",
+        "target", "test", "help",
+    ] {
+        let out = Command::new(ril_bin())
+            .args([cmd, "--help"])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "`ril {cmd} --help` failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}

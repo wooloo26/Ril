@@ -15,35 +15,64 @@ use crate::common::{
     render_lint_diagnostic, resolve_incremental_dir, resolve_target_lint_config, run_watch_loop,
 };
 
+const LINT_AFTER_LONG_HELP: &str = "\
+Inline directives & reviewing integer bounds:
+  Explain inline `-- lint: allow(rule)` or `-- lint: expect(rule)` directives with a trailing
+  `-- <reason>`.
+
+  Opt-in rules for reviewing range proofs and panic boundaries (no automatic fix):
+    silent_range_fallback   Flags literal substitutions on failed range guards.
+    unnamed_large_bound     Flags decimal bounds larger in magnitude than `U16_MAX` for review.
+    explicit_panic          Flags runtime panic references and panicking helpers outside tests.
+
+Run `ril lint --list-rules` for every rule ID, category, default level, and auto-fix safety.
+See `ril help manifest` for `[lint]` and `[lint.options]` configuration in `ril.toml`.";
+
 #[derive(Args)]
+#[command(after_long_help = LINT_AFTER_LONG_HELP)]
 pub(crate) struct LintArgs {
+    /// Files or package directories to lint (defaults to `[targets]` in `ril.toml` or `.`)
     pub(crate) paths: Vec<PathBuf>,
+    /// Lint all workspace members defined in `ril.toml`
     #[arg(long)]
     pub(crate) workspace: bool,
+    /// Lint specific workspace member package(s) by name
     #[arg(short = 'p', long = "package", value_name = "PKG")]
     pub(crate) packages: Vec<String>,
+    /// Compilation unit kind (`bin`, `lib`, `cdylib`)
     #[arg(long)]
     pub(crate) unit: Option<Unit>,
+    /// Explicit `ril.toml` lint configuration file
     #[arg(long, value_name = "TOML")]
     pub(crate) config: Option<PathBuf>,
+    /// Allow a lint rule or category
     #[arg(long = "allow", value_name = "RULE|CATEGORY|pedantic|all")]
     pub(crate) allow: Vec<String>,
+    /// Set a lint rule or category to warn
     #[arg(long = "warn", value_name = "RULE|CATEGORY|pedantic|all")]
     pub(crate) warn: Vec<String>,
+    /// Set a lint rule or category to deny
     #[arg(long = "deny", value_name = "RULE|CATEGORY|pedantic|warnings|all")]
     pub(crate) deny: Vec<String>,
+    /// Enable strict/pedantic lint defaults
     #[arg(long)]
     pub(crate) strict: bool,
+    /// Diagnostic output format
     #[arg(long, value_enum, default_value = "human")]
     pub(crate) message_format: MessageFormat,
+    /// Enable or override the incremental cache directory
     #[arg(long, num_args = 0..=1, default_missing_value = ".ril-cache", value_name = "CACHE_DIR")]
     pub(crate) incremental: Option<PathBuf>,
+    /// Bypass the incremental analysis cache
     #[arg(long, conflicts_with = "incremental")]
     pub(crate) no_incremental: bool,
+    /// Print all built-in lint rules with category, default level, and fix safety
     #[arg(long)]
     pub(crate) list_rules: bool,
+    /// Print lint timing breakdown
     #[arg(long)]
     pub(crate) timings: bool,
+    /// Re-run automatically when source files change
     #[arg(long)]
     pub(crate) watch: bool,
 }

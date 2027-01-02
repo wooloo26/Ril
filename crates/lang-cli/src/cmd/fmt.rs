@@ -12,10 +12,13 @@ use crate::common::{
 
 #[derive(Args)]
 pub(crate) struct FmtArgs {
+    /// Files or directories to format (defaults to `[targets]` in `ril.toml` or `.`)
     #[arg(conflicts_with = "stdin")]
     pub(crate) paths: Vec<PathBuf>,
+    /// Format all workspace members defined in `ril.toml`
     #[arg(long, conflicts_with = "stdin")]
     pub(crate) workspace: bool,
+    /// Format specific workspace member package(s) by name
     #[arg(
         short = 'p',
         long = "package",
@@ -23,12 +26,16 @@ pub(crate) struct FmtArgs {
         conflicts_with = "stdin"
     )]
     pub(crate) packages: Vec<String>,
+    /// Exit non-zero if any file needs formatting without modifying files
     #[arg(long)]
     pub(crate) check: bool,
+    /// Print unified formatting diffs without modifying files
     #[arg(long)]
     pub(crate) diff: bool,
+    /// Read a single source file from stdin and write formatted output to stdout
     #[arg(long)]
     pub(crate) stdin: bool,
+    /// Output format for diagnostics and check reports
     #[arg(long, value_enum, default_value = "human")]
     pub(crate) message_format: MessageFormat,
 }

@@ -1,6 +1,6 @@
 # Ril Guide and Paradigms
 
-A concise, code-first guide to Ril's mental model, core syntax, state paradigms, and `@no(gc)` systems model. See [SPEC.md](SPEC.md) for the formal language specification, [TOOLCHAIN.md](TOOLCHAIN.md) for CLI/manifests/targets, and `ril doc std` for full standard-library APIs.
+A concise, code-first guide to Ril's mental model, core syntax, state paradigms, and `@no(gc)` systems model. See [LIBRARIES.md](LIBRARIES.md) for library conventions, `ril doc std` for live standard-library APIs, and `ril --help` (`ril help manifest`, `ril help targets`) for CLI, `ril.toml`, and target reference.
 
 ---
 
@@ -28,7 +28,7 @@ Ril uses familiar keywords (`let`, `mut`, `ref`, `match`, `per`, `loop`) with **
 - `let` pins a slot; `var` allows slot reassignment (must be reassigned). Plain bindings hold deeply immutable snapshots.
 - `ref` reads live values (`ref fn`, `-> ref(x) T` attenuating on immutable inputs); `mut` grants exclusive writes (`mut fn`, call-site `mut`); `^mut` marks retained shared writers (`^mut fn`, `-> new(^mut x)`).
 - `via` binds a static mode template (`-> via(x) T`). `-> new` appears only on `Writable` return types; `!Writable` records/nominals are deeply immutable by default. `&env` marks functions escaping a live closure environment.
-- Nominal types (`type nom`) wrap via tight `T::(...)` and **always** project payload via explicit `._` (`x._`, `x._.field`, `T._.field`). `type(sub)`/`type(pkg)` seals the whole representation; per-field `sub`/`pkg` on a transparent nominal record seals individual fields while leaving transparent fields readable via `x._.field`.
+- Nominal types (`type nom`) wrap via tight `T::(...)` and **always** project payload via explicit `._` (`x._`, `x._.field`, `T._.field`). `type(sub)`/`type(pkg)` seals the whole representation; per-field `sub`/`pkg` on a transparent nominal record seals individual fields while leaving transparent fields readable via `x._.field`. `sub` blocks isolate scope: import inside the `sub` or qualify parent items with `Super::`.
 - `derive` applies confined copy-on-write edits to an immutable snapshot, leaving the original intact and re-verifying invariants on exit.
 
 ```ril
@@ -91,7 +91,7 @@ fn read(enabled: bool) -> int {
 
 The caller supplies the `return`, so it still exits `read`. A template can introduce a loop with its own control transfers. It cannot redirect a caller's jump to that loop.
 
-Construct expressions with `quote(expr)` and blocks or sequences with `quote { ... }`. Insert an existing fragment with `quote[part]`. The generated program decides which paths run and how often. Its linear resources follow the same rules as in handwritten code. Use `Macro::each` from `std/macro` to generate complete match arms or sum members. See [macro syntax and input evaluation](SPEC.md#macro-syntax-boundaries).
+Construct expressions with `quote(expr)` and blocks or sequences with `quote { ... }`. Insert an existing fragment with `quote[part]`. The generated program decides which paths run and how often. Its linear resources follow the same rules as in handwritten code. Use `Macro::each` from `std/macro` to generate complete match arms or sum members.
 
 For a short call, use `macro(...)`. When the expansion needs intermediate names, use `macro { ... }`. The `let` bindings are static and local to this expansion. Here each tag contributes one complete member to `Event`.
 
@@ -126,7 +126,7 @@ fn halve_by_power(value: int, count: Nat) -> int {
 }
 ```
 
-Use `{expression}` for a strict Ril input, `:width` to prove a field fits, and `[low..high]` to keep a slice. Bit zero is the least significant bit. See [fixed-width bit layouts](SPEC.md#fixed-width-bit-layouts).
+Use `{expression}` for a strict Ril input, `:width` to prove a field fits, `[low..high]` to keep a slice (bit zero is least significant), and prefix operators (`and`, `or`, `xor`, `not`, `shift_left`, `shift_right`).
 
 ### Structured loops (`per`, `loop`, `recur`, `leave`, `onward`), phases, and proofs
 
@@ -326,23 +326,14 @@ fn concurrency_demo() -> int {
 
 ## 5. Fast stdlib lookup & workflow
 
-The embedded modules follow the [library design rules](LIBRARIES.md). Run `ril doc std/prelude --expand` to see which names are already in scope.
-
-| Group | Modules |
-| --- | --- |
-| Language and target support | `core`, `prelude`, `platform` |
-| Modules re-exported by the prelude | `array`, `bytes`, `ctl`, `float`, `int`, `map`, `math`, `meta`, `option`, `result`, `set`, `string` |
-| Additional collections | `deque`, `heap` |
-| Fixed-width and buffer operations | `bits`, `endian`, `format` |
-| Static bit layout planning | `bit_layout` |
-| Systems, FFI and concurrency | `ffi`, `sys`, `fd`, `parallel`, `sync`, `task`, `async_io` |
-| Host capabilities, paths and testing | `io`, `time`, `env`, `path`, `fs`, `net`, `process`, `random`, `os`, `test` |
+The embedded modules follow the [library design rules](LIBRARIES.md). Query live APIs directly from the toolchain rather than memorizing module lists:
 
 ```sh
-ril doc std                          # overview of all stdlib modules
-ril doc std/array                    # full public API + doc comments
-ril doc std --search split           # search across all stdlib modules
-ril doc std/sys --no gc              # filter @no(gc)-compatible APIs
-ril check --with-lint .              # batched compile + lint + fix hints
-ril fix .                            # auto-fix safe issues & print remaining errors
+ril doc std                              # overview of all stdlib modules
+ril doc std/prelude --expand             # all names always in scope
+ril doc std/array --signatures-only      # compact public signatures
+ril doc std --search split               # search across all stdlib modules
+ril doc std/sys --no gc                  # filter @no(gc)-compatible APIs
+ril check --with-lint .                  # batched compile + lint + fix hints
+ril fix .                                # auto-fix safe issues & print remaining errors
 ```

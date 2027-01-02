@@ -14,7 +14,17 @@ pub(crate) enum DocFormat {
     Json,
 }
 
+const DOC_AFTER_LONG_HELP: &str = "\
+Examples:
+  ril doc std                           Overview of all embedded stdlib modules
+  ril doc std/prelude --expand          All names automatically in scope
+  ril doc std/array --signatures-only   Compact signatures without doc prose
+  ril doc std --search fold             Search across all stdlib modules
+  ril doc std/sys --no gc               Filter `@no(gc)`-compatible APIs
+  ril doc . --expand                    Document a local package and its re-exports";
+
 #[derive(Args)]
+#[command(after_long_help = DOC_AFTER_LONG_HELP)]
 pub(crate) struct DocArgs {
     /// Target to document: `std`, `std/<module>`, or a local `.ril` file/package directory.
     #[arg(default_value = "std")]
@@ -46,8 +56,10 @@ pub(crate) struct DocArgs {
     /// Pretty-print JSON output (when `--format json`).
     #[arg(long)]
     pub(crate) pretty: bool,
+    /// Enable or override the incremental cache directory.
     #[arg(long, num_args = 0..=1, default_missing_value = ".ril-cache", value_name = "CACHE_DIR")]
     pub(crate) incremental: Option<PathBuf>,
+    /// Bypass the incremental analysis cache.
     #[arg(long, conflicts_with = "incremental")]
     pub(crate) no_incremental: bool,
 }

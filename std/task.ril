@@ -65,6 +65,9 @@ pub fn await<T>(task: Handle<T>) @Task @gc -> T
 -- Branch expressions run once in source order. Tasks start before any await.
 -- Records start and await by field name, tuples and arrays by position.
 -- Each result occupies its original slot, including an Err returned as a value.
+-- Requires the task runtime and GC. JS and Python library exports that enter the
+-- task scheduler are async even when handled locally: await the returned Promise
+-- or coroutine and check the emitted `.d.ts` or `.pyi`.
 pub fn join<Jobs, @E>(jobs: Jobs) @Task @E @gc -> Jobs |> Meta::JoinOut
 
 -- The checker validates each callable before choosing the structural mapping.

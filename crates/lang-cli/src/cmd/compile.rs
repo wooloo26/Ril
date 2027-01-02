@@ -19,115 +19,179 @@ use crate::common::{
     same_file,
 };
 
+const BUILD_AFTER_LONG_HELP: &str = "\
+Targets & outputs:
+  native                  Cranelift AOT binary, object, static lib, or cdylib (`.h` + `.rili`)
+  c                       Strict C11 + `ril_core_rt.h` (excludes `gc` by default; `--freestanding` for embedded)
+  js/node, js/browser     ESM `.mjs`, source maps, and `.d.ts`
+  py                      Python 3.12+ modules and `.pyi` stubs
+
+See `ril help targets` for FFI companion files and shared export rules,
+`ril target --help` for `--triple` cross-compilation tool search order,
+and `ril help manifest` for `[target.*]` settings in `ril.toml`.";
+
 #[derive(Args)]
+#[command(after_long_help = BUILD_AFTER_LONG_HELP)]
 pub(crate) struct BuildArgs {
+    /// Package directory or `.ril` entry file (defaults to `.`)
     pub(crate) path: Option<PathBuf>,
+    /// Build all workspace members defined in `ril.toml`
     #[arg(long)]
     pub(crate) workspace: bool,
+    /// Build specific workspace member package(s) by name
     #[arg(short = 'p', long = "package", value_name = "PKG")]
     pub(crate) packages: Vec<String>,
+    /// Output binary or artifact path
     #[arg(short, long)]
     pub(crate) output: Option<PathBuf>,
+    /// Compilation target backend
     #[arg(long, value_name = "native|c|js/node|js/browser|py")]
     pub(crate) target: Option<String>,
+    /// Enforce forbidden behavior/effect atoms on entry points or exports
     #[arg(long = "no", value_name = super::NO_ATOMS)]
     pub(crate) no: Vec<String>,
+    /// 64-bit native cross-compilation target triple (see `ril target --help`)
     #[arg(long, value_name = "TRIPLE")]
     pub(crate) triple: Option<String>,
+    /// Compilation unit kind (`bin`, `lib`, `cdylib`)
     #[arg(long)]
     pub(crate) unit: Option<Unit>,
+    /// Directory for emitted build artifacts
     #[arg(long, value_name = "DIR")]
     pub(crate) out_dir: Option<PathBuf>,
+    /// Also compile emitted C11 output into a host executable
     #[arg(long)]
     pub(crate) emit_bin: bool,
+    /// Emit an object file instead of linking an executable
     #[arg(long)]
     pub(crate) emit_obj: bool,
+    /// Override C compiler for `--target c` or C FFI bundles
     #[arg(long, value_name = "CC")]
     pub(crate) cc: Option<String>,
+    /// Override linker for native linking
     #[arg(long, value_name = "LINKER")]
     pub(crate) linker: Option<String>,
+    /// Target sysroot directory for native cross-linking
     #[arg(long, value_name = "DIR")]
     pub(crate) sysroot: Option<PathBuf>,
+    /// Directory containing prebuilt native runtime archives (`liblrt.a`, `liblrt_core.a`)
     #[arg(long, value_name = "DIR")]
     pub(crate) rt_dir: Option<PathBuf>,
+    /// Omit JS source maps when building for JS targets
     #[arg(long)]
     pub(crate) no_source_map: bool,
+    /// Omit `.d.ts` type declarations when building for JS targets
     #[arg(long)]
     pub(crate) no_emit_dts: bool,
+    /// Inline runtime support into emitted C/JS/Python output
     #[arg(long)]
     pub(crate) inline_runtime: bool,
+    /// Emit freestanding C11 without OS headers (for embedded targets)
     #[arg(long)]
     pub(crate) freestanding: bool,
+    /// Check and lower through codegen without writing output files
     #[arg(long)]
     pub(crate) no_emit: bool,
+    /// Extra object file or library to link into native outputs
     #[arg(long, value_name = "OBJECT_OR_LIBRARY")]
     pub(crate) link: Vec<PathBuf>,
+    /// Enable stack-promotion optimization pass
     #[arg(long)]
     pub(crate) opt_stack_promote: bool,
+    /// Build with speed optimizations (`-O 2` + stack promotion)
     #[arg(long)]
     pub(crate) release: bool,
+    /// Optimization level (`0` none, `1`/`2` speed, `s` size)
     #[arg(short = 'O', value_name = "0|1|2|s")]
     pub(crate) opt: Option<String>,
+    /// Number of parallel codegen units for native builds
     #[arg(long, default_value_t = 1)]
     pub(crate) cgus: usize,
+    /// Enable or override the incremental cache directory (defaults to `target/ril-cache`)
     #[arg(long, num_args = 0..=1, default_missing_value = ".ril-cache", value_name = "CACHE_DIR")]
     pub(crate) incremental: Option<PathBuf>,
+    /// Bypass the incremental analysis cache
     #[arg(long, conflicts_with = "incremental")]
     pub(crate) no_incremental: bool,
+    /// Print build stage timings
     #[arg(long)]
     pub(crate) timings: bool,
+    /// Rebuild automatically when source files change
     #[arg(long)]
     pub(crate) watch: bool,
 }
 
 #[derive(Args)]
 pub(crate) struct RunArgs {
+    /// Package directory or `.ril` entry file to execute
     pub(crate) path: PathBuf,
+    /// Target backend to run on
     #[arg(long, value_name = "native|c|js/node|js/browser|py")]
     pub(crate) target: Option<String>,
+    /// Enforce forbidden behavior/effect atoms on entry points
     #[arg(long = "no", value_name = super::NO_ATOMS)]
     pub(crate) no: Vec<String>,
+    /// Override C compiler when running with `--target c` or C FFI
     #[arg(long, value_name = "CC")]
     pub(crate) cc: Option<String>,
+    /// Override linker for native AOT execution
     #[arg(long, value_name = "LINKER")]
     pub(crate) linker: Option<String>,
+    /// Target sysroot directory for native AOT linking
     #[arg(long, value_name = "DIR")]
     pub(crate) sysroot: Option<PathBuf>,
+    /// Directory containing prebuilt native runtime archives
     #[arg(long, value_name = "DIR")]
     pub(crate) rt_dir: Option<PathBuf>,
+    /// Native execution backend (`jit` or `aot`)
     #[arg(long, value_enum, default_value = "jit")]
     pub(crate) backend: Backend,
+    /// Extra object file or library to link
     #[arg(long, value_name = "OBJECT_OR_LIBRARY")]
     pub(crate) link: Vec<PathBuf>,
+    /// Enable stack-promotion optimization pass
     #[arg(long)]
     pub(crate) opt_stack_promote: bool,
+    /// Run with speed optimizations (`-O 2` + stack promotion)
     #[arg(long)]
     pub(crate) release: bool,
+    /// Optimization level (`0` none, `1`/`2` speed, `s` size)
     #[arg(short = 'O', value_name = "0|1|2|s")]
     pub(crate) opt: Option<String>,
+    /// Enable or override the incremental cache directory
     #[arg(long, num_args = 0..=1, default_missing_value = ".ril-cache", value_name = "CACHE_DIR")]
     pub(crate) incremental: Option<PathBuf>,
+    /// Bypass the incremental analysis cache
     #[arg(long, conflicts_with = "incremental")]
     pub(crate) no_incremental: bool,
+    /// Arguments passed through to the executed Ril program after `--`
     #[arg(last = true)]
     pub(crate) args: Vec<String>,
 }
 
 #[derive(Args)]
 pub(crate) struct EmitIrArgs {
+    /// Package directory or `.ril` source file
     pub(crate) path: PathBuf,
+    /// Compilation unit kind (`bin`, `lib`, `cdylib`)
     #[arg(long)]
     pub(crate) unit: Option<Unit>,
+    /// IR format to print (`mir`, `clif`, or `horn`)
     #[arg(long, value_enum, default_value = "mir")]
     pub(crate) format: IrFormat,
+    /// Enable stack-promotion optimization before emitting IR
     #[arg(long)]
     pub(crate) opt_stack_promote: bool,
+    /// Optimize with speed settings before emitting IR
     #[arg(long)]
     pub(crate) release: bool,
+    /// Optimization level (`0` none, `1`/`2` speed, `s` size)
     #[arg(short = 'O', value_name = "0|1|2|s")]
     pub(crate) opt: Option<String>,
+    /// Enable or override the incremental cache directory
     #[arg(long, num_args = 0..=1, default_missing_value = ".ril-cache", value_name = "CACHE_DIR")]
     pub(crate) incremental: Option<PathBuf>,
+    /// Bypass the incremental analysis cache
     #[arg(long, conflicts_with = "incremental")]
     pub(crate) no_incremental: bool,
 }

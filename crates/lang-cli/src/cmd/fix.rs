@@ -12,47 +12,77 @@ use crate::common::{
     resolve_incremental_dir, resolve_target_lint_config,
 };
 
+const FIX_AFTER_LONG_HELP: &str = "\
+Examples:
+  ril fix --diff .                      Preview auto-fixes without modifying files
+  ril fix --fmt .                       Apply safe fixes and format modified files
+  ril fix --only errors .               Apply compiler error fixes without lint rewrites
+  ril fix --only sigs .                 Synchronize function signatures only
+  ril fix --allow-api-change .          Also apply fixes that widen public signatures";
+
 #[derive(Args)]
+#[command(after_long_help = FIX_AFTER_LONG_HELP)]
 pub(crate) struct FixArgs {
+    /// Files or package directories to fix (defaults to `[targets]` in `ril.toml` or `.`)
     pub(crate) paths: Vec<PathBuf>,
+    /// Fix all workspace members defined in `ril.toml`
     #[arg(long)]
     pub(crate) workspace: bool,
+    /// Fix specific workspace member package(s) by name
     #[arg(short = 'p', long = "package", value_name = "PKG")]
     pub(crate) packages: Vec<String>,
+    /// Compilation unit kind (`bin`, `lib`, `cdylib`)
     #[arg(long)]
     pub(crate) unit: Option<Unit>,
+    /// Restrict which fix categories are applied
     #[arg(long, value_enum, default_value = "all")]
     pub(crate) only: FixFilterArg,
+    /// Restrict fixes to specific diagnostic code(s) or lint rule ID(s)
     #[arg(long = "code", value_name = "CODE|RULE")]
     pub(crate) codes: Vec<String>,
+    /// Disable automatic signature synchronization (`@Eff`, `&up`, `-> new`)
     #[arg(long)]
     pub(crate) no_sigs: bool,
+    /// Allow fixes that change public (`pub`/`pkg`) function signatures
     #[arg(long)]
     pub(crate) allow_api_change: bool,
+    /// Also apply fixes marked `unsafe`
     #[arg(long = "unsafe")]
     pub(crate) allow_unsafe: bool,
+    /// Report what would change without writing files
     #[arg(long)]
     pub(crate) dry_run: bool,
+    /// Exit non-zero if any fix would be applied (implies `--dry-run`)
     #[arg(long)]
     pub(crate) check: bool,
+    /// Print unified diffs of proposed edits (implies `--dry-run`)
     #[arg(long)]
     pub(crate) diff: bool,
+    /// Format modified files after applying fixes
     #[arg(long)]
     pub(crate) fmt: bool,
+    /// Explicit `ril.toml` lint configuration file
     #[arg(long, value_name = "TOML")]
     pub(crate) config: Option<PathBuf>,
+    /// Allow a lint rule or category
     #[arg(long = "allow", value_name = "RULE|CATEGORY|pedantic|all")]
     pub(crate) allow: Vec<String>,
+    /// Set a lint rule or category to warn
     #[arg(long = "warn", value_name = "RULE|CATEGORY|pedantic|all")]
     pub(crate) warn: Vec<String>,
+    /// Set a lint rule or category to deny
     #[arg(long = "deny", value_name = "RULE|CATEGORY|pedantic|warnings|all")]
     pub(crate) deny: Vec<String>,
+    /// Enable strict/pedantic lint defaults
     #[arg(long)]
     pub(crate) strict: bool,
+    /// Enable or override the incremental cache directory
     #[arg(long, num_args = 0..=1, default_missing_value = ".ril-cache", value_name = "CACHE_DIR")]
     pub(crate) incremental: Option<PathBuf>,
+    /// Bypass the incremental analysis cache
     #[arg(long, conflicts_with = "incremental")]
     pub(crate) no_incremental: bool,
+    /// Output format for fix reports
     #[arg(long, value_enum, default_value = "human")]
     pub(crate) message_format: MessageFormat,
 }

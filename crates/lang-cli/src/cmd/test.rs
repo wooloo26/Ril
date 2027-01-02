@@ -23,56 +23,92 @@ pub(crate) enum TestBackendArg {
     All,
 }
 
+const TEST_AFTER_LONG_HELP: &str = "\
+Examples:
+  ril test .                          Run `meta[Test::Case]` tests in the current package
+  ril test --doc std                  Run embedded standard-library doc tests
+  ril test packages/json --backend all
+                                      Run package tests across JIT, AOT, C11, JS, and Python
+  ril test . --filter parse --gc-stress
+                                      Run matching tests under GC stress mode";
+
 #[derive(Args)]
+#[command(after_long_help = TEST_AFTER_LONG_HELP)]
 pub(crate) struct TestArgs {
+    /// Package directory, `.ril` file, or Markdown/suite path (defaults to `.`)
     pub(crate) path: Option<PathBuf>,
+    /// Optional positional test name substring filter
     pub(crate) filter_pos: Option<String>,
+    /// Test all workspace members defined in `ril.toml`
     #[arg(long, conflicts_with_all = ["doc", "sync_spec_md", "suite"])]
     pub(crate) workspace: bool,
+    /// Test specific workspace member package(s) by name
     #[arg(short = 'p', long = "package", value_name = "PKG", conflicts_with_all = ["doc", "sync_spec_md", "suite"])]
     pub(crate) packages: Vec<String>,
+    /// Validate fenced `ril` code snippets inside a Markdown document
     #[arg(long, conflicts_with = "doc")]
     pub(crate) sync_spec_md: bool,
+    /// Run embedded doc-comment tests (defaults to `std`)
     #[arg(long, conflicts_with = "sync_spec_md")]
     pub(crate) doc: bool,
+    /// Run `@suite` / `@case` compiler test suite files (defaults to `tests`)
     #[arg(long, conflicts_with_all = ["doc", "sync_spec_md"])]
     pub(crate) suite: bool,
+    /// Verification stage for `--sync-spec-md` or `--doc`
     #[arg(long)]
     pub(crate) stage: Option<Stage>,
+    /// Filter tests by name substring (repeatable)
     #[arg(short = 'f', long = "filter")]
     pub(crate) filters: Vec<String>,
+    /// Require `--filter` patterns to match test names exactly
     #[arg(long)]
     pub(crate) exact: bool,
+    /// Run only tests tagged with `meta[Test::tag(...)]` (repeatable)
     #[arg(long = "tag")]
     pub(crate) tags: Vec<String>,
+    /// Exclude tests with the given `Test::tag` (repeatable)
     #[arg(long = "exclude-tag")]
     pub(crate) exclude_tags: Vec<String>,
+    /// Also run tests marked with `meta[Test::skip(...)]`
     #[arg(long)]
     pub(crate) include_skipped: bool,
+    /// Run only pure tests (no `@io` or other effects)
     #[arg(long)]
     pub(crate) pure_only: bool,
+    /// List discovered tests without executing them
     #[arg(long)]
     pub(crate) list: bool,
+    /// Execution backend for `meta[Test::Case]` tests
     #[arg(long, value_enum, default_value = "jit")]
     pub(crate) backend: TestBackendArg,
+    /// Stress-test garbage collection during test runs (requires GC)
     #[arg(long)]
     pub(crate) gc_stress: bool,
+    /// Run each test in an isolated worker process
     #[arg(long)]
     pub(crate) isolate: bool,
+    /// Number of parallel test worker threads
     #[arg(short = 'j', long)]
     pub(crate) jobs: Option<usize>,
+    /// Stop on the first failing test
     #[arg(long)]
     pub(crate) fail_fast: bool,
+    /// Per-test timeout in milliseconds (default: 30000)
     #[arg(long)]
     pub(crate) timeout: Option<u64>,
+    /// Test report output format
     #[arg(long, value_enum, default_value = "pretty")]
     pub(crate) format: TestFormatArg,
+    /// Enable stack-promotion optimization pass
     #[arg(long)]
     pub(crate) opt_stack_promote: bool,
+    /// Run tests with speed optimizations (`-O 2` + stack promotion)
     #[arg(long)]
     pub(crate) release: bool,
+    /// Optimization level (`0` none, `1`/`2` speed, `s` size)
     #[arg(short = 'O', value_name = "0|1|2|s")]
     pub(crate) opt: Option<String>,
+    /// Re-run tests automatically when source files change
     #[arg(long)]
     pub(crate) watch: bool,
 }

@@ -141,7 +141,7 @@ let _: bool = header(0xb5) == (1, 3, 5)
 let _: int = macro(bits { integer shift_right {-3} 1 })
 ```
 
-The `header` declaration creates an ordinary function. Its result types express exactly how much each field can hold. In a layout, `|` separates fields in wire order. The `integer` form works with arbitrary-precision signed integers. See [macro inputs and templates](doc/SPEC.md#macro-syntax-boundaries) and [the language guide](doc/PARADIGMS.md).
+The `header` declaration creates an ordinary function. Its result types express exactly how much each field can hold. In a layout, `|` separates fields in wire order. The `integer` form works with arbitrary-precision signed integers. See [the language guide](doc/PARADIGMS.md).
 
 ## Joining independent work
 
@@ -167,7 +167,6 @@ pub fn simulated_pair() -> (str, int) {
 Ril compiles to Cranelift native JIT/AOT (`x86_64`, `aarch64`, `riscv64`, `s390x`), strict C11 (including `--freestanding` 32-bit MCUs, static libraries, and `cdylib`s), JS ESM (Node/browser + `.d.ts`), and Python 3 (+ `.pyi`).
 
 - **Guide & paradigms**: [doc/PARADIGMS.md](doc/PARADIGMS.md)
-- **Canonical language spec**: [doc/SPEC.md](doc/SPEC.md)
-- **CLI, manifest & targets**: [doc/TOOLCHAIN.md](doc/TOOLCHAIN.md)
-- [Library design rules](doc/LIBRARIES.md) cover the standard library and official packages. Run `ril doc packages/fp` to browse [functional combinators, effects and iterators](packages/fp/src/fp.ril).
-- **Quick stdlib API lookup**: `ril doc std`, `ril doc std/array`, `ril doc std --no gc`, `ril check --with-lint`
+- **Library design rules**: [doc/LIBRARIES.md](doc/LIBRARIES.md)
+- **CLI, manifest & targets**: `ril --help`, `ril help manifest`, `ril help targets`
+- **Live API lookup & checks**: `ril doc std`, `ril doc std/array --signatures-only`, `ril doc std --no gc`, `ril check --with-lint`
