@@ -4,7 +4,11 @@
 use lang_hir::{File, Library, Program};
 mod dependency;
 pub(crate) use dependency::StaticEntry;
-use lang_source::{diag::Diagnostic, span::FileId, target::CompileTarget};
+use lang_source::{
+    diag::Diagnostic,
+    span::{FileId, Span},
+    target::CompileTarget,
+};
 use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex, OnceLock},
@@ -14,7 +18,7 @@ type Prepared = Result<Library, Vec<Diagnostic>>;
 
 /// Each target owns its expansion results. The library uses its own
 /// default fuel. A caller's budget applies only to its own expansions.
-fn prepared(target: CompileTarget) -> Prepared {
+fn prepared(target: CompileTarget, files: &[File]) -> Prepared {
     static LIBRARIES: Mutex<BTreeMap<CompileTarget, Arc<OnceLock<Prepared>>>> =
         Mutex::new(BTreeMap::new());
     let cell = LIBRARIES
@@ -29,6 +33,36 @@ fn prepared(target: CompileTarget) -> Prepared {
         dependency::prepare_library(|| expand(library, files))
     })
     .clone()
+    .map_err(|mut errors| {
+        isolate_library_diagnostics(&mut errors, files);
+        errors
+    })
+}
+
+/// A working copy can share an embedded file's ID across several fix
+/// passes. Drop cached edits and keep stale locations out of fix synthesis.
+fn isolate_library_diagnostics(errors: &mut [Diagnostic], files: &[File]) {
+    for error in errors {
+        let shadowed = |span: Span| files.iter().find(|file| file.id == span.file);
+        if let Some(span) = error.primary
+            && let Some(file) = shadowed(span)
+        {
+            error.message = format!(
+                "embedded {} at bytes {}..{}: {}",
+                file.path.display(),
+                span.start,
+                span.end,
+                error.message
+            );
+        }
+        error.project_spans(|span| {
+            if shadowed(span).is_some() {
+                Span::new(FileId::BUILTIN, 0, 0)
+            } else {
+                span
+            }
+        });
+    }
 }
 
 fn expand(library: Library, mut files: Vec<File>) -> Prepared {
@@ -67,8 +101,13 @@ pub fn lower_with_packages(
     package_names: BTreeMap<String, String>,
     dep_mounts: BTreeMap<(String, String), String>,
 ) -> Result<Program, Vec<Diagnostic>> {
-    let (program, errors) =
-        prepared(target)?.lower_with_packages(files, entry, package_names, dep_mounts, false);
+    let (program, errors) = prepared(target, &files)?.lower_with_packages(
+        files,
+        entry,
+        package_names,
+        dep_mounts,
+        false,
+    );
     if errors.is_empty() {
         Ok(program)
     } else {
@@ -97,16 +136,17 @@ pub fn lower_partial_with_packages(
     package_names: BTreeMap<String, String>,
     dep_mounts: BTreeMap<(String, String), String>,
 ) -> (Program, Vec<Diagnostic>) {
-    match prepared(target) {
+    match prepared(target, &files) {
         Ok(library) => library.lower_with_packages(files, entry, package_names, dep_mounts, true),
-        Err(errors) => {
-            let (program, _) = Library::declarations(target).lower_with_packages(
+        Err(mut errors) => {
+            let (program, current) = Library::declarations(target).lower_with_packages(
                 files,
                 entry,
                 package_names,
                 dep_mounts,
                 true,
             );
+            errors.extend(current);
             (program, errors)
         }
     }

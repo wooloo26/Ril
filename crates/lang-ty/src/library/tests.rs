@@ -32,6 +32,37 @@ fn lookup(program: &Program, module: &str, name: &str) -> Result<DefinitionId, V
 }
 
 #[test]
+fn cached_library_failures_cannot_edit_a_working_copy() -> Result<(), String> {
+    use lang_source::fix::{Fix, FixSafety, TextEdit};
+
+    let file = source("std/bytes.ril", "fn current() -> int { 42 }")?;
+    let stale = file.source().span(3, 10);
+    let other = Span::new(FileId::from_path("std/array.ril".as_ref()), 10, 12);
+    let edit = Fix::safe_lint("mode", "Insert ref", vec![TextEdit::new(stale, "ref ")]);
+    let mut errors = [
+        Diagnostic::error(Code::E0510, stale, "invalid function prefix")
+            .with_auto_fix(FixSafety::Safe)
+            .with_fix(edit.clone()),
+        Diagnostic::error(Code::E0405, other, "invalid argument mode")
+            .with_label(stale, "declared here")
+            .with_fix(edit),
+    ];
+    isolate_library_diagnostics(&mut errors, &[file]);
+    let [local, dependency] = errors;
+    assert_eq!(local.code, Some(Code::E0510));
+    assert_eq!(local.primary, Some(Span::new(FileId::BUILTIN, 0, 0)));
+    assert!(local.message.contains("std/bytes.ril"));
+    assert!(local.fixes().is_empty() && local.auto_fix_hint().is_none());
+    assert_eq!(dependency.primary, Some(other));
+    assert!(dependency.fixes().is_empty());
+    assert_eq!(
+        dependency.labels().first().map(|label| label.span),
+        local.primary
+    );
+    Ok(())
+}
+
+#[test]
 fn public_static_entries_prepare_transitive_expansions_on_demand() -> Result<(), String> {
     // This entry calls helpers that themselves use a library layout.
     static ENTRY: StaticEntry = StaticEntry::new("std/bits", |hir, _| {
