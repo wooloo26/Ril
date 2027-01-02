@@ -85,26 +85,61 @@ impl File {
         let mut tokens = self
             .tokens()
             .iter()
-            .filter(|token| token.kind != Kind::Newline);
+            .filter(|token| token.kind != Kind::Newline)
+            .peekable();
+        let mut block_depth = 0usize;
         while let Some(token) = tokens.next() {
-            if token.kind != Kind::Keyword(Kw::Macro) {
+            if token.kind == Kind::Keyword(Kw::Macro) {
+                match tokens.peek().map(|token| token.kind) {
+                    Some(Kind::LBrace) => {
+                        tokens.next();
+                        block_depth += 1;
+                    }
+                    Some(Kind::LParen) => {
+                        tokens.next();
+                        // A splice can supply the whole callee name. Only the ordinary
+                        // expansion round can determine which declaration it selects.
+                        if !self.layout_planners.is_empty()
+                            || tokens.peek().is_some_and(|name| {
+                                name.kind == Kind::Keyword(Kw::Quote)
+                                    || matches!(name.kind, Kind::Ident(_))
+                                        && crate::expansion::imports::prelude_macros()
+                                            .contains_key(name.text(self.source()))
+                            })
+                        {
+                            return true;
+                        }
+                    }
+                    _ => {}
+                }
                 continue;
             }
-            let mut path = tokens.clone();
-            if path.next().is_none_or(|open| open.kind != Kind::LParen) {
+            if block_depth == 0 {
                 continue;
             }
-            // A splice can supply the whole callee name. Only the ordinary
-            // expansion round can determine which declaration it selects.
-            if !self.layout_planners.is_empty()
-                || path.next().is_some_and(|name| {
-                    name.kind == Kind::Keyword(Kw::Quote)
-                        || matches!(name.kind, Kind::Ident(_))
-                            && crate::expansion::imports::prelude_macros()
-                                .contains_key(name.text(self.source()))
-                })
-            {
-                return true;
+            // The target of a block may follow bindings or a pipeline, even
+            // in a template body that has no AST yet. Look for a plausible
+            // final path component or callee splice in a single token pass.
+            match token.kind {
+                Kind::LBrace | Kind::DotLBrace => block_depth += 1,
+                Kind::RBrace => block_depth -= 1,
+                Kind::Ident(_) | Kind::RBracket
+                    if tokens
+                        .peek()
+                        .is_some_and(|next| matches!(next.kind, Kind::LParen | Kind::LBrace)) =>
+                {
+                    let name = token.text(self.source());
+                    if token.kind == Kind::RBracket
+                        || crate::expansion::imports::prelude_macros().contains_key(name)
+                        || self
+                            .layout_planners
+                            .keys()
+                            .any(|path| path.rsplit("::").next() == Some(name))
+                    {
+                        return true;
+                    }
+                }
+                _ => {}
             }
         }
         false

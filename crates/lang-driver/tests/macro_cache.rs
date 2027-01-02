@@ -214,6 +214,81 @@ fn same_length_trivia_changes_recompute_an_observed_argument() -> Result<(), Str
 }
 
 #[test]
+fn macro_blocks_replay_static_locals_and_invalidate_on_edits() -> Result<(), String> {
+    let provider = |number| {
+        publish(&library(&format!(
+            r#"pub meta fn answer() -> int {{
+    macro {{ let value = {number}; quote(value + 1) }}
+}}"#
+        )))
+    };
+    let original = provider(41)?;
+    let changed = provider(40)?;
+    let module = original
+        .modules
+        .get("pkg/lib.ril")
+        .ok_or("missing interface module")?;
+    assert!(
+        module.contains("macro { let value = 41; quote(value + 1) }"),
+        "{module}"
+    );
+    let mut client = consumer("Lib::answer() == 42");
+    warm_check(&mut client, &original, &changed)
+}
+
+#[test]
+fn interface_replays_generic_macro_blocks_but_exports_concrete_members() -> Result<(), String> {
+    let provider = library(
+        r#"use std/macro
+meta fn publish(name: str) -> Macro::Declarations {
+    let id = Macro::identifier(name)
+    quote { pub type quote[id] = int }
+}
+pub macro { publish("Count") }
+pub type sum State {
+    macro {
+        let names = ["Idle", "Running"]
+        names |> Macro::each(\tag -> quote { quote[Macro::identifier(tag)] })
+    }
+}
+pub type fn Tags<Source |> Meta::Sum> -> type sum {
+    <sum {
+        macro {
+            let labels = Meta::sum_tags(<Source>)
+            labels |> Macro::each(\tag -> quote { quote[Macro::identifier(tag)] })
+        }
+    }>
+}
+pub meta fn high(number: int) -> int {
+    macro { bits { integer shift_right {number} 4 } }
+}
+"#,
+    );
+    let interface = publish(&provider)?;
+    let module = interface
+        .modules
+        .get("pkg/lib.ril")
+        .ok_or("missing interface module")?;
+    assert!(module.contains("labels |> Macro::each"), "{module}");
+    assert!(
+        module.contains("macro { bits { integer shift_right {number} 4 } }"),
+        "{module}"
+    );
+    assert!(!module.contains("let names ="), "{module}");
+    assert!(!module.contains("publish(\"Count\")"), "{module}");
+    let mut client = library(
+        r#"use dep/lib
+pub type StateTags = Lib::Tags<Lib::State>
+meta(Meta::assert(Lib::high(171) == 10))
+pub fn state() -> StateTags { StateTags::Running }
+pub fn count() -> Lib::Count { 42 }
+"#,
+    );
+    install(&mut client, &interface)?;
+    success(&client)
+}
+
+#[test]
 fn private_meta_helper_invalidates_a_public_macro() -> Result<(), String> {
     let provider = |value| {
         publish(&library(&format!(

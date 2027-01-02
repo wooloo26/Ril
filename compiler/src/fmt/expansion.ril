@@ -1,0 +1,274 @@
+--! lint: allow(may_abort) -- mutually recursive AST descent bounded by finite parser depth
+--! lint: allow(may_diverge) -- mutually recursive AST descent bounded by finite parser depth
+
+-- Block expansions contain ordinary bindings and one tail. The argument
+-- expressions themselves are observable through .view, as is domain text.
+use pkg/ast/arena
+use pkg/ast/ids::(ExprId, StmtId)
+use pkg/ast/nodes::(Expr, MacroArgument, MacroExpression, MacroPosition, Path)
+use pkg/fmt/context
+use pkg/fmt/context::(Fmt)
+use pkg/fmt/docs::(DocId)
+use pkg/fmt/fmt_expr
+use pkg/fmt/stmt
+use pkg/fmt/tokens
+use pkg/spans
+use pkg/spans::(Span)
+
+pkg fn print_call(
+    prefix: []StmtId,
+    path: Path,
+    arguments: []MacroArgument,
+    body: ?Span,
+    span: Span,
+) @Fmt -> DocId {
+    let Some(opening, end) = Tokens::find_bracket_span(
+        Fmt::tokens(),
+        span._.start,
+        span._.end,
+        "{{",
+    ) else { return Context::macro_syntax(span) }
+    if Fmt::has_comment_in(span._.start, opening) { return Context::macro_syntax(span) }
+    let from = if len(prefix) > 0 {
+        Arena::stmt(Fmt::ast(), prefix[len(prefix) - 1])._.span._.end
+    } else {
+        opening + 1
+    }
+    let Some(tail) = Tokens::macro_tail(Fmt::tokens(), span, from, end) else {
+        return Context::macro_syntax(span)
+    }
+    let start = tail._.start
+    let keyword = Context::text("macro")
+    if len(prefix) == 0 && !Tokens::has_newline_in_span(Fmt::source(), span) &&
+        !Fmt::has_comment_in(opening, end) {
+        let inner = Context::indent_concat([
+            Context::line(),
+            print_target(path, arguments, body, tail),
+        ])
+        return Context::group_concat([
+            keyword,
+            Context::text(" {{"),
+            inner,
+            Context::line(),
+            Context::text("}}"),
+        ])
+    }
+    let mut parts: []DocId = []
+    let last = if len(prefix) > 0 {
+        Array::push(mut parts, Context::hard_line())
+        Array::push(mut parts, Stmt::print_stmt_list(prefix, start))
+        Some(Arena::stmt(Fmt::ast(), prefix[len(prefix) - 1])._.span._.end)
+    } else {
+        None
+    }
+    Context::push_braced_entry_prefix(mut parts, start, last)
+    Array::push(mut parts, print_target(path, arguments, body, tail))
+    if let Some(trailing) = Fmt::emit_trailing_on_line(Context::end_line_of(tail), end) {
+        Array::push(mut parts, trailing)
+    }
+    Context::concat([keyword, Context::finish_braced_block(mut parts, end, true)])
+}
+
+fn print_target(path: Path, arguments: []MacroArgument, body: ?Span, span: Span) @Fmt -> DocId {
+    let stop = match body {
+        Some(group) -> group._.start
+        None -> span._.end
+    }
+    let group = Tokens::find_bracket_span(Fmt::tokens(), path._.span._.end, stop, "(")
+    let (before, after) = group ?? (stop, stop)
+    if Fmt::has_comment_in(span._.start, before) || Fmt::has_comment_in(after, stop) {
+        return Context::macro_syntax(span)
+    }
+    if body == None &&
+        span._.end !=
+            (match group {
+                Some(_, end) -> end
+                None -> path._.span._.end
+            }) {
+        return Context::macro_syntax(span)
+    }
+    let mut parts: []DocId = []
+    if let [first, ..] = arguments && let Some(pipe) = first.argument.pipe_span {
+        let input = Arena::expr(Fmt::ast(), first.argument.value)._.span
+        let after = first.argument.mode_span ?? pipe
+        if input._.start != span._.start ||
+            Tokens::first_at_or_after(Fmt::tokens(), after._.end) !=
+                Tokens::first_at_or_after(Fmt::tokens(), path._.span._.start) {
+            return Context::macro_syntax(span)
+        }
+        Array::push(mut parts, Context::macro_syntax(input))
+        Array::push(mut parts, Context::text(" |> "))
+        if let Some(mode) = first.argument.mode_span {
+            Array::push(mut parts, Context::macro_syntax(mode))
+            Array::push(mut parts, Context::text(" "))
+        }
+    }
+    Array::push(mut parts, Context::macro_syntax(path._.span))
+    if let Some(left, right) = group {
+        Array::push(
+            mut parts,
+            print_arguments(arguments, Spans::make_span(span._.file, left, right)),
+        )
+    }
+    if let Some(group) = body {
+        Array::push(mut parts, Context::text(" "))
+        Array::push(mut parts, Context::macro_syntax(group))
+    }
+    Context::concat(ref parts)
+}
+
+-- A callback can return a multiline quotation. Move its common left margin
+-- with the enclosing block, leaving every quoted token and comment intact.
+fn print_arguments(arguments: []MacroArgument, span: Span) @Fmt -> DocId {
+    if len(arguments) == 0 { return Context::macro_syntax(span) }
+    let last = arguments[len(arguments) - 1]
+    let Expr::Closure(.., body) = Arena::expr(Fmt::ast(), last.argument.value)._.value else {
+        return Context::macro_syntax(span)
+    }
+    let Expr::Macro(MacroExpression::Template(group)) = Arena::expr(Fmt::ast(), body)._.value else {
+        return Context::macro_syntax(span)
+    }
+    if !in(group._.start, span._.start..span._.end) || group._.end > span._.end ||
+        !Tokens::can_indent_template(Fmt::tokens(), Fmt::source(), group) {
+        return Context::macro_syntax(span)
+    }
+    let start = group._.start + 1
+    let end = group._.end - 1
+    let rows = String::split(Spans::slice(Fmt::source(), start, end), "\n")
+    let n = len(rows)
+    if n < 3 || String::trim(rows[0]) != "" || String::trim(rows[n - 1]) != "" {
+        return Context::macro_syntax(span)
+    }
+    var margin = end - start
+    per 1..(n - 1) as i {
+        let row = rows[i]
+        let content = String::trim_start(row)
+        if content == "" { onward }
+        let width = len(row) - len(content)
+        if width < margin { margin = width }
+    }
+    if margin < 0 || margin == end - start { return Context::macro_syntax(span) }
+    let pad = String::repeat(" ", margin)
+    let mut docs: []DocId = []
+    var blank = false
+    per 1..(n - 1) as i {
+        let row = rows[i]
+        if String::trim_start(row) == "" {
+            blank = true
+            onward
+        }
+        let Some(content) = String::strip_prefix(row, pad) else {
+            return Context::macro_syntax(span)
+        }
+        Array::push(mut docs, if blank { Context::blank_line() } else { Context::hard_line() })
+        Array::push(mut docs, Context::raw_text(content))
+        blank = false
+    }
+    let head = Context::macro_syntax(Spans::make_span(span._.file, span._.start, start))
+    Fmt::emit_leading(end, false)
+    let tail = Context::macro_syntax(Spans::make_span(span._.file, end, span._.end))
+    Context::concat([head, Context::indent_concat(ref docs), Context::hard_line(), tail])
+}
+
+-- Retain the comma distinguishing a single tuple insertion from grouping.
+pkg fn single_tuple(id: ExprId, span: Span) @Fmt -> DocId {
+    let expression = Arena::expr(Fmt::ast(), id)
+    let input = expression._.span
+    let Expr::Macro(invocation) = expression._.value else { return Context::macro_syntax(span) }
+    match invocation {
+        MacroExpression::Call(.., Some(_)) | MacroExpression::Block(_) -> ()
+        _ -> return Context::macro_syntax(span)
+    }
+    if Tokens::paren_depth(Fmt::tokens(), span, true) > 0 ||
+        Fmt::has_comment_in(span._.start, input._.start) ||
+        Fmt::has_comment_in(input._.end, span._.end) {
+        return Context::macro_syntax(span)
+    }
+    Context::concat([Context::text("("), FmtExpr::print_expr(id), Context::text(",)")])
+}
+
+-- Lists with parenthesized insertions alone retain their exact spelling.
+-- When a block needs formatting, merge all insertions by the owning
+-- delimiter and source index so adjacent invocations stay in order.
+pkg fn preserve_list(span: Span, position: MacroPosition) @Fmt -> bool {
+    if !Arena::has_macro_insertion(Fmt::ast(), span, position) { return false }
+    per Arena::macro_insertions(Fmt::ast()) as entry {
+        if entry.position == position &&
+            in(entry.opening._.start, span._.start..span._.end) &&
+            let Expr::Macro(expansion) = Arena::expr(Fmt::ast(), entry.expression)._.value {
+            match expansion {
+                MacroExpression::Call(.., Some(_)) | MacroExpression::Block(_) -> return false
+                _ -> ()
+            }
+        }
+    }
+    true
+}
+
+pkg type sum Member<T> {
+    Written(T)
+    Inserted(ExprId)
+}
+
+pkg fn members<T>(
+    position: MacroPosition,
+    start: int,
+    end: int,
+    via items: []T,
+) @Fmt -> new []Member<T> {
+    let delimiter = match position {
+        MacroPosition::RecordFields | MacroPosition::RecordValues -> ".{{"
+        _ -> "{{"
+    }
+    let mut result: []Member<T> = []
+    var next = 0
+    per Arena::macro_insertions(Fmt::ast()) as entry {
+        if entry.position == position &&
+            in(entry.opening._.start, start..end) &&
+            let Some(opening, _) = Tokens::find_bracket_span(
+                Fmt::tokens(),
+                start,
+                end,
+                delimiter,
+            ) &&
+            entry.opening._.start == opening {
+            per next..entry.index as index {
+                if in(index, 0..len(ref items)) {
+                    Array::push(mut result, Member::Written(items[index]))
+                }
+            }
+            Array::push(mut result, Member::Inserted(entry.expression))
+            next = entry.index
+        }
+    }
+    per 0..len(ref items) as index {
+        if index >= next { Array::push(mut result, Member::Written(items[index])) }
+    }
+    result
+}
+
+pkg fn braced<T>(
+    position: MacroPosition,
+    bounds: (int, int),
+    via items: []T,
+    item_span: fn(T) @Fmt &.. -> Span,
+    print_item: fn(T, int) @Fmt &.. -> DocId,
+) @Fmt -> DocId {
+    let (start, end) = bounds
+    let ordered = members(position, start, end, items)
+    Context::braced_block(
+        start,
+        end,
+        ordered,
+        \entry ->
+            match entry {
+                Member::Written(item) -> item_span(item)
+                Member::Inserted(id) -> Arena::expr(Fmt::ast(), id)._.span
+            },
+        \entry, limit ->
+            match entry {
+                Member::Written(item) -> print_item(item, limit)
+                Member::Inserted(id) -> FmtExpr::print_expr(id)
+            },
+    )
+}

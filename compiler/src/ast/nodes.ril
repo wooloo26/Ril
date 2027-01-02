@@ -334,7 +334,9 @@ pub type MacroInsertion = .{
 }
 
 pub type sum MacroExpression {
-    Call(Path, []MacroArgument, ?Span)
+    -- A present prefix records brace syntax even when it contains no bindings.
+    Call(Path, []MacroArgument, ?Span, ?[]StmtId)
+    Block(ExprId)
     FunctionBody(Path, Span)
     Template(Span)
     Splice(Span)

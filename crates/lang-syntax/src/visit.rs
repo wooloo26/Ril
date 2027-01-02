@@ -354,7 +354,11 @@ pub fn walk_expr<'ast, V: AstVisitor<'ast> + ?Sized>(v: &mut V, ast: &'ast Ast, 
         Expr::Macro(expression) => {
             use crate::macro_syntax::MacroExpression;
             match expression.as_ref() {
+                MacroExpression::Block(id) => v.visit_expr(ast, *id),
                 MacroExpression::Call(call) => {
+                    if let Some(locals) = &call.block {
+                        v.visit_stmt_list(ast, locals);
+                    }
                     v.visit_path(ast, &call.path);
                     for input in &call.arguments {
                         v.visit_expr(ast, input.argument.value);

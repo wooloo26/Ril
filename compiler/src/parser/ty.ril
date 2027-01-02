@@ -759,9 +759,7 @@ fn parse_type_atom(pattern: bool) @Parser -> !<TypeNode, Diagnostic> {
             ^State::close_delim(">")
             Ok(TypeNode::ResultTy(ok, err))
         }
-        !pattern && tok_txt == "macro" && State::next_text() == "(" -> Ok(TypeNode::Macro(
-            ^Macros::expression()
-        ))
+        !pattern && Lookahead::is_macro_invocation() -> Ok(TypeNode::Macro(^Macros::expression()))
         tok_txt == "(" -> parse_paren_type_or_static_expr(pattern)
         tok_txt == ".{{" -> parse_record_type(pattern)
         tok_txt == "let" && pattern -> {

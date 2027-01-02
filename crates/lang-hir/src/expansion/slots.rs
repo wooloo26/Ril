@@ -1,7 +1,7 @@
 //! Cardinality is a property of the complete tuple, not of one invocation.
 //! Calls keep their ordinary single argument unless a tuple member itself
 //! is a generator. Neither a function argument nor a pipe creates a slot.
-use super::{CallSite, File, Origin, Writer, expand_call};
+use super::{File, Origin, Writer};
 use lang_source::{
     diag::{Code, Diagnostic},
     span::Span,
@@ -102,20 +102,11 @@ impl Tuples {
 pub(super) fn expand(
     writer: &mut Writer,
     file: &File,
-    site: CallSite<'_>,
-    budget: &mut u64,
-    context: &mut usize,
+    call: Span,
+    generated: Origin,
     position: MacroPosition,
+    emit: impl FnOnce(&mut Writer) -> Result<(), Diagnostic>,
 ) -> Result<usize, Diagnostic> {
-    let call = site.span;
-    let generated = Origin {
-        context: *context,
-        authored: file.origin(site.definition.body.span()).authored,
-        invocation: Some(file.authored_span(call)),
-        probe: false,
-        strict: false,
-        inferred: false,
-    };
     let mut pending = Writer::default();
     let closing = match position {
         MacroPosition::RecordFields | MacroPosition::RecordValues => {
@@ -128,7 +119,7 @@ pub(super) fn expand(
         }
         _ => None,
     };
-    expand_call(&mut pending, file, site, budget, context)?;
+    emit(&mut pending)?;
     writer.static_helpers.append(&mut pending.static_helpers);
     if let Some(kind) = closing {
         pending.punctuation(kind, generated);

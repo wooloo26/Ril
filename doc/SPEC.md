@@ -376,6 +376,7 @@ A `quote fn` body is a template. Its result type describes the expression or com
 | `quote { ... }` | Construct a block or fragment in the expected syntax category |
 | `quote[part]` | Evaluate the static expression `part` and insert the resulting structure in this template |
 | `macro(name(args))` | Expand a named template or a static function returning structure at this location |
+| `macro { ... }` | Compute local static bindings and expand the final call or fragment at this location |
 | `macro(name) fn` | Supply a domain body for an ordinary function with its own signature |
 
 `quote { quote[build()] }` inserts the result of `build()` during construction. In `quote { macro(build()) }` the nested invocation belongs to the generated program and expands when inserted. A string or a syntax description cannot stand in for a fragment.
@@ -385,12 +386,19 @@ MacroDecl        ::= [ Visibility ] "quote" "fn" ValueName [ GenericParams ]
                      "(" [ MacroParameter { "," MacroParameter } [ "," ] ] ")" "->" TypeExpression MacroBody
 MacroParameter   ::= [ "meta" ] ValueName ":" TypeExpression
 QuoteType        ::= "quote" "<" TypeExpression ">"
-MacroInvocation  ::= "macro" "(" QualifiedName [ GenericArgs ] ( MacroArguments [ MacroBody ] | MacroBody ) ")"
+MacroInvocation  ::= "macro" ( "(" MacroTarget ")" | MacroBlock )
+MacroTarget      ::= QualifiedName [ GenericArgs ] ( MacroArguments [ MacroBody ] | MacroBody )
+MacroBlock       ::= "{" { MacroLocal Separator } ( MacroTarget | Expression ) [ Separator ] "}"
+MacroLocal       ::= "let" UnmodifiedPattern [ ":" TypeExpression ] "=" Expression
 MacroArguments   ::= "(" [ Argument { "," Argument } [ "," ] ] ")"
 MacroTemplate    ::= "quote" ( "(" Expression ")" | MacroBody )
 MacroInsertion   ::= "quote" "[" Expression "]"
 MacroBody        ::= "{" BalancedContent "}"
 ```
+
+**Expansion blocks.** A `macro { ... }` block has a lexical scope. Each leading immutable `let` computes a static value or constructs a fragment in source order. A binding can use earlier bindings. Its initializer cannot read a runtime local as static data. A quotation can describe a runtime read. Local names do not escape the block.
+
+The final expression supplies exactly one expansion. A named target has the same input and result rules as `macro(name(args))`. A final pipeline supplies the first argument to its target. A computed fragment, including a local fragment or a conditional selection, is inserted in the surrounding position. Empty blocks, a final binding and consecutive expression statements are invalid. Use `Macro::each` to compose a sequence. Braces belonging to a domain remain inside the call, as in `macro { bits(byte) { byte -> 1 | 7 } }`. The formatter preserves the chosen invocation delimiters.
 
 **Input evaluation.** A plain `value: T` binds a strict input. Evaluate each strict argument once in written order, including unused arguments, then evaluate strict inputs selected from a domain body in source order. Named arguments select bindings without changing this order. An early exit skips the remaining inputs. A `meta offset: int` parameter requires a value known during expansion. An ordinary argument retains its strict contract even when the caller supplies a literal.
 
@@ -500,17 +508,23 @@ type sum Event { Ready; Written(int) }
 
 fn tag_name<Source |> Meta::Sum>(value: Source) -> str {
     match value {
-        macro(Macro::each(Meta::sum_tags(<Source>), \tag -> quote {
-            Source::[tag](_) -> tag
-        }))
+        macro {
+            let tags = Meta::sum_tags(<Source>)
+            tags |> Macro::each(\tag -> quote {
+                Source::[tag](_) -> tag
+            })
+        }
     }
 }
 
 type fn TagOf<Source |> Meta::Sum> -> type sum {
     <sum {
-        macro(Macro::each(Meta::sum_tags(<Source>), \tag -> quote {
-            quote[Macro::identifier(tag)]
-        }))
+        macro {
+            let tags = Meta::sum_tags(<Source>)
+            tags |> Macro::each(\tag -> quote {
+                quote[Macro::identifier(tag)]
+            })
+        }
     }>
 }
 type EventTag = TagOf<Event>

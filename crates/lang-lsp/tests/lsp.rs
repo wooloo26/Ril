@@ -2278,6 +2278,87 @@ fn macro_navigation_uses_call_paths_and_respects_sub_visibility() -> Result<(), 
 }
 
 #[test]
+fn macro_block_navigation_uses_the_tail_path_and_piped_parameter() -> Result<(), String> {
+    let uri = "file:///workspace/pkg/block.ril";
+    let text = concat!(
+        "sub Helpers {\n",
+        "    pub quote fn adjust(meta n: int, x: int) -> int { x + n }\n",
+        "}\n",
+        "fn demo(x: int) -> int {\n",
+        "    macro {\n",
+        "        let offset = 2\n",
+        "        offset |> Helpers::adjust(x)\n",
+        "    }\n",
+        "}\n",
+    );
+    let mut input = frame_lsp(&json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}));
+    input.extend(frame_lsp(
+        &json!({"jsonrpc":"2.0","method":"textDocument/didOpen",
+        "params":{"textDocument":{"uri":uri,"languageId":"ril","version":1,"text":text}}}),
+    ));
+    for (id, method, position) in [
+        (2, "definition", "        offset |> Helpers::adj"),
+        (3, "completion", "        offset |> Helpers::adj"),
+        (4, "signatureHelp", "        offset |> Helpers::adjust("),
+    ] {
+        input.extend(frame_lsp(&json!({
+            "jsonrpc":"2.0","id":id,"method":format!("textDocument/{method}"),
+            "params":{"textDocument":{"uri":uri},"position":{"line":6,"character":position.len()}}
+        })));
+    }
+    let (module, _) = text.split_once("fn demo").ok_or("missing test function")?;
+    for (id, partial, suffix) in [
+        (5, "fn demo() -> int { macro { Helpers::adj", " } }"),
+        (
+            6,
+            "fn demo() -> int { macro { let x = 2; Helpers::adj",
+            " } }",
+        ),
+        (
+            7,
+            "fn demo() -> int { macro { let x = 2; x |> Helpers::adj",
+            " }",
+        ),
+        (8, "fn demo() -> int { macro { Helpers::adj", ""),
+    ] {
+        let incomplete = format!("{module}{partial}{suffix}\n");
+        input.extend(frame_lsp(&json!({"jsonrpc":"2.0","method":"textDocument/didChange",
+            "params":{"textDocument":{"uri":uri,"version":id},"contentChanges":[{"text":incomplete}]}})));
+        input.extend(frame_lsp(
+            &json!({"jsonrpc":"2.0","id":id,"method":"textDocument/completion",
+            "params":{"textDocument":{"uri":uri},"position":{"line":3,"character":partial.len()}}}),
+        ));
+    }
+    input.extend(frame_lsp(
+        &json!({"jsonrpc":"2.0","id":9,"method":"shutdown","params":null}),
+    ));
+    input.extend(frame_lsp(&json!({"jsonrpc":"2.0","method":"exit"})));
+    let mut output = Vec::new();
+    lang_lsp::handle_session(Cursor::new(input), &mut output)?;
+    let frames = parse_lsp_frames(&output)?;
+    let result = |id: usize, path: &str| {
+        frames
+            .iter()
+            .find(|frame| frame["id"] == id)
+            .and_then(|frame| frame["result"].pointer(path))
+    };
+    assert_eq!(
+        result(2, "/range/start/line"),
+        Some(&json!(1)),
+        "{frames:?}"
+    );
+    for id in [3, 5, 6, 7, 8] {
+        assert_eq!(
+            result(id, "/items/0/label"),
+            Some(&json!("adjust")),
+            "request {id}, {frames:?}"
+        );
+    }
+    assert_eq!(result(4, "/activeParameter"), Some(&json!(1)), "{frames:?}");
+    Ok(())
+}
+
+#[test]
 fn guarded_cleanup_hover_reports_binding_and_disarm_rule() -> Result<(), Box<dyn std::error::Error>>
 {
     let uri = "file:///cleanup_hover.ril";

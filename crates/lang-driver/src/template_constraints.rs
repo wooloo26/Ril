@@ -43,11 +43,48 @@ fn data_operands(
                 (!definition.is_template && contracts.contains(&node.span)).then_some(node.span)
             })
             .collect();
+        let file = typed.hir.file(source.id);
+        let ast = &file.ast;
+        for (_, locals) in file.static_blocks() {
+            for &id in locals {
+                if let StmtKind::Expr(tail) = ast.stmt(id).value.kind {
+                    let selector = match &ast.expr(tail).value {
+                        Expr::If { condition, .. } => condition.as_single_expr(),
+                        Expr::Match { value, .. } => Some(*value),
+                        _ => None,
+                    };
+                    if let Some(value) = selector {
+                        operands.insert(file.token_source(ast.expr(value).span), value);
+                    }
+                    continue;
+                }
+                if let StmtKind::Binding(binding) = &ast.stmt(id).value.kind
+                    && let Some(value) = binding.value
+                {
+                    // The provisional copy erases some quote wrappers, so
+                    // a structural helper may look like an ordinary function
+                    // here. Leave that call and its dependents to expansion.
+                    if let Expr::Call { callee, .. } = &ast.expr(value).value
+                        && let Expr::Path(path) = &ast.expr(*callee).value
+                    {
+                        let target = typed
+                            .hir
+                            .resolve(path.span)
+                            .and_then(|item| item.definition())
+                            .map(|id| typed.hir.definition(id).name.span);
+                        if target
+                            .is_none_or(|name| contracts.iter().any(|&scope| contains(scope, name)))
+                        {
+                            break;
+                        }
+                    }
+                    operands.insert(file.token_source(ast.expr(value).span), value);
+                }
+            }
+        }
         if ranges.is_empty() {
             continue;
         }
-        let file = typed.hir.file(source.id);
-        let ast = &file.ast;
         let bindings = ast.statements().filter_map(|node| match &node.value.kind {
             StmtKind::Binding(binding) => binding.value,
             _ => None,
@@ -102,7 +139,23 @@ pub(super) fn prepare(
             .statements()
             .any(|node| matches!(&node.value.kind, StmtKind::Macro(_)))
     });
-    if !contracts && (!calls || (!helpers && !files.iter().any(File::imports_structural_helpers))) {
+    let blocks = files.iter().any(|file| {
+        file.ast.expressions().any(|node| {
+            let Expr::Macro(expression) = &node.value else {
+                return false;
+            };
+            matches!(
+                expression.as_ref(),
+                lang_syntax::macro_syntax::MacroExpression::Block(_)
+            ) || expression
+                .block_prefix(&file.ast)
+                .is_some_and(|prefix| !prefix.is_empty())
+        })
+    });
+    if !contracts
+        && !blocks
+        && (!calls || (!helpers && !files.iter().any(File::imports_structural_helpers)))
+    {
         return Vec::new();
     }
     let mut spans = Vec::new();

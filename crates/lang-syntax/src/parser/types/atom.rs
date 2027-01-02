@@ -101,7 +101,9 @@ impl Parser<'_> {
                     span: start.join(self.last),
                 })
             }
-            "macro" if !pattern && self.next_text() == "(" => Type::Macro(self.macro_expression()?),
+            "macro" if !pattern && matches!(self.next_text(), "(" | "{") => {
+                Type::Macro(self.macro_expression()?)
+            }
             "(" => self.paren_type_or_static_expr(pattern)?,
             ".{" => self.record_type(pattern)?,
             "let" if pattern => {

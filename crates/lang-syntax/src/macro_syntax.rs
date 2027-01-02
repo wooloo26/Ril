@@ -303,6 +303,8 @@ pub struct MacroArgument {
 
 #[derive(Clone, Debug)]
 pub struct MacroCall {
+    /// A braced invocation owns a lexical prefix, even when it is empty.
+    pub block: Option<Vec<crate::syntax::StmtId>>,
     pub path: Path,
     pub arguments: Vec<MacroArgument>,
     pub body: Option<TokenGroup>,
@@ -311,7 +313,31 @@ pub struct MacroCall {
 #[derive(Clone, Debug)]
 pub enum MacroExpression {
     Call(MacroCall),
-    FunctionBody { path: Path, body: TokenGroup },
+    /// A block whose tail computes a fragment directly.
+    Block(ExprId),
+    FunctionBody {
+        path: Path,
+        body: TokenGroup,
+    },
     Template(TokenGroup),
     Splice(TokenGroup),
+}
+
+impl MacroExpression {
+    /// Source statements preceding the unique expansion result.
+    pub fn block_prefix<'a>(
+        &'a self,
+        tree: &'a crate::syntax::Ast,
+    ) -> Option<&'a [crate::syntax::StmtId]> {
+        match self {
+            Self::Call(call) => call.block.as_deref(),
+            Self::Block(id) => match &tree.expr(*id).value {
+                crate::syntax::Expr::Block { statements, .. } => {
+                    statements.split_last().map(|(_, before)| before)
+                }
+                _ => None,
+            },
+            _ => None,
+        }
+    }
 }

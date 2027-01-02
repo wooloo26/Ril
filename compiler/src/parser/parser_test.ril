@@ -193,7 +193,7 @@ fn parses_macro_signatures_calls_and_domain_bodies() -> () {
     let StmtKind::ExprStmt(expression) = Arena::stmt(tree, statement)._.value.kind else {
         Test::fail("expected a tail expression")
     }
-    let Expr::Macro(MacroExpression::Call(_, [argument, fallback], Some(_))) = Arena::expr(
+    let Expr::Macro(MacroExpression::Call(_, [argument, fallback], Some(_), None)) = Arena::expr(
         tree,
         expression,
     )._.value else {
@@ -221,7 +221,7 @@ fn distinguishes_nested_macro_calls_templates_and_splices() -> () {
     let MacroParameterType::Input(input) = parameter.ty else { Test::fail("expected input") }
     Test::assert(declaration.is_template)
     Test::assert_eq(input.kind, InputKind::Quote)
-    let MacroExpression::Call(_, [argument], None) = read_expression(invocation) else {
+    let MacroExpression::Call(_, [argument], None, None) = read_expression(invocation) else {
         Test::fail("expected a macro invocation")
     }
     let Expr::Macro(MacroExpression::Call(..)) = Arena::expr(
@@ -294,6 +294,96 @@ fn separates_template_bindings_from_static_computation() -> () {
     Test::assert(function.is_meta)
     Test::assert_eq(Arena::stmt(tree, public)._.value.visibility, Visibility::Public)
     Test::assert_eq(Arena::stmt(tree, package)._.value.visibility, Visibility::Package)
+}
+
+meta[Test::Case]
+fn macro_blocks_distinguish_bindings_calls_and_fragments() -> () {
+    let tree = parse_ok(
+        83,
+        lines([
+            "macro {{ let initial = 1; let n = initial + 1; apply(n, quote(value)) }}",
+            "macro {{ let names = [\"Ready\"]; names |> Macro::each(variant) }}",
+            "macro {{ bits(byte) {{ byte -> 1 | 7 }} }}",
+            "macro {{ let code = quote(42); code }}",
+            "macro {{ quote(1) }}",
+            "macro {{ quote {{ read() }} |> combine(next: quote(value)) }}",
+        ]),
+        FileKind::Snippet,
+    )
+    let [direct, pipeline, domain, local, fragment, quotes] = Arena::items(tree) else {
+        Test::fail("expected six expansions")
+    }
+    let MacroExpression::Call(_, [_, quoted], None, Some([_, _])) = read(direct) else {
+        Test::fail("expected two bindings before the call")
+    }
+    Test::assert(quoted.quote_span != None)
+    let MacroExpression::Call(_, [first, _], None, Some([_])) = read(pipeline) else {
+        Test::fail("expected a pipeline to a generator")
+    }
+    Test::assert(first.argument.pipe_span != None)
+    let MacroExpression::Call(_, [left, right], None, Some([])) = read(quotes) else {
+        Test::fail("expected quoted pipeline inputs")
+    }
+    Test::assert(left.quote_span != None && left.argument.pipe_span != None)
+    let Expr::Block(..) = Arena::expr(tree, left.argument.value)._.value else {
+        Test::fail("expected a block, without the following pipeline target")
+    }
+    Test::assert(right.quote_span != None && right.argument.name != None)
+    let MacroExpression::Call(_, [_], Some(_), Some([])) = read(domain) else {
+        Test::fail("expected a domain call in braces")
+    }
+    let MacroExpression::Block(body) = read(local) else { Test::fail("expected a block") }
+    let Expr::Block([_, _], []) = Arena::expr(tree, body)._.value else {
+        Test::fail("expected a binding and a fragment")
+    }
+    let MacroExpression::Block(_) = read(fragment) else { Test::fail("expected an inline quote") }
+where
+    fn read(statement: StmtId) -> MacroExpression {
+        let StmtKind::ExprStmt(id) = Arena::stmt(tree, statement)._.value.kind else {
+            Test::fail("expected an expression")
+        }
+        let Expr::Macro(parsed) = Arena::expr(tree, id)._.value else {
+            Test::fail("expected a macro")
+        }
+        parsed
+    }
+}
+
+meta[Test::Case]
+fn macro_block_positions_and_nested_delimiters() -> () {
+    let tree = parse_ok(
+        84,
+        lines([
+            "type sum State {{ macro {{ variants() }} }}",
+            "type Code = macro {{ ty() }}",
+            "ffi(c) Input {{ macro {{ declarations() }} }}",
+            "fn get(value: State) -> int where macro {{ valid(value) }} {{",
+            "    match value {{",
+            "        macro {{ pattern(.{{ key: 1 }}) }} -> 1",
+            "        macro {{ arms() }}",
+            "    }}",
+            "}}",
+        ]),
+        FileKind::Module,
+    )
+    let [variants, declarations, arms] = Arena::macro_insertions(tree) else {
+        Test::fail("expected three list insertions")
+    }
+    Test::assert_eq(variants.position, MacroPosition::Variants)
+    Test::assert_eq(declarations.position, MacroPosition::ForeignFunctions)
+    Test::assert_eq(arms.position, MacroPosition::MatchArms)
+}
+
+meta[Test::Case]
+fn macro_blocks_require_one_tail() -> () {
+    per [
+        "macro {{}}",
+        "macro {{ let x = 1 }}",
+        "macro {{ first(); second() }}",
+        "macro {{ let x = 1; x |> ^expand }}",
+    ] as source {
+        Test::assert_eq(parse_err_code(85, source, FileKind::Snippet), Code::E0120)
+    }
 }
 
 meta[Test::Case]

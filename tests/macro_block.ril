@@ -1,0 +1,524 @@
+-- @suite macro_block
+-- @default_stage access
+
+-- @prelude
+use std/test::assert
+use std/macro
+
+-- @case block_and_parentheses_share_call_inference run-pass backend=both
+quote fn pair<Element>(value: Element) -> (Element, Element) { (value, value) }
+fn main() -> () {
+    assert(macro { pair(21) } == macro(pair(21)))
+    assert(macro { pair<str>("ok") } == ("ok", "ok"))
+}
+
+-- @case local_computation_is_static_and_does_not_escape run-pass backend=both
+type Count = int
+meta fn twice(number: int) -> int { 2 * number }
+quote fn adjust(value: int, meta offset: Count) -> int { value + offset }
+fn read(value: int) -> int {
+    let offset = 100
+    let result = macro {
+        let initial: Count = 1
+        let offset = twice(initial)
+        adjust(value, offset)
+    }
+    assert(offset == 100)
+    result
+}
+fn main() -> () { assert(read(40) == 42) }
+
+-- @case strict_and_quoted_arguments_keep_distinct_execution_rules run-pass backend=both
+quote fn combine(first: int, unused: int, meta offset: int, read: quote<int>) -> int {
+    first + first + offset + quote[read] + quote[read]
+}
+mut fn record(mut trace: []int, value: int) -> int {
+    Array::push(mut trace, value)
+    value
+}
+fn main() -> () {
+    let mut trace: []int = []
+    let result = macro {
+        let amount = 8
+        combine(
+            unused: record(mut trace, 5),
+            first: record(mut trace, 10),
+            offset: amount,
+            read: quote(record(mut trace, 7)),
+        )
+    }
+    assert(result == 42 && trace == [5, 10, 7, 7])
+}
+
+-- @case block_tail_preserves_the_callers_propagation_target run-pass backend=both
+quote fn cached(hit: ?int, fallback: quote<int>) -> int { hit ?? quote[fallback] }
+fn read(hit: ?int, fallback: ?int) -> ?int {
+    Some(macro { cached(hit, quote(^fallback)) })
+}
+fn main() -> () {
+    assert(read(Some(7), None) == Some(7))
+    assert(read(None, None) == None)
+    assert(read(None, Some(42)) == Some(42))
+}
+
+-- @case pipeline_keeps_the_quote_on_an_explicit_argument run-pass backend=both
+quote fn cached(hit: ?int, fallback: quote<int>) -> int { hit ?? quote[fallback] }
+fn read(hit: ?int, fallback: ?int) -> ?int {
+    Some(macro { hit |> cached(quote(^fallback)) })
+}
+fn main() -> () {
+    assert(read(Some(7), None) == Some(7))
+    assert(read(None, None) == None)
+    assert(read(None, Some(42)) == Some(42))
+}
+
+-- @case pipeline_preserves_a_quoted_first_input run-pass backend=both
+quote fn twice(action: quote<int>) -> int { quote[action] + quote[action] }
+fn main() -> () {
+    var count = 0
+    let result = macro {
+        quote { count += 1; count } |> twice()
+    }
+    assert(result == 3 && count == 2)
+}
+
+-- @case static_local_shadows_the_host_in_strict_and_quoted_inputs run-pass backend=both
+quote fn pair(value: int, read: quote<int>) -> (int, int) { (value, quote[read]) }
+fn main() -> () {
+    let value = 100
+    let result = macro {
+        let value = 40
+        pair(value, quote(value + 2))
+    }
+    assert(result == (40, 42) && value == 100)
+}
+
+-- @case mixed_static_and_runtime_inputs_preserve_each_binding run-pass backend=both
+quote fn pair(first: int, second: quote<int>) -> (int, int) { (first, quote[second]) }
+fn read(value: int) -> (int, int) {
+    macro {
+        let offset = 2
+        pair(value + offset, quote(value - offset))
+    }
+}
+fn main() -> () { assert(read(40) == (42, 38)) }
+
+-- @case caller_control_can_leave_before_the_next_input run-pass backend=both
+quote fn combine(first: int, second: int) -> int { first + second }
+mut fn read(first: ?int, mut seen: []int) -> ?int {
+    Some(macro { combine(^first, step(mut seen)) })
+}
+mut fn step(mut seen: []int) -> int { Array::push(mut seen, 7); 2 }
+fn main() -> () {
+    let mut seen: []int = []
+    assert(read(None, mut seen) == None && len(ref seen) == 0)
+    assert(read(Some(40), mut seen) == Some(42) && seen == [7])
+}
+
+-- @case nested_block_preserves_the_original_input_view run-pass backend=both
+meta fn describe(input: quote<int>) -> quote<str> {
+    let text = input.view.source
+    quote(text)
+}
+quote fn relay(input: quote<int>) -> str {
+    macro { describe(quote(quote[input])) }
+}
+fn main() -> () {
+    assert(macro { relay(quote(40  +  2)) } == "40  +  2")
+}
+
+-- @case direct_quotation_and_local_fragment_preserve_precedence run-pass backend=both
+fn main() -> () {
+    let part = macro {
+        let code = quote(1 + 2)
+        code
+    }
+    let value = macro {
+        let left = quote(15 + 4)
+        quote { quote[left] + 2 }
+    }
+    assert(part == 3 && value == 21)
+    assert(2 * macro { quote(20 + 1) } == 42)
+}
+
+-- @case static_branch_selects_one_fragment run-pass backend=both
+meta fn choose(value: int) -> quote<int> { quote(value) }
+fn main() -> () {
+    let result = macro {
+        let amount = 20 + 1
+        if amount == 21 { choose(amount * 2) } else { quote(0) }
+    }
+    assert(result == 42)
+}
+
+-- @case static_pipeline_generates_variants_and_match_arms run-pass backend=both
+type sum State { Idle; Running(int) }
+type sum Event {
+    macro {
+        let names = Meta::sum_tags(<State>)
+        names |> Macro::each(\tag -> quote {
+            quote[Macro::identifier(tag)]
+        })
+    }
+}
+fn name(value: State) -> str {
+    match value {
+        macro {
+            let tags = Meta::sum_tags(<State>)
+            tags |> Macro::each(\tag -> quote {
+                State::[tag](_) -> tag
+            })
+        }
+    }
+}
+fn main() -> () {
+    assert(Event::Idle != Event::Running)
+    assert(name(State::Idle) == "Idle")
+    assert(name(State::Running(7)) == "Running")
+}
+
+-- @case callback_captures_block_locals_without_capturing_equal_names run-pass backend=both
+type sum Event {
+    macro {
+        let prefix = "On"
+        let tags = ["Enter", "Leave"]
+        Macro::each(tags, \tag -> {
+            let name = Macro::identifier("{prefix}{tag}")
+            quote { quote[name] }
+        })
+    }
+}
+fn main() -> () { assert(Event::OnEnter != Event::OnLeave) }
+
+-- @case named_generator_accepts_reflected_and_ordinary_arrays run-pass backend=both
+type sum State { Idle; Running(int) }
+meta fn variant(name: str) -> Macro::Variants { quote { quote[Macro::identifier(name)] } }
+type sum Mirror {
+    macro {
+        let tags = Meta::sum_tags(<State>)
+        tags |> Macro::each(variant)
+    }
+}
+type sum Action {
+    macro {
+        let names = ["Start", "Stop"]
+        Macro::each(names, variant)
+    }
+}
+fn main() -> () {
+    assert(Mirror::Idle != Mirror::Running)
+    assert(Action::Start != Action::Stop)
+}
+
+-- @case named_generator_receives_deferred_tags run-pass backend=both
+type sum State { Idle; Running(int) }
+meta fn variant(name: str) -> Macro::Variants { quote { quote[Macro::identifier(name)] } }
+type fn Mirror<Source |> Meta::Sum> -> type sum {
+    <sum {
+        macro {
+            let tags = Meta::sum_tags(<Source>)
+            tags |> Macro::each(variant)
+        }
+    }>
+}
+type Events = Mirror<State>
+fn main() -> () { assert(Events::Idle != Events::Running) }
+
+-- @case reflection_in_a_generic_function_waits_for_its_type run-pass backend=both
+type sum First { Red; Blue }
+type sum Second { Written(int); Closed }
+fn name<Source |> Meta::Sum>(value: Source) -> str {
+    match value {
+        macro {
+            let tags = Meta::sum_tags(<Source>)
+            tags |> Macro::each(\tag -> quote { Source::[tag](_) -> tag })
+        }
+    }
+}
+fn main() -> () {
+    assert(name(First::Blue) == "Blue")
+    assert(name(Second::Written(7)) == "Written")
+}
+
+-- @case domain_bodies_keep_their_own_braces_and_inputs run-pass backend=both
+fn split(byte: U8) -> (0..2, 0..8, 0..16) {
+    macro { bits(byte) { byte -> 1 | 3 | 4 } }
+}
+fn mask(value: int) -> int { macro { bits { integer and {value} 255 } } }
+fn main() -> () {
+    assert(split(0xb5) == (1, 3, 5))
+    assert(mask(0x12ff) == 255)
+}
+
+-- @case domain_static_bindings_share_one_evaluation_scope run-pass backend=both
+fn mask(value: int) -> int {
+    macro {
+        let base = 2
+        let mask = base + 1
+        bits { integer and {value} {mask} }
+    }
+}
+fn main() -> () { assert(mask(126) == 2 && mask(255) == 3) }
+
+-- @case domain_probe_and_lowering_agree_on_static_widths run-pass backend=both
+fn fields(byte: U8) -> U8 {
+    macro {
+        let mask: U8 = 31
+        let flag: U8 = 128
+        bits(byte, mask) { or (and byte mask) {flag} }
+    }
+}
+fn main() -> () { assert(fields(126) == 158 && fields(255) == 159) }
+
+-- @case domain_static_binding_cannot_depend_on_a_runtime_input compile-fail E0814
+fn invalid(value: int) -> int {
+    macro {
+        let mask = value
+        bits { integer and {value} {mask} }
+    }
+}
+
+-- @case declaration_visibility_belongs_to_the_invocation run-pass backend=both
+sub Names {
+    meta fn publish(name: str) -> Macro::Declarations {
+        let identifier = Macro::identifier(name)
+        quote { pub fn quote[identifier]() -> int { 42 } }
+    }
+    pub macro {
+        let name = "answer"
+        publish(name)
+    }
+}
+fn main() -> () { assert(Names::answer() == 42) }
+
+-- @case statement_block_keeps_generated_bindings_private run-pass backend=both
+quote fn check_value(value: int) -> Macro::Statements {
+    let next = value + 1
+    if next != 8 { panic("bad input") }
+}
+fn main() -> () {
+    let next = 42
+    macro { check_value(7) }
+    assert(next == 42)
+}
+
+-- @case generated_fields_and_values_keep_their_owner run-pass backend=both
+quote fn fields() -> Macro::RecordFields { left: int, right: int }
+quote fn values() -> Macro::RecordValues { left: 2, right: 40 }
+type Pair = .{ before: bool, macro { fields() }, after: bool }
+fn main() -> () {
+    let pair: Pair = .{ before: true, macro { values() }, after: false }
+    assert(pair.left + pair.right == 42 && pair.before && !pair.after)
+}
+
+-- @case tuple_members_and_single_types_are_distinct run-pass backend=both
+quote fn types() -> Macro::TupleTypes { int, bool }
+quote fn values() -> Macro::TupleValues { 40, true }
+quote fn number() -> Macro::Type { int }
+type Triple = (macro { number() }, macro { types() })
+fn main() -> () {
+    let first: macro { number() } = 2
+    let triple: Triple = (first, macro { values() })
+    assert(triple.0 + triple.1 == 42 && triple.2)
+}
+
+-- @case lookahead_distinguishes_patterns_from_generated_arms run-pass backend=both
+quote fn number(meta expected: int) -> Macro::Pattern { expected }
+quote fn remainder() -> Macro::Arms<int, int> { _ -> 0 }
+fn classify(input: int) -> int {
+    match input {
+        macro { let expected = 0; number(expected) } -> 1
+        macro { number(1) } | 2 -> 2
+        macro { remainder() }
+    }
+}
+fn main() -> () {
+    assert(classify(0) == 1 && classify(1) == 2)
+    assert(classify(2) == 2 && classify(3) == 0)
+}
+
+-- @case generated_foreign_members_do_not_escape_their_block compile-pass
+ffi(c) External {
+    macro {
+        let names = ["push", "get"]
+        names |> Macro::each(\name -> {
+            let symbol = Macro::identifier(name)
+            quote { fn quote[symbol](input: U32) @no(io) -> U32 }
+        })
+    }
+}
+fn process(value: U32) -> U32 { External::get(External::push(value)) }
+
+-- @case imported_generators_resolve_free_names_at_the_definition run-pass backend=both unit=bin no-prelude
+-- @file pkg/main.ril
+use std/test::assert
+use pkg/generators::adjust as compute
+fn base() -> int { 100 }
+fn main() -> () {
+    let result = macro {
+        let offset = 2
+        compute(offset)
+    }
+    assert(result == 42 && base() == 100)
+}
+-- @file pkg/generators.ril
+fn base() -> int { 40 }
+pub quote fn adjust(meta offset: int) -> int { base() + offset }
+
+-- @case an_empty_block_has_no_result compile-fail E0120
+fn bad() -> int { macro {} }
+
+-- @case a_binding_cannot_replace_the_result compile-fail E0120
+fn bad() -> int { macro { let answer = 42 } }
+
+-- @case multiple_calls_do_not_implicitly_concatenate compile-fail E0120
+quote fn item() -> Macro::Variants { Ready }
+type sum State { macro { item(); item() } }
+
+-- @case static_names_do_not_enter_the_caller compile-fail E0204
+quote fn constant(meta value: int) -> int { value }
+fn bad() -> int {
+    let result = macro { let hidden = 42; constant(hidden) }
+    result + hidden
+}
+
+-- @case runtime_argument_cannot_supply_static_input compile-fail E0814
+quote fn constant(meta value: int) -> int { value }
+fn bad(value: int) -> int { macro { constant(value) } }
+
+-- @case local_static_computation_cannot_read_the_callers_runtime_value compile-fail E0814
+quote fn constant(meta value: int) -> int { value }
+fn bad(value: int) -> int {
+    macro {
+        let offset = value + 1
+        constant(offset)
+    }
+}
+
+-- @case empty_array_keeps_the_declared_callback_contract compile-fail E0301
+meta fn names() -> []str { [] }
+meta fn variant(number: int) -> Macro::Variants { quote { Unexpected } }
+type sum Event {
+    Start
+    macro {
+        let tags = names()
+        tags |> Macro::each(variant)
+    }
+}
+
+-- @case a_wrong_static_binding_type_is_rejected compile-fail E0301
+quote fn constant(meta value: int) -> int { value }
+fn bad() -> int { macro { let number: int = false; constant(number) } }
+
+-- @case strict_inputs_cannot_be_passed_as_quotations compile-fail E0405
+quote fn identity(value: int) -> int { value }
+fn bad() -> int { macro { identity(quote(42)) } }
+
+-- @case a_statement_list_does_not_fit_a_value_slot compile-fail E0301
+quote fn initialize() -> Macro::Statements { let value = 2 }
+fn bad() -> int { let result = macro { initialize() }; result }
+
+-- @case a_template_cannot_capture_a_caller_return compile-fail E0707
+quote fn guard(ok: bool) -> () { if !ok { return 0 } }
+fn bad(ok: bool) -> int { macro { guard(ok) }; 42 }
+
+-- @case ordinary_access_checks_apply_to_unused_quotes compile-fail E0520
+type Cell = .{ var count: int }
+mut fn update(mut cell: Cell) -> int { cell.count += 1; cell.count }
+quote fn ignore(code: quote<int>) -> int { 0 }
+fn bad(cell: Cell) -> int { macro { ignore(quote(update(mut cell))) } }
+
+-- @case repeated_consumption_is_still_illegal compile-fail E0549
+linear type nom Ticket(int)
+fn finish(ticket: Ticket) -> int { let Ticket::(number) = ticket; number }
+quote fn twice(action: quote<int>) -> int { quote[action] + quote[action] }
+fn bad(ticket: Ticket) -> int { macro { twice(quote(finish(ticket))) } }
+
+-- @case invalid_layout_widths_are_checked compile-fail E0832
+fn bad(byte: U8) -> int { macro { bits(byte) { byte -> 1 | 3 | 5 } } }
+
+-- @case recursive_calls_through_a_block_use_the_same_budget compile-fail E0811
+quote fn repeat() -> int { macro { repeat() } }
+fn bad() -> int { macro { repeat() } }
+
+-- @case data_operations_use_the_ordinary_static_checker run-pass backend=both
+meta fn plus_one(n: int) -> int { n + 1 }
+fn main() -> () {
+    let result = macro {
+        let values = [len("abc"), 38]
+        let total = per values as value, 0 as previous { previous + value }
+        let answer = plus_one(total)
+        quote(answer)
+    }
+    assert(result == 42)
+}
+
+-- @case a_local_fragment_can_flow_to_a_quote_input run-pass backend=both
+quote fn delayed(code: quote<int>) -> int { quote[code] }
+fn read(n: int) -> int {
+    macro {
+        let result = quote(n + 2)
+        delayed(result)
+    }
+}
+fn main() -> () { assert(read(40) == 42) }
+
+-- @case a_computed_fragment_can_be_the_final_value run-pass backend=both
+meta fn create(n: int) -> quote<int> { quote(n + 2) }
+meta fn variants() -> Macro::Variants { quote { Start; Finish } }
+type sum State {
+    macro {
+        let items = variants()
+        items
+    }
+}
+fn main() -> () {
+    let answer = macro {
+        let generated = create(40)
+        generated
+    }
+    assert(answer == 42 && State::Start != State::Finish)
+}
+
+-- @case quote_locals_shadow_static_inputs_without_overwriting_the_caller run-pass backend=both
+fn answer(x: int) -> int {
+    macro {
+        let n = 41
+        quote {
+            let n = 1
+            n + x
+        }
+    }
+}
+fn main() -> () { assert(answer(41) == 42) }
+
+-- @case an_unused_static_binding_must_still_typecheck compile-fail E0301
+fn read() -> int {
+    macro {
+        let invalid = true || 2
+        quote(42)
+    }
+}
+
+-- @case a_short_circuit_condition_still_checks_names compile-fail E0204
+fn read() -> int {
+    macro {
+        if true || missing() { quote(42) } else { quote(0) }
+    }
+}
+
+-- @case duplicate_block_bindings_are_rejected compile-fail E0203
+fn read() -> int {
+    macro {
+        let n = 42
+        let n = 21
+        quote(n)
+    }
+}
+
+-- @case a_computed_tail_must_be_a_fragment compile-fail E0301
+fn read() -> int { macro { let answer = 42; answer } }
+
+-- @case a_fragment_cannot_be_used_as_a_strict_value compile-fail E0405
+quote fn consume(value: int) -> int { value }
+fn read() -> int { macro { let code = quote(42); consume(code) } }

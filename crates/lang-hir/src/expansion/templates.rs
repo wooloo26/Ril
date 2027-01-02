@@ -135,222 +135,388 @@ struct Evaluator<'a> {
     static_helpers: BTreeMap<Span, Path>,
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(super) fn expand(
+impl<'a> Evaluator<'a> {
+    fn new(
+        file: &'a File,
+        site: Span,
+        generated: Origin,
+        position: Option<MacroPosition>,
+        remaining: &'a mut u64,
+        context: &'a mut usize,
+    ) -> Self {
+        Self {
+            file,
+            site,
+            generated,
+            position,
+            remaining,
+            next_context: context,
+            parsed: BTreeMap::new(),
+            active: Vec::new(),
+            fragments: Vec::new(),
+            observed_fragments: BTreeMap::new(),
+            reserved_names: None,
+            explicit_names: BTreeSet::new(),
+            domain_inputs: Vec::new(),
+            static_helpers: BTreeMap::new(),
+        }
+    }
+}
+
+/// A block without a named target returns a structure in the surrounding
+/// slot. Its own source is the definition site, including ordinary free names.
+pub(super) fn expand_block(
     writer: &mut Writer,
     file: &File,
-    call: &MacroCall,
-    definition: &MacroDefinition,
-    position: Option<MacroPosition>,
+    block: ExprId,
     generated: Origin,
+    position: Option<MacroPosition>,
     remaining: &mut u64,
     context: &mut usize,
 ) -> Result<()> {
-    let mut evaluator = Evaluator {
-        file,
-        site: call.path.span,
-        generated,
-        position,
-        remaining,
-        next_context: context,
-        parsed: BTreeMap::new(),
-        active: Vec::new(),
-        fragments: Vec::new(),
-        observed_fragments: BTreeMap::new(),
-        reserved_names: None,
-        explicit_names: BTreeSet::new(),
-        domain_inputs: Vec::new(),
-        static_helpers: BTreeMap::new(),
-    };
-    let expected = result_position(&file.ast, definition.result);
-    if expected != position && !evaluator.generic_parameter(definition.result) {
+    let site = file.ast.expr(block).span;
+    let mut evaluator = Evaluator::new(file, site, generated, position, remaining, context);
+    evaluator.check_block(block)?;
+    let value = evaluator.evaluate(
+        &file.ast,
+        block,
+        &Environment::new(),
+        file.origin(site).context,
+    )?;
+    let Value::Fragment(fragment) = value else {
         return Err(Diagnostic::error(
             Code::E0301,
-            call.path.span,
-            "macro output does not match the insertion position",
-        )
-        .with_label(definition.name.span, "declared here"));
-    }
-    let mut environment = Environment::new();
-    let types = evaluator.bind_types(&file.ast, &call.path, definition, &mut environment)?;
-    let mut table = None;
-    if super::body::open_call(file, definition) {
-        if position.is_some_and(|position| position != MacroPosition::Statements) {
-            return Err(error(
-                call.path.span,
-                "open arguments need a value or statement context",
-            ));
-        }
-        let parameter = definition
-            .parameters
-            .first()
-            .ok_or_else(|| error(call.path.span, "missing call parameter"))?;
-        let open = call::Call::bind(&mut evaluator, call)?;
-        environment.insert(parameter.name.value.clone(), Value::Call(Rc::clone(&open)));
-        table = Some(open);
-    } else if let Some(body) = &call.body {
-        let parameter = definition
-            .parameters
-            .last()
-            .ok_or_else(|| error(body.span(), "unexpected domain body"))?;
-        environment.insert(
-            parameter.name.value.clone(),
-            evaluator.body_view(parameter, body)?,
-        );
-    }
-    let arguments = if table.is_some() {
-        Vec::new()
-    } else {
-        super::arguments(definition, call, call.body.is_some())?
-    };
-    for (parameter, input) in arguments {
-        let span = file.ast.expr(input.argument.value).span;
-        let quotation =
-            matches!(&parameter.ty, MacroParameterType::Input(ty) if ty.kind == InputKind::Quote);
-        if input.argument.mode != Mode::Plain || input.quote.is_some() != quotation {
-            return Err(Diagnostic::error(
-                Code::E0405,
-                span,
-                "macro argument mode does not match the parameter",
-            ));
-        }
-        let data_callback =
-            super::contracts::data_callback(file, definition, &parameter.ty).is_some();
-        let mut value = match &parameter.ty {
-            MacroParameterType::Generator { inputs, result, .. }
-                if data_callback
-                    && let lang_syntax::syntax::Expr::Path(path) =
-                        &file.ast.expr(input.argument.value).value =>
-            {
-                Value::StaticFunction(Rc::new(StaticFunction {
-                    path: path.clone(),
-                    inputs: inputs.clone(),
-                    result: *result,
-                }))
-            }
-            MacroParameterType::Input(ty) if ty.kind == InputKind::Value => {
-                if position.is_some_and(|position| position != MacroPosition::Statements) {
-                    return Err(error(span, "a list generator requires static inputs"));
-                }
-                Value::Slot {
-                    expression: input.argument.value,
-                    name: parameter.name.span,
-                    context: generated.context,
-                    ty: ty.ty,
-                }
-            }
-            MacroParameterType::Input(ty) if ty.kind == InputKind::Quote => {
-                if position.is_some_and(|position| position != MacroPosition::Statements) {
-                    return Err(error(
-                        span,
-                        "a quoted expression requires a lexical input scope",
-                    ));
-                }
-                Value::Quoted {
-                    expression: input.argument.value,
-                    ty: ty.ty,
-                }
-            }
-            MacroParameterType::Input(ty) if ty.kind == InputKind::Static => {
-                if let Some(reference) = evaluator.static_parameter(span, ty.ty) {
-                    reference
-                } else {
-                    evaluator
-                        .evaluate(
-                            &file.ast,
-                            input.argument.value,
-                            &Environment::new(),
-                            generated.context,
-                        )
-                        .map_err(|issue| {
-                            if issue.code == Some(Code::E0204)
-                                && matches!(
-                                    file.ast.expr(input.argument.value).value,
-                                    lang_syntax::syntax::Expr::Path(_)
-                                )
-                            {
-                                Diagnostic::error(
-                                    Code::E0814,
-                                    span,
-                                    "expected a statically known argument",
-                                )
-                            } else {
-                                issue
-                            }
-                        })?
-                }
-            }
-            _ => evaluator.evaluate(
-                &file.ast,
-                input.argument.value,
-                &Environment::new(),
-                generated.context,
-            )?,
-        };
-        if data_callback && let Value::Generator(closure) = &mut value {
-            Rc::make_mut(closure).returns_data = true;
-        }
-        evaluator.check_input(&parameter.ty, &mut value, &types, span)?;
-        environment.insert(parameter.name.value.clone(), value);
-    }
-    let value = evaluator.invoke(definition, environment, types, generated.context)?;
-    writer.static_helpers.append(&mut evaluator.static_helpers);
-    let Value::Fragment(fragment) = value else {
-        return Err(error(
-            definition.body.span(),
-            "expected a macro template result",
+            site,
+            "the final expression of a macro block must produce a fragment",
         ));
     };
+    writer.static_helpers.append(&mut evaluator.static_helpers);
     if position.is_none() {
         writer.punctuation(Kind::LBrace, generated);
     }
-    if let Some(table) = table {
-        table.write(writer, file, generated);
-    }
-    if position.is_none() {
-        evaluator
-            .domain_inputs
-            .sort_by_key(|slot| slot.expression.start);
-        for slot in &evaluator.domain_inputs {
-            writer.macro_inputs.push(crate::MacroInput {
-                name: Some(slot.name(file).to_owned()),
-                span: file.origin(slot.expression).authored,
-                mode: if slot.quoted {
-                    crate::MacroInputMode::Quote
-                } else {
-                    crate::MacroInputMode::Strict
-                },
-            });
-            slot.bind(writer, file, generated);
-        }
-    } else if !evaluator.domain_inputs.is_empty() {
-        return Err(error(
-            call.path.span,
-            "runtime inputs require a value insertion",
-        ));
-    }
-    if matches!(
-        position,
-        Some(MacroPosition::Declarations | MacroPosition::Statements)
-    ) {
-        evaluator.write_items(writer, fragment, call.path.span)?;
-    } else if position == Some(MacroPosition::Pattern) {
-        let mut pending = Writer::default();
-        evaluator.write(&mut pending, fragment)?;
-        pending.write_pattern(
-            writer,
-            file,
-            call.path.span,
-            &evaluator.explicit_names,
-            generated,
-        )?;
-    } else {
-        evaluator.write(writer, fragment)?;
-    }
+    evaluator.output(writer, fragment, site)?;
     if position.is_none() {
         writer.punctuation(Kind::RBrace, generated);
     }
     Ok(())
+}
+
+pub(super) struct Prepared<'a> {
+    evaluator: Evaluator<'a>,
+    locals: Environment,
+}
+
+impl<'a> Prepared<'a> {
+    pub(super) fn new(
+        file: &'a File,
+        call: &MacroCall,
+        position: Option<MacroPosition>,
+        generated: Origin,
+        remaining: &'a mut u64,
+        context: &'a mut usize,
+    ) -> Result<Self> {
+        let mut evaluator = Evaluator::new(
+            file,
+            call.path.span,
+            generated,
+            position,
+            remaining,
+            context,
+        );
+        let mut locals = Environment::new();
+        if let Some(statements) = &call.block {
+            evaluator.bind_locals(
+                &file.ast,
+                statements,
+                &mut locals,
+                file.origin(call.path.span).context,
+            )?;
+        }
+        Ok(Self { evaluator, locals })
+    }
+
+    pub(super) fn quoted_local(
+        &self,
+        input: &lang_syntax::macro_syntax::MacroArgument,
+    ) -> Option<usize> {
+        if input.quote.is_some() || self.locals.is_empty() {
+            return None;
+        }
+        let lang_syntax::syntax::Expr::Path(path) =
+            &self.evaluator.file.ast.expr(input.argument.value).value
+        else {
+            return None;
+        };
+        let [name] = path.segments.as_slice() else {
+            return None;
+        };
+        match self.locals.get(&name.name.value) {
+            Some(Value::Fragment(index)) => Some(*index),
+            _ => None,
+        }
+    }
+
+    pub(super) fn probe_fragment(&mut self, writer: &mut Writer, index: usize) -> Result<()> {
+        writer.punctuation(Kind::LBrace, self.evaluator.generated);
+        self.evaluator.write(writer, index)?;
+        writer.punctuation(Kind::RBrace, self.evaluator.generated);
+        Ok(())
+    }
+
+    /// Materialize only the already evaluated data needed by host inputs.
+    /// A quotation can read these lexical constants without re-evaluating
+    /// its initializer or exposing a caller binding with the same name.
+    pub(super) fn host_bindings(
+        &mut self,
+        writer: &mut Writer,
+        statements: &[lang_syntax::syntax::StmtId],
+        inputs: impl IntoIterator<Item = Span>,
+    ) -> Result<()> {
+        let file = self.evaluator.file;
+        let mut names = super::block::references(file, inputs);
+        for &id in statements.iter().rev() {
+            let StmtKind::Binding(binding) = &file.ast.stmt(id).value.kind else {
+                continue;
+            };
+            let pattern = file.ast.pattern(binding.pattern);
+            for &token in file.tokens_in(pattern.span) {
+                let name = token.text(file.source());
+                if !names.remove(name) {
+                    continue;
+                }
+                let Some(value) = self.locals.get(name) else {
+                    continue;
+                };
+                if matches!(value, Value::Fragment(_)) {
+                    continue;
+                }
+                let origin = file.origin(token.span);
+                writer.punctuation(
+                    Kind::Keyword(lang_syntax::lexer::Kw::Let),
+                    self.evaluator.generated,
+                );
+                writer.copy(file, token);
+                if let Some(annotation) = binding.ty
+                    && matches!(pattern.value, lang_syntax::syntax::Pattern::Binding(..))
+                {
+                    writer.punctuation(Kind::Colon, self.evaluator.generated);
+                    for &part in file.tokens_in(file.ast.ty(annotation).span) {
+                        writer.copy(file, part);
+                    }
+                }
+                writer.punctuation(Kind::Eq, self.evaluator.generated);
+                self.evaluator.write_data(writer, token, origin, value)?;
+                writer.punctuation(Kind::Semi, self.evaluator.generated);
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn expand(
+        self,
+        writer: &mut Writer,
+        call: &MacroCall,
+        definition: &MacroDefinition,
+    ) -> Result<()> {
+        let quoted_locals: BTreeMap<_, _> = call
+            .arguments
+            .iter()
+            .filter_map(|input| {
+                self.quoted_local(input).map(|index| {
+                    (
+                        self.evaluator.file.ast.expr(input.argument.value).span,
+                        index,
+                    )
+                })
+            })
+            .collect();
+        let Self {
+            mut evaluator,
+            locals,
+        } = self;
+        let file = evaluator.file;
+        let position = evaluator.position;
+        let generated = evaluator.generated;
+        let expected = result_position(&file.ast, definition.result);
+        if expected != position && !evaluator.generic_parameter(definition.result) {
+            return Err(Diagnostic::error(
+                Code::E0301,
+                call.path.span,
+                "macro output does not match the insertion position",
+            )
+            .with_label(definition.name.span, "declared here"));
+        }
+        let mut environment = Environment::new();
+        let types = evaluator.bind_types(&file.ast, &call.path, definition, &mut environment)?;
+        let mut table = None;
+        if super::body::open_call(file, definition) {
+            if position.is_some_and(|position| position != MacroPosition::Statements) {
+                return Err(error(
+                    call.path.span,
+                    "open arguments need a value or statement context",
+                ));
+            }
+            let parameter = definition
+                .parameters
+                .first()
+                .ok_or_else(|| error(call.path.span, "missing call parameter"))?;
+            let open = call::Call::bind(&mut evaluator, call)?;
+            environment.insert(parameter.name.value.clone(), Value::Call(Rc::clone(&open)));
+            table = Some(open);
+        } else if let Some(body) = &call.body {
+            let parameter = definition
+                .parameters
+                .last()
+                .ok_or_else(|| error(body.span(), "unexpected domain body"))?;
+            environment.insert(
+                parameter.name.value.clone(),
+                evaluator.body_view(parameter, body)?,
+            );
+        }
+        let arguments = if table.is_some() {
+            Vec::new()
+        } else {
+            super::arguments(definition, call, call.body.is_some())?
+        };
+        for (parameter, input) in arguments {
+            let span = file.ast.expr(input.argument.value).span;
+            let quotation = matches!(&parameter.ty, MacroParameterType::Input(ty) if ty.kind == InputKind::Quote);
+            let local_fragment = quoted_locals.get(&span);
+            if input.argument.mode != Mode::Plain
+                || (input.quote.is_some() || local_fragment.is_some()) != quotation
+            {
+                return Err(Diagnostic::error(
+                    Code::E0405,
+                    span,
+                    "macro argument mode does not match the parameter",
+                ));
+            }
+            let data_callback =
+                super::contracts::data_callback(file, definition, &parameter.ty).is_some();
+            let mut value = match &parameter.ty {
+                MacroParameterType::Generator { inputs, result, .. }
+                    if data_callback
+                        && let lang_syntax::syntax::Expr::Path(path) =
+                            &file.ast.expr(input.argument.value).value =>
+                {
+                    Value::StaticFunction(Rc::new(StaticFunction {
+                        path: path.clone(),
+                        inputs: inputs.clone(),
+                        result: *result,
+                    }))
+                }
+                MacroParameterType::Input(ty) if ty.kind == InputKind::Value => {
+                    if position.is_some_and(|position| position != MacroPosition::Statements) {
+                        return Err(error(span, "a list generator requires static inputs"));
+                    }
+                    Value::Slot {
+                        expression: input.argument.value,
+                        name: parameter.name.span,
+                        context: generated.context,
+                        ty: ty.ty,
+                    }
+                }
+                MacroParameterType::Input(ty) if ty.kind == InputKind::Quote => {
+                    if position.is_some_and(|position| position != MacroPosition::Statements) {
+                        return Err(error(
+                            span,
+                            "a quoted expression requires a lexical input scope",
+                        ));
+                    }
+                    if let Some(&fragment) = local_fragment {
+                        Value::Fragment(fragment)
+                    } else {
+                        Value::Quoted {
+                            expression: input.argument.value,
+                            ty: ty.ty,
+                        }
+                    }
+                }
+                MacroParameterType::Input(ty) if ty.kind == InputKind::Static => {
+                    if let Some(reference) = evaluator.static_parameter(span, ty.ty)
+                        && !locals.contains_key(
+                            file.source_text()
+                                .get(span.start..span.end)
+                                .unwrap_or_default(),
+                        )
+                    {
+                        reference
+                    } else {
+                        evaluator
+                            .evaluate(&file.ast, input.argument.value, &locals, generated.context)
+                            .map_err(|issue| {
+                                if issue.code == Some(Code::E0204)
+                                    && matches!(
+                                        file.ast.expr(input.argument.value).value,
+                                        lang_syntax::syntax::Expr::Path(_)
+                                    )
+                                {
+                                    Diagnostic::error(
+                                        Code::E0814,
+                                        span,
+                                        "expected a statically known argument",
+                                    )
+                                } else {
+                                    issue
+                                }
+                            })?
+                    }
+                }
+                _ => evaluator.evaluate(
+                    &file.ast,
+                    input.argument.value,
+                    &locals,
+                    generated.context,
+                )?,
+            };
+            if data_callback && let Value::Generator(closure) = &mut value {
+                Rc::make_mut(closure).returns_data = true;
+            }
+            evaluator.check_input(&parameter.ty, &mut value, &types, span)?;
+            environment.insert(parameter.name.value.clone(), value);
+        }
+        let value = evaluator.invoke(definition, environment, types, generated.context)?;
+        writer.static_helpers.append(&mut evaluator.static_helpers);
+        let Value::Fragment(fragment) = value else {
+            return Err(error(
+                definition.body.span(),
+                "expected a macro template result",
+            ));
+        };
+        if position.is_none() {
+            writer.punctuation(Kind::LBrace, generated);
+        }
+        if let Some(table) = table {
+            table.write(writer, file, generated);
+        }
+        if position.is_none() {
+            evaluator
+                .domain_inputs
+                .sort_by_key(|slot| slot.expression.start);
+            for slot in &evaluator.domain_inputs {
+                writer.macro_inputs.push(crate::MacroInput {
+                    name: Some(slot.name(file).to_owned()),
+                    span: file.origin(slot.expression).authored,
+                    mode: if slot.quoted {
+                        crate::MacroInputMode::Quote
+                    } else {
+                        crate::MacroInputMode::Strict
+                    },
+                });
+                slot.bind(writer, file, generated);
+            }
+        } else if !evaluator.domain_inputs.is_empty() {
+            return Err(error(
+                call.path.span,
+                "runtime inputs require a value insertion",
+            ));
+        }
+        evaluator.output(writer, fragment, call.path.span)?;
+        if position.is_none() {
+            writer.punctuation(Kind::RBrace, generated);
+        }
+        Ok(())
+    }
 }
 
 pub(super) fn result_position(tree: &Ast, result: TypeId) -> Option<MacroPosition> {
@@ -362,6 +528,28 @@ fn error(span: Span, message: &str) -> Diagnostic {
 }
 
 impl Evaluator<'_> {
+    fn output(&mut self, writer: &mut Writer, fragment: usize, site: Span) -> Result<()> {
+        if matches!(
+            self.position,
+            Some(MacroPosition::Declarations | MacroPosition::Statements)
+        ) {
+            self.write_items(writer, fragment, site)?;
+        } else if self.position == Some(MacroPosition::Pattern) {
+            let mut pending = Writer::default();
+            self.write(&mut pending, fragment)?;
+            pending.write_pattern(
+                writer,
+                self.file,
+                site,
+                &self.explicit_names,
+                self.generated,
+            )?;
+        } else {
+            self.write(writer, fragment)?;
+        }
+        Ok(())
+    }
+
     fn spend(&mut self, span: Span, amount: usize) -> Result<()> {
         *self.remaining = self.remaining.checked_sub(amount as u64).ok_or_else(|| {
             let span = if span.file != self.file.id
@@ -747,7 +935,12 @@ impl Evaluator<'_> {
         if expression {
             pieces.push(fragments::Piece::Source(group.open, context));
         }
-        self.render(&group.content, environment, context, &mut pieces)?;
+        let shadowed = if environment.is_empty() {
+            BTreeSet::new()
+        } else {
+            super::block::shadowed(self.file, group)
+        };
+        self.render(&group.content, environment, context, &mut pieces, &shadowed)?;
         if expression {
             pieces.push(fragments::Piece::Source(group.close, context));
         }

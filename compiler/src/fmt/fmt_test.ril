@@ -36,6 +36,113 @@ fn fmt_idempotent(src_text: str) -> str {
 }
 
 meta[Test::Case]
+fn formats_macro_blocks_without_rewriting_quoted_or_domain_inputs() -> () {
+    let compact = lines([
+        "pub macro{{let name=\"Start\"; publish(name)}}",
+        "fn pick(value: int) -> int {{",
+        "let first=macro{{let x=1;let y=x+2;read(value,y, quote(  read(1)  ))}}",
+        "let second=macro{{let code=quote(42);code}}",
+        "let third=macro{{bits(value){{ integer xor   {{value}}  2 }}}}",
+        "let fourth=macro{{quote {{ value+1 }} |> twice()}}",
+        "let fifth=macro(pick(  value  ))",
+        "macro{{choose(first, second)}}",
+        "}}",
+    ])
+    let expected = lines([
+        "pub macro {{",
+        "    let name = \"Start\"",
+        "    publish(name)",
+        "}}",
+        "fn pick(value: int) -> int {{",
+        "    let first = macro {{",
+        "        let x = 1",
+        "        let y = x + 2",
+        "        read(value,y, quote(  read(1)  ))",
+        "    }}",
+        "    let second = macro {{",
+        "        let code = quote(42)",
+        "        code",
+        "    }}",
+        "    let third = macro {{ bits(value) {{ integer xor   {{value}}  2 }} }}",
+        "    let fourth = macro {{ quote {{ value+1 }} |> twice() }}",
+        "    let fifth = macro(pick(  value  ))",
+        "    macro {{ choose(first, second) }}",
+        "}}",
+    ])
+    Test::assert_eq(fmt_idempotent(compact), expected)
+}
+
+meta[Test::Case]
+fn macro_block_comments_and_pipeline_direction_survive_formatting() -> () {
+    let source = lines([
+        "type sum Event {{",
+        "    Ready",
+        "    macro {{",
+        "        -- Input data stays local.",
+        "        let names = Meta::sum_tags(<State>)",
+        "        -- Keep this transformation.",
+        "        names |> Macro::each(variant) -- keep this too",
+        "    }}",
+        "    End",
+        "}}",
+        "",
+        "fn read(value: State) -> int {{",
+        "    match value {{",
+        "        macro {{ pattern() }} -> 0",
+        "        macro {{",
+        "            let index = 1",
+        "            arms(index)",
+        "        }}",
+        "    }}",
+        "}}",
+    ])
+    Test::assert_eq(fmt_idempotent(source), source)
+}
+
+meta[Test::Case]
+fn macro_blocks_keep_their_owner_after_static_type_arguments() -> () {
+    let source = lines([
+        "type sum Event<Element = Buffer<{{ 2 * 3 }}>> {{",
+        "    Ready",
+        "    macro {{ standard() }}",
+        "    macro(additional())",
+        "    End",
+        "}}",
+        "type Pair = (macro {{ fields() }},)",
+        "fn read(value: int) -> int {{",
+        "    let pair = (macro {{ values() }},)",
+        "    macro {{ value |> (get)(pair) }}",
+        "}}",
+    ])
+    Test::assert_eq(fmt_idempotent(source), source)
+}
+
+meta[Test::Case]
+fn macro_block_reindents_the_common_margin_of_a_quoted_callback() -> () {
+    let input = lines([
+        "type sum Event {{ macro {{",
+        "let names=Meta::sum_tags(<State>)",
+        "names|>Macro::each(\\tag -> quote {{",
+        " -- The expression inside remains unchanged.",
+        " quote[Macro::identifier(  tag  )]",
+        "}})",
+        "}} }}",
+    ])
+    let output = lines([
+        "type sum Event {{",
+        "    macro {{",
+        "        let names = Meta::sum_tags(<State>)",
+        "        names |> Macro::each(\\tag -> quote {{",
+        "            -- The expression inside remains unchanged.",
+        "            quote[Macro::identifier(  tag  )]",
+        "        }})",
+        "    }}",
+        "}}",
+    ])
+    Test::assert_eq(fmt_idempotent(input), output)
+}
+
+meta[Test::Case]
 fn preserves_macro_spelling_and_embedded_comments() -> () {
     let source = lines([
         "pub quote fn inspect(value: quote<int>) -> int {{",

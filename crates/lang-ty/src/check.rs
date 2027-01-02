@@ -167,6 +167,15 @@ fn check_impl(
                 ck.top_level_statement(&mut env, item);
                 ck.drain_pending_infer_checks(infer_mark);
             }
+            if file.probing_template_inputs() {
+                for (site, locals) in file.static_blocks() {
+                    let mut local = Env::new(file.id, hir.template_scope(site).unwrap_or(scope));
+                    local.ctx.phase = Phase::MetaValue;
+                    for &id in locals {
+                        ck.statement(&mut local, id, false);
+                    }
+                }
+            }
         }
         ck.drain_pending_infer_checks(0);
         for (env, ty, span) in std::mem::take(&mut ck.pending_clone_checks) {

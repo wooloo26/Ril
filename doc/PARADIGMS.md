@@ -93,6 +93,26 @@ The caller supplies the `return`, so it still exits `read`. A template can intro
 
 Construct expressions with `quote(expr)` and blocks or sequences with `quote { ... }`. Insert an existing fragment with `quote[part]`. The generated program decides which paths run and how often. Its linear resources follow the same rules as in handwritten code. Use `Macro::each` from `std/macro` to generate complete match arms or sum members. See [macro syntax and input evaluation](SPEC.md#macro-syntax-boundaries).
 
+For a short call, use `macro(...)`. When the expansion needs intermediate names, use `macro { ... }`. The `let` bindings are static and local to this expansion. Here each tag contributes one complete member to `Event`.
+
+```ril
+use std/macro
+
+type sum State { Idle; Running(int) }
+type sum Event {
+    macro {
+        let tags = Meta::sum_tags(<State>)
+        tags |> Macro::each(\tag -> quote {
+            quote[Macro::identifier(tag)]
+        })
+    }
+}
+
+let _: Event = Event::Running
+```
+
+The last expression can also be a fragment. In `macro { let part = quote(20 + 1); quote { quote[part] * 2 } }`, only the final expression supplies code to the caller.
+
 ### Bit layouts and integer operations
 
 Read a layout from high to low. The first example takes three bytes and produces four six-bit values, as used by Base64. In the second, `integer` selects arbitrary precision and an arithmetic right shift.

@@ -286,9 +286,15 @@ pub(crate) fn compute_tokens_for_file(
     collect_macro_roles(&file.original().ast, live_source, &mut tokens_by_start);
     // Calls exposed only after expanding a template can still have a real
     // identifier in the authored body. Do not classify arbitrary DSL words.
+    let original = file.original().tokens();
     for trace in file.macro_expansions() {
         let span = trace.reference;
-        if span.file == file_id && text.get(span.start..span.end) == trace.path.rsplit("::").next()
+        // Anonymous blocks point at the keyword, which has no callee role.
+        if span.file == file_id
+            && text.get(span.start..span.end) == trace.path.rsplit("::").next()
+            && original
+                .get(original.partition_point(|token| token.span.start < span.start))
+                .is_some_and(|token| token.span == span && matches!(token.kind, Kind::Ident(_)))
         {
             insert_token(&mut tokens_by_start, text, span, TT_MACRO, 0);
         }
@@ -951,7 +957,10 @@ mod tests {
         let text = "quote fn select(item: quote<int>) -> int { quote[item] }\n\
                     fn select(item: int) -> int { item }\n\
                     fn demo() -> int { macro(select(quote(select(7))) { select }) }\n\
-                    macro(select) fn generated() -> int { select }";
+                    macro(select) fn generated() -> int { select }\n\
+                    fn block() -> int { macro { let item = select(7); select(item) { select } } }\n\
+                    fn piped() -> int { macro { select(7) |> select() } }\n\
+                    fn quoted() -> int { macro { quote(select(7)) } }";
         let source =
             SourceFile::from_bytes(FileId(1), PathBuf::from("pkg/test.ril"), text.as_bytes())
                 .map_err(|error| error.to_string())?;
@@ -961,7 +970,10 @@ mod tests {
             .filter(|token| token.3 == TT_MACRO && token.5 == "select")
             .map(|token| (token.0, token.4))
             .collect::<Vec<_>>();
-        assert_eq!(names, [(0, super::MOD_DECLARATION), (2, 0), (3, 0)]);
+        assert_eq!(
+            names,
+            [(0, super::MOD_DECLARATION), (2, 0), (3, 0), (4, 0), (5, 0)]
+        );
         assert!(
             tokens
                 .iter()

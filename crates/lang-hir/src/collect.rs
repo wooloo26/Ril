@@ -116,6 +116,11 @@ fn lower_impl(
         let Some(mut expanded) = program.files.get(&id).cloned() else {
             continue;
         };
+        // Retain the authored initializers until the provisional checker
+        // has resolved their names and recorded their ordinary types.
+        if expanded.probing_template_inputs() && expanded.static_blocks().next().is_some() {
+            continue;
+        }
         match super::expansion::domain::expand(&mut expanded, target)
             .and_then(|()| super::expansion::expand(&mut expanded, &program))
         {

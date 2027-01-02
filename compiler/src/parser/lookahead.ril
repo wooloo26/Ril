@@ -272,11 +272,15 @@ pkg fn paren_starts_lambda() @Parser -> bool {
     kind_at(after) == Some(Kind::Backslash)
 }
 
+-- Calls and block expansions share the same entry points in host syntax.
+pkg fn is_macro_invocation() @Parser -> bool {
+    State::is_text("macro") && (State::next_text() == "(" || State::next_text() == "{{")
+}
+
 -- Reports whether the current token starts a proof/invariant entry in a `where` clause
 -- (as opposed to a local helper declaration or block/effect delimiter).
 pkg fn is_where_proof_start() @Parser -> bool {
-    if State::is_text("->") || (State::is_text("macro") && State::next_text() == "(") ||
-        State::is_text("recur") ||
+    if State::is_text("->") || is_macro_invocation() || State::is_text("recur") ||
         State::is_text("\\") ||
         State::is_text("(") ||
         State::is_text("-") ||

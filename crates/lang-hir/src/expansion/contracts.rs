@@ -192,9 +192,7 @@ pub(super) fn shared_types(
         writer.punctuation(Kind::Eq, origin);
         writer.push(Kind::LBracket, "[", false, origin);
         for span in spans {
-            for &token in file.tokens_in(*span) {
-                writer.copy(file, token);
-            }
+            super::block::probe_operand(writer, file, call, *span, origin);
             writer.punctuation(Kind::Comma, origin);
         }
         writer.push(Kind::RBracket, "]", true, origin);
@@ -373,9 +371,13 @@ impl Detached<'_> {
                         writer.push(Kind::RBracket, "]", true, origin);
                         writer.fragment(file, file.ast.ty(input.ty).span, context, self.invocation);
                         writer.punctuation(Kind::Eq, origin);
-                        for &token in file.tokens_in(file.ast.expr(argument.argument.value).span) {
-                            writer.copy(file, token);
-                        }
+                        super::block::probe_operand(
+                            writer,
+                            file,
+                            self.call,
+                            file.ast.expr(argument.argument.value).span,
+                            origin,
+                        );
                         writer.punctuation(Kind::Semi, origin);
                     }
                 }
@@ -420,9 +422,13 @@ pub(super) fn generator(
             invocation,
         )?;
         writer.punctuation(Kind::Eq, origin);
-        for &token in file.tokens_in(file.ast.expr(input.argument.value).span) {
-            writer.copy(file, token);
-        }
+        super::block::probe_operand(
+            writer,
+            file,
+            call,
+            file.ast.expr(input.argument.value).span,
+            origin,
+        );
         writer.punctuation(Kind::Semi, origin);
         return Ok(());
     }

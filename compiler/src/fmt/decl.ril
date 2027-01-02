@@ -9,6 +9,7 @@ use pkg/ast/ids::(ExprId, Mode, Name, RepVisibility, StmtId, TypeId, TypeKind)
 use pkg/ast/nodes::(
     Function,
     GenericParam,
+    MacroPosition,
     Parameter,
     Path,
     Signature,
@@ -25,6 +26,7 @@ use pkg/fmt/context::(Fmt, SpannedDoc)
 use pkg/fmt/control
 use pkg/fmt/docs
 use pkg/fmt/docs::(DocId)
+use pkg/fmt/expansion
 use pkg/fmt/fmt_expr
 use pkg/fmt/pat
 use pkg/fmt/stmt
@@ -389,8 +391,7 @@ pkg fn print_type_decl(vis: DocId, td: TypeDecl, stmt_span: Span) @Fmt -> DocId 
     }
     Array::push(mut parts, Context::text("{type_prefix}{sub_kw}"))
     Array::push(mut parts, Context::text(td.name._.value))
-    let ng = len(td.generics)
-    if ng > 0 {
+    let body_start = if len(td.generics) > 0 {
         let gen_limit = Tokens::find_angle_close(
             Fmt::tokens(),
             td.name._.span._.end,
@@ -401,6 +402,9 @@ pkg fn print_type_decl(vis: DocId, td: TypeDecl, stmt_span: Span) @Fmt -> DocId 
             mut parts,
             Ty::print_generic_params(td.generics, td.name._.span._.end, gen_limit),
         )
+        gen_limit
+    } else {
+        td.name._.span._.end
     }
 
     match td.definition {
@@ -443,7 +447,7 @@ pkg fn print_type_decl(vis: DocId, td: TypeDecl, stmt_span: Span) @Fmt -> DocId 
         TypeDefinition::Sum(variants) -> {
             let close_byte = match Tokens::find_bracket_span(
                 Fmt::tokens(),
-                td.name._.span._.end,
+                body_start,
                 stmt_span._.end,
                 "{{",
             ) {
@@ -452,7 +456,7 @@ pkg fn print_type_decl(vis: DocId, td: TypeDecl, stmt_span: Span) @Fmt -> DocId 
             }
             Array::push(
                 mut parts,
-                print_sum_variants_block(td.name._.span._.end, close_byte, variants),
+                print_sum_variants_block(body_start, close_byte, variants),
             )
         }
     }
@@ -550,7 +554,7 @@ mut fn print_type_data_def(
     }
 }
 
-fn variant_span(variant: Variant) @Fmt -> Span {
+pkg fn variant_span(variant: Variant) @Fmt -> Span {
     match variant {
         Variant::Constructor(name, payload, result, attrs) -> {
             let start = if len(attrs) > 0 {
@@ -645,7 +649,13 @@ fn print_sum_variants_block(
     close_byte: int,
     via variants: []Variant,
 ) @Fmt -> DocId {
-    Context::braced_block(open_search_start, close_byte, variants, variant_span, print_variant)
+    Expansion::braced(
+        MacroPosition::Variants,
+        (open_search_start, close_byte),
+        variants,
+        variant_span,
+        print_variant,
+    )
 }
 
 pkg fn print_effect(vis: DocId, spec: EffectSpec) @Fmt -> DocId {
@@ -852,9 +862,9 @@ pkg fn print_decl(vis: DocId, spec: DeclSpec) @Fmt -> DocId {
     }
     Array::push(
         mut parts,
-        Context::braced_block(
-            header_end,
-            close_byte,
+        Expansion::braced(
+            MacroPosition::ForeignFunctions,
+            (header_end, close_byte),
             items,
             \item -> Arena::stmt(Fmt::ast(), item)._.span,
             \item, _ -> print_eff_op_stmt(item),

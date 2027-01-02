@@ -15,6 +15,7 @@ use lang_syntax::syntax::{
     Ast, Expr, ExprId, Import, ImportTarget, Mode, Pattern, PatternId, StmtId, StmtKind, Type,
     TypeDefinition, Visibility,
 };
+use lang_syntax::visit::{AstVisitor, walk_path};
 
 use crate::{
     LintContext,
@@ -398,6 +399,19 @@ fn classify_redundant_prelude_import(imp: &Import) -> Option<RedundantPreludeImp
     }
 }
 
+/// Static locals and unselected branches disappear during expansion. Visit
+/// their host paths without treating DSL text or binding names as imports.
+struct MacroPaths<'a, 'ast>(&'a mut BTreeSet<&'ast str>);
+
+impl<'ast> AstVisitor<'ast> for MacroPaths<'_, 'ast> {
+    fn visit_path(&mut self, ast: &'ast Ast, path: &'ast lang_syntax::syntax::Path) {
+        if let Some(first) = path.segments.first() {
+            self.0.insert(first.name.value.as_str());
+        }
+        walk_path(self, ast, path);
+    }
+}
+
 fn check_imports_in_block(
     ctx: &mut LintContext<'_>,
     env: HirEnv<'_>,
@@ -426,13 +440,17 @@ fn check_imports_in_block(
     let mut macro_names = env.static_imports.cloned().unwrap_or_default();
     for expression in original.ast.expressions() {
         if let Expr::Macro(expression) = &expression.value {
-            let path = match expression.as_ref() {
-                MacroExpression::Call(call) => &call.path,
-                MacroExpression::FunctionBody { path, .. } => path,
-                _ => continue,
-            };
-            if let Some(first) = path.segments.first() {
-                macro_names.insert(first.name.value.as_str());
+            let mut paths = MacroPaths(&mut macro_names);
+            match expression.as_ref() {
+                MacroExpression::Call(call) => {
+                    if let Some(locals) = &call.block {
+                        paths.visit_stmt_list(&original.ast, locals);
+                    }
+                    paths.visit_path(&original.ast, &call.path);
+                }
+                MacroExpression::Block(id) => paths.visit_expr(&original.ast, *id),
+                MacroExpression::FunctionBody { path, .. } => paths.visit_path(&original.ast, path),
+                MacroExpression::Template(_) | MacroExpression::Splice(_) => {}
             }
         }
     }

@@ -37,7 +37,9 @@ pub(crate) fn call_path(expression: &Expr) -> Option<&Path> {
     match expression.as_ref() {
         MacroExpression::Call(call) => Some(&call.path),
         MacroExpression::FunctionBody { path, .. } => Some(path),
-        MacroExpression::Template(_) | MacroExpression::Splice(_) => None,
+        MacroExpression::Block(_) | MacroExpression::Template(_) | MacroExpression::Splice(_) => {
+            None
+        }
     }
 }
 
@@ -143,7 +145,33 @@ pub(crate) fn at(tree: &Ast, offset: usize) -> Option<(Declaration<'_>, Span)> {
     ))
 }
 
-fn completion_path(file: &lang_hir::File, offset: usize) -> Option<(Vec<&str>, &str)> {
+// Avoid reparsing every unrelated newline or pipeline in a file that happens
+// to use macros. Only a tail at the top level of a macro block is eligible.
+fn in_macro_block<'a>(mut previous: impl Iterator<Item = &'a lexer::Token>) -> bool {
+    let mut depth = 0usize;
+    while let Some(token) = previous.next() {
+        match token.kind {
+            Kind::RBrace | Kind::RParen | Kind::RBracket | Kind::InterpolationEnd => depth += 1,
+            Kind::LBrace
+            | Kind::DotLBrace
+            | Kind::LParen
+            | Kind::LBracket
+            | Kind::InterpolationStart => {
+                if depth == 0 {
+                    return token.kind == Kind::LBrace
+                        && previous
+                            .next()
+                            .is_some_and(|t| t.kind == Kind::Keyword(Kw::Macro));
+                }
+                depth -= 1;
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+fn completion_path(file: &lang_hir::File, offset: usize) -> Option<(Vec<&str>, &str, char)> {
     let source = file.source();
     let end = file
         .tokens()
@@ -156,11 +184,13 @@ fn completion_path(file: &lang_hir::File, offset: usize) -> Option<(Vec<&str>, &
         .filter(|token| !matches!(token.kind, Kind::Newline | Kind::Eof))
         .peekable();
     let mut prefix = "";
+    let mut start = offset;
     if let Some(token) = tokens.peek()
         && matches!(token.kind, Kind::Ident(_))
         && offset <= token.span.end
     {
         prefix = source.text().get(token.span.start..offset)?;
+        start = token.span.start;
         tokens.next();
     }
     let mut qualifiers = Vec::new();
@@ -174,12 +204,22 @@ fn completion_path(file: &lang_hir::File, offset: usize) -> Option<(Vec<&str>, &
             return None;
         }
         qualifiers.push(segment.text(source));
+        start = segment.span.start;
     }
-    if tokens.next()?.kind != Kind::LParen || tokens.next()?.kind != Kind::Keyword(Kw::Macro) {
-        return None;
-    }
+    let previous = tokens.next()?;
+    let closing =
+        if previous.kind == Kind::LParen && tokens.next()?.kind == Kind::Keyword(Kw::Macro) {
+            ')'
+        } else if (matches!(previous.kind, Kind::LBrace | Kind::PipeGt | Kind::Semi)
+            || source.text().get(previous.span.end..start)?.contains('\n'))
+            && in_macro_block(std::iter::once(previous).chain(tokens))
+        {
+            '}'
+        } else {
+            return None;
+        };
     qualifiers.reverse();
-    Some((qualifiers, prefix))
+    Some((qualifiers, prefix, closing))
 }
 
 pub(crate) fn complete(
@@ -200,19 +240,34 @@ pub(crate) fn complete(
     if file.source_text() != text {
         return None;
     }
-    let (qualifiers, prefix) = completion_path(file, offset)?;
+    let (qualifiers, prefix, closing) = completion_path(file, offset)?;
+    let at_callee = |tree: &Ast| {
+        tree.expressions()
+            .any(|node| call_path(&node.value).is_some_and(|path| contains(path.span, offset)))
+    };
     // An unfinished invocation can leave the module without a completed
     // item list. Close just that path in a parse-only copy of the buffer.
     let repaired;
     let parsed;
-    let (tree, text) = if file.ast.items.is_empty() {
+    let (tree, text) = if file.ast.items.is_empty() || (closing == '}' && !at_callee(&file.ast)) {
         let mut probe = text.to_owned();
-        let suffix = if text.get(offset..)?.trim_start().starts_with(')') {
-            "completion()"
-        } else {
-            "completion())"
-        };
-        probe.insert_str(offset, suffix);
+        let mut suffix = String::from("completion()");
+        if closing == '}' && file.ast.items.is_empty() {
+            // The next brace may belong to the enclosing function. Complete
+            // the missing blocks without consuming any surrounding syntax.
+            let missing = file
+                .tokens()
+                .iter()
+                .fold(0usize, |depth, token| match token.kind {
+                    Kind::LBrace | Kind::DotLBrace => depth + 1,
+                    Kind::RBrace => depth.saturating_sub(1),
+                    _ => depth,
+                });
+            suffix.extend(std::iter::repeat_n('}', missing));
+        } else if !text.get(offset..)?.trim_start().starts_with(closing) {
+            suffix.push(closing);
+        }
+        probe.insert_str(offset, &suffix);
         repaired = SourceFile::from_bytes(file.id, file.path.clone(), probe.as_bytes()).ok()?;
         let tokens = lexer::lex_with_recovery(&repaired);
         parsed = parser::parse_with_recovery(&repaired, &tokens.tokens, file.kind);
@@ -220,6 +275,9 @@ pub(crate) fn complete(
     } else {
         (file.ast.as_ref(), text)
     };
+    if closing == '}' && !at_callee(tree) {
+        return None;
+    }
     let mut names = visible(tree, offset, qualifiers.iter().copied());
     let namespace = qualifiers.join("::");
     let imports = typed.hir.macro_definitions(file);

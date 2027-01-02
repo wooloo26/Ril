@@ -7,7 +7,7 @@ use crate::{
         InputKind, InputType, MacroArgument, MacroCall, MacroDefinition, MacroExpression,
         MacroInsertion, MacroParameter, MacroParameterType, MacroPosition, TokenGroup,
     },
-    syntax::{Expr, ExprId, Path},
+    syntax::{Argument, Expr, ExprId, Path, Stmt, StmtKind, Visibility},
 };
 use lang_source::{diag::Code, span::Span};
 
@@ -119,19 +119,22 @@ impl Parser<'_> {
     // A complete call alone supplies arms. A guard or arrow after the
     // closing parenthesis belongs to an ordinary arm with a macro pattern.
     pub(super) fn macro_pattern_ahead(&self) -> bool {
-        if self.template_patterns && matches!(self.next_text(), "{" | "[") {
+        if self.template_patterns && self.is("quote") && matches!(self.next_text(), "{" | "[") {
             return true;
         }
         let mut look = self.lookahead();
         look.advance();
-        if look.kind() != Some(Kind::LParen) {
-            return false;
-        }
+        let close = match look.kind() {
+            Some(Kind::LParen) => Kind::RParen,
+            Some(Kind::LBrace) => Kind::RBrace,
+            _ => return false,
+        };
         let mut depth = 0usize;
         while let Some(token) = look.current() {
             match token.kind {
-                Kind::LParen => depth += 1,
-                Kind::RParen => {
+                Kind::LParen if close == Kind::RParen => depth += 1,
+                Kind::LBrace | Kind::DotLBrace if close == Kind::RBrace => depth += 1,
+                kind if kind == close => {
                     depth -= 1;
                     if depth == 0 {
                         look.advance();
@@ -193,7 +196,7 @@ impl Parser<'_> {
         opening: Span,
         index: usize,
     ) -> Result<()> {
-        if self.next_text() != "(" {
+        if !matches!(self.next_text(), "(" | "{") {
             return Err(self.unexpected("expected a macro invocation in this list"));
         }
         let expression = self.macro_expression()?;
@@ -525,6 +528,12 @@ impl Parser<'_> {
     fn macro_call(&mut self) -> Result<MacroCall> {
         self.open("(", ")", Layout::List)?;
         self.skip_lines();
+        let call = self.macro_target()?;
+        self.close(")")?;
+        Ok(call)
+    }
+
+    fn macro_target(&mut self) -> Result<MacroCall> {
         let path = self.path(Angle::Type, false)?;
         self.skip_lines();
         let explicit_arguments = self.at_kind(Kind::LParen);
@@ -544,12 +553,142 @@ impl Parser<'_> {
             return Err(self.unexpected("a macro call needs arguments or a domain body"));
         }
         self.skip_lines();
-        self.close(")")?;
         Ok(MacroCall {
+            block: None,
             path,
             arguments,
             body,
         })
+    }
+
+    fn macro_block(&mut self) -> Result<MacroExpression> {
+        let start = self.open("{", "}", Layout::Block)?;
+        self.separators();
+        let mut statements = Vec::new();
+        while self.is("let") {
+            statements.push(self.nested(|parser| parser.statement(super::decl::Context::Block))?);
+            if !self.separators() && !self.is("}") {
+                return Err(self.unexpected("expected a newline or semicolon after the binding"));
+            }
+        }
+        if self.is("}") {
+            return Err(self.unexpected("expected a final macro call or fragment"));
+        }
+
+        // A domain body belongs to its consumer, so try the ordinary macro
+        // invocation grammar before parsing the tail as a Ril expression.
+        if matches!(self.current().kind, Kind::Ident(_)) {
+            let checkpoint = self.checkpoint();
+            if let Ok(mut call) = self.macro_target() {
+                self.separators();
+                if self.is("}") {
+                    self.commit(checkpoint);
+                    self.close("}")?;
+                    call.block = Some(statements);
+                    return Ok(MacroExpression::Call(call));
+                }
+            }
+            self.rollback(checkpoint);
+        }
+
+        let tail = self.expr()?;
+        self.separators();
+        if !self.is("}") {
+            return Err(self.unexpected("expected one final macro call or fragment"));
+        }
+        self.close("}")?;
+        let node = self.ast.expr(tail);
+        if let Expr::Pipeline {
+            value,
+            pipe_span,
+            mode,
+            mode_span,
+            target,
+            propagate,
+        } = &node.value
+        {
+            if propagate.is_some() {
+                return Err(self.error(Code::E0120, *pipe_span, "a macro target cannot propagate"));
+            }
+            let (callee, rest) = match &self.ast.expr(*target).value {
+                Expr::Call { callee, args } => (*callee, args.as_slice()),
+                _ => (*target, &[][..]),
+            };
+            if let Expr::Path(path) = &self.ast.expr(callee).value {
+                let mut arguments = vec![MacroArgument {
+                    quote: None,
+                    argument: Argument {
+                        name: None,
+                        mode: *mode,
+                        mode_span: *mode_span,
+                        pipe_span: Some(*pipe_span),
+                        value: *value,
+                    },
+                }];
+                arguments.extend(rest.iter().cloned().map(|argument| MacroArgument {
+                    quote: None,
+                    argument,
+                }));
+                let path = path.clone();
+                for argument in &mut arguments {
+                    self.quotation_in_pipeline(argument)?;
+                }
+                return Ok(MacroExpression::Call(MacroCall {
+                    block: Some(statements),
+                    path,
+                    arguments,
+                    body: None,
+                }));
+            }
+        }
+        statements.push(self.ast.add_stmt(
+            node.span,
+            Stmt {
+                attrs: Vec::new(),
+                visibility: Visibility::Private,
+                kind: StmtKind::Expr(tail),
+            },
+        ));
+        let block = self.ast.add_expr(
+            start.join(self.last),
+            Expr::Block {
+                statements,
+                helpers: Vec::new(),
+            },
+        );
+        Ok(MacroExpression::Block(block))
+    }
+
+    // A pipeline first parses as an ordinary expression. Reopen only a
+    // top-level quotation at the macro boundary, using the exact same
+    // argument grammar and source coordinates as a direct invocation.
+    fn quotation_in_pipeline(&mut self, input: &mut MacroArgument) -> Result<()> {
+        let value = input.argument.value;
+        let node = self.ast.expr(value);
+        if self.ast.is_grouped(value)
+            || !matches!(&node.value, Expr::Macro(expression) if matches!(expression.as_ref(),MacroExpression::Template(_)))
+        {
+            return Ok(());
+        }
+        if let Some(span) = input.argument.mode_span {
+            return Err(self.error(Code::E0120, span, "invalid macro argument modifier"));
+        }
+        let saved = (self.pos, self.last);
+        self.pos = self
+            .tokens
+            .partition_point(|token| token.span.start < node.span.start);
+        let result = if self.next_text() == "{" {
+            input.quote = Some(self.bump().span);
+            self.block()
+        } else {
+            self.macro_argument().map(|parsed| {
+                input.quote = parsed.quote;
+                parsed.argument.value
+            })
+        };
+        (self.pos, self.last) = saved;
+        input.argument.value = result?;
+        Ok(())
     }
 
     pub(super) fn macro_expression(&mut self) -> Result<ExprId> {
@@ -557,6 +696,7 @@ impl Parser<'_> {
         let start = self.require(if quote { "quote" } else { "macro" })?.span;
         let expression = match self.current().kind {
             Kind::LParen if !quote => MacroExpression::Call(self.macro_call()?),
+            Kind::LBrace if !quote => self.macro_block()?,
             _ if !quote => return Err(self.unexpected("expected a macro invocation")),
             Kind::LBrace | Kind::LParen => MacroExpression::Template(self.token_group()?),
             Kind::LBracket => {

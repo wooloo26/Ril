@@ -81,7 +81,13 @@ impl Evaluator<'_> {
             .map(TokenTree::Token)
             .collect::<Vec<_>>();
         let mut pieces = Vec::new();
-        self.render(&tokens, environment, context, &mut pieces)?;
+        self.render(
+            &tokens,
+            environment,
+            context,
+            &mut pieces,
+            &Default::default(),
+        )?;
         Ok(self.remember(pieces))
     }
 

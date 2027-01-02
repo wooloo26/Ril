@@ -7,7 +7,7 @@ use lang_source::{
 use lang_syntax::{
     lexer::{Kind, Kw},
     macro_syntax::{MacroExpression, TokenGroup, TokenTree},
-    syntax::{Expr, Mode, StmtKind},
+    syntax::{Expr, Mode, Name, Pattern, PatternId, StmtKind},
 };
 use std::{
     collections::BTreeMap,
@@ -27,6 +27,7 @@ enum Body<'a> {
 
 pub(super) struct Site<'a> {
     pub invocation: Span,
+    locals: &'a [lang_syntax::syntax::StmtId],
     path: &'a lang_syntax::syntax::Path,
     pub prefix: Option<Span>,
     body: Body<'a>,
@@ -137,6 +138,7 @@ pub(super) fn sites(file: &File) -> Result<Vec<Site<'_>>, Diagnostic> {
                 ));
             }
             sites.push(Site {
+                locals: call.block.as_deref().unwrap_or_default(),
                 path,
                 invocation: invocation_span(file, expression.span),
                 prefix: None,
@@ -293,6 +295,10 @@ pub(super) fn sites(file: &File) -> Result<Vec<Site<'_>>, Diagnostic> {
         }
         inline_inputs(body, &mut inputs)?;
         sites.push(Site {
+            locals: match node.as_ref() {
+                MacroExpression::Call(call) => call.block.as_deref().unwrap_or_default(),
+                _ => &[],
+            },
             path,
             invocation,
             prefix,
@@ -308,6 +314,96 @@ pub(super) fn sites(file: &File) -> Result<Vec<Site<'_>>, Diagnostic> {
         )
     });
     Ok(sites)
+}
+
+/// The layout planner receives names and widths. A host operand can also
+/// read a static local. Evaluate the prefix once, in one lexical scope, and
+/// materialize only the values used by operands. Both the width probe and
+/// actual lowering must see exactly these same bindings.
+fn materialize_locals(
+    writer: &mut Writer,
+    file: &File,
+    site: &Site<'_>,
+    generated: Origin,
+) -> Result<(), Diagnostic> {
+    fn collect<'a>(
+        file: &'a File,
+        pattern: PatternId,
+        names: &mut BTreeMap<&'a str, &'a Name>,
+    ) -> Result<(), Diagnostic> {
+        let node = file.ast.pattern(pattern);
+        match &node.value {
+            Pattern::Binding(storage, name) if storage.is_plain() => {
+                names.insert(&name.value, name);
+            }
+            Pattern::Tuple(parts) => {
+                for &part in parts {
+                    collect(file, part, names)?;
+                }
+            }
+            Pattern::Wildcard => {}
+            _ => {
+                return Err(Diagnostic::error(
+                    Code::E0810,
+                    node.span,
+                    "expected a plain template binding",
+                ));
+            }
+        }
+        Ok(())
+    }
+    let mut names = BTreeMap::new();
+    for &id in site.locals {
+        let statement = file.ast.stmt(id);
+        let StmtKind::Binding(binding) = &statement.value.kind else {
+            return Err(Diagnostic::error(
+                Code::E0810,
+                statement.span,
+                "expected a template binding",
+            ));
+        };
+        if !binding.storage.is_plain() || binding.fallback.is_some() {
+            return Err(Diagnostic::error(
+                Code::E0810,
+                statement.span,
+                "expected an immutable template binding",
+            ));
+        }
+        collect(file, binding.pattern, &mut names)?;
+    }
+    // Inline operands in a DSL are balanced token groups until this pass.
+    let used = site
+        .inputs
+        .iter()
+        .flat_map(|input| file.tokens_in(input.span))
+        .filter(|token| matches!(token.kind, Kind::Ident(_)))
+        .map(|token| token.text(file.source()))
+        .collect::<std::collections::BTreeSet<_>>();
+    names.retain(|name, _| used.contains(name));
+    let tuple = |writer: &mut Writer| {
+        if names.len() != 1 {
+            writer.punctuation(Kind::LParen, generated);
+        }
+        for (index, name) in names.values().enumerate() {
+            if index != 0 {
+                writer.punctuation(Kind::Comma, generated);
+            }
+            writer.binding(&name.value, file.origin(name.span));
+        }
+        if names.len() != 1 {
+            writer.punctuation(Kind::RParen, generated);
+        }
+    };
+    writer.punctuation(Kind::Keyword(Kw::Let), generated);
+    tuple(writer);
+    writer.punctuation(Kind::Eq, generated);
+    writer.punctuation(Kind::Keyword(Kw::Meta), generated);
+    writer.punctuation(Kind::LBrace, generated);
+    super::block::write_bindings(writer, file, site.locals, generated);
+    tuple(writer);
+    writer.punctuation(Kind::RBrace, generated);
+    writer.punctuation(Kind::Semi, generated);
+    Ok(())
 }
 
 pub(super) fn replace(
@@ -350,7 +446,14 @@ pub(super) fn replace(
             strict: false,
             inferred: false,
         };
+        if !site.locals.is_empty() {
+            writer.punctuation(Kind::LBrace, generated);
+            materialize_locals(&mut writer, file, site, generated)?;
+        }
         write(&mut writer, site, generated)?;
+        if !site.locals.is_empty() {
+            writer.punctuation(Kind::RBrace, generated);
+        }
         let inputs = site
             .inputs
             .iter()
@@ -879,15 +982,35 @@ mod tests {
     use lang_syntax::{lexer, parser};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    fn sample() -> Result<File, Diagnostic> {
-        let source = SourceFile::from_bytes(
-            FileId(42),
-            "pkg/width.ril".into(),
-            b"fn project(byte: U8) -> U8 { macro(bits(byte) { byte }) }",
-        )?;
+    fn parse(text: &str) -> Result<File, Diagnostic> {
+        let source = SourceFile::from_bytes(FileId(42), "pkg/width.ril".into(), text.as_bytes())?;
         let tokens = lexer::lex(&source)?;
         let syntax = parser::parse(&source, &tokens, parser::FileKind::Module)?;
         Ok(File::new(source, parser::FileKind::Module, syntax, tokens))
+    }
+
+    #[test]
+    fn block_probes_require_a_possible_layout_call() -> Result<(), Diagnostic> {
+        for source in [
+            "fn f() -> int { macro { let bits = 1; quote(bits) } }",
+            "fn f() -> int { macro { project(42) } }",
+            "type sum State { macro { let names = []; names |> Macro::each(variant) } }",
+        ] {
+            let mut file = parse(source)?;
+            file.bind_layout("Packet::fields".into(), |_, _, _, _| unreachable!());
+            assert!(!file.may_request_widths(), "{source}");
+        }
+        for source in [
+            "fn f(byte: U8) -> int { macro { let n = 0; bits(byte) { byte } } }",
+            "fn f(byte: U8) -> int { macro { Packet::fields { {byte} } } }",
+            "quote fn f(value: U8) -> int { macro { bits { {value} } } }",
+            "quote fn f() -> int { macro { quote[callee](value) { value } } }",
+        ] {
+            let mut file = parse(source)?;
+            file.bind_layout("Packet::fields".into(), |_, _, _, _| unreachable!());
+            assert!(file.may_request_widths(), "{source}");
+        }
+        Ok(())
     }
 
     #[test]
@@ -919,7 +1042,7 @@ mod tests {
             temporary.begin_layout_probe(plan);
             expand(&mut temporary, target)
         }
-        let mut file = sample()?;
+        let mut file = parse("fn project(byte: U8) -> U8 { macro(bits(byte) { byte }) }")?;
         let sites = sites(&file)?;
         let site = sites
             .first()

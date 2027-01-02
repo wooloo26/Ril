@@ -130,7 +130,7 @@ impl Parser<'_> {
         }
     }
 
-    fn statement(&mut self, context: Context) -> Result<StmtId> {
+    pub(super) fn statement(&mut self, context: Context) -> Result<StmtId> {
         let start = self.current().span;
         let attrs = if context == Context::Block {
             Vec::new()
@@ -726,7 +726,7 @@ impl Parser<'_> {
 
     fn is_where_proof_start(&self) -> bool {
         if self.is("->")
-            || (self.is("macro") && self.next_text() == "(")
+            || (self.is("macro") && matches!(self.next_text(), "(" | "{"))
             || self.is("recur")
             || self.is("\\")
             || self.is("(")

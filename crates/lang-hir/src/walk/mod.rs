@@ -32,7 +32,17 @@ pub(super) fn check(program: &mut Program, errors: &mut Vec<Diagnostic>) {
         else {
             continue;
         };
+        let source = program.file(lang_source::span::FileId(file));
+        let static_blocks = if source.probing_template_inputs() {
+            source
+                .static_blocks()
+                .map(|(span, locals)| (span, locals.to_vec()))
+                .collect()
+        } else {
+            BTreeMap::new()
+        };
         let mut walk = Walk {
+            static_blocks,
             ast: &ast,
             program,
             errors,
@@ -56,6 +66,12 @@ pub(super) fn check(program: &mut Program, errors: &mut Vec<Diagnostic>) {
         };
         for &item in &ast.items {
             walk.statement(item);
+        }
+        // List and declaration slots need no ordinary expression walk.
+        // Their initializers still belong to the enclosing module.
+        for (span, locals) in std::mem::take(&mut walk.static_blocks) {
+            walk.scope = walk.program.template_scope(span).unwrap_or(scope);
+            walk.block(&locals, &[]);
         }
     }
 }
@@ -82,6 +98,7 @@ enum LoopTarget {
 }
 
 struct Walk<'a> {
+    static_blocks: BTreeMap<Span, Vec<StmtId>>,
     ast: &'a Ast,
     program: &'a mut Program,
     errors: &'a mut Vec<Diagnostic>,

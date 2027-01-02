@@ -264,7 +264,7 @@ fn parse_pattern_atom_ctx(ctx: PatternCtx) @Parser -> !<PatternId, Diagnostic> {
             None -> false
         }
     let kind = match {
-        tok_txt == "macro" && State::next_text() == "(" -> Pattern::Macro(^Macros::expression())
+        Lookahead::is_macro_invocation() -> Pattern::Macro(^Macros::expression())
         tok_txt == "_" -> {
             State::bump_span()
             Pattern::Wildcard

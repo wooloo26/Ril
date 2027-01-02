@@ -214,6 +214,25 @@ struct Check<'a, 'file> {
 }
 
 impl Evaluator<'_> {
+    pub(super) fn check_block(&mut self, block: ExprId) -> Result<()> {
+        let tree = std::sync::Arc::clone(&self.file.ast);
+        let shape = self
+            .position
+            .map_or_else(|| Shape::single(EXPRESSION), |p| Shape::single(category(p)));
+        let mut check = Check {
+            evaluator: self,
+            constraints: Constraints::default(),
+            inputs: BTreeMap::new(),
+        };
+        let expected = check.constraints.variable(shape);
+        if let Binding::Code(actual) = check.expression(&tree, block, &mut Scope::new())? {
+            check
+                .constraints
+                .merge(expected, actual, tree.expr(block).span)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn check_shapes(
         &self,
         definition: &MacroDefinition,

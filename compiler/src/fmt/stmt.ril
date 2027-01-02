@@ -24,6 +24,7 @@ use pkg/fmt/control
 use pkg/fmt/decl
 use pkg/fmt/docs
 use pkg/fmt/docs::(DocId)
+use pkg/fmt/expansion
 use pkg/fmt/fmt_expr
 use pkg/fmt/pat
 use pkg/fmt/tokens
@@ -294,10 +295,9 @@ pkg fn print_stmt(id: StmtId) @Fmt -> DocId {
         return Context::macro_syntax(stmt_span)
     }
     let preserve = match stmt.kind {
-        StmtKind::TypeDeclStmt(_) ->
-            Arena::has_macro_insertion(Fmt::ast(), stmt_span, MacroPosition::Variants)
+        StmtKind::TypeDeclStmt(_) -> Expansion::preserve_list(stmt_span, MacroPosition::Variants)
         StmtKind::ForeignUse(..) ->
-            Arena::has_macro_insertion(Fmt::ast(), stmt_span, MacroPosition::ForeignFunctions)
+            Expansion::preserve_list(stmt_span, MacroPosition::ForeignFunctions)
         _ -> false
     }
     if preserve {

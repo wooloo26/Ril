@@ -1290,6 +1290,30 @@ fn inspect_macro_reports_source_order_and_expands_only_on_request() {
 }
 
 #[test]
+fn inspect_macro_block_preserves_call_and_tail_sites() {
+    let source = concat!(
+        "quote fn adjust(meta amount: int, value: int) -> int { value + amount }\n",
+        "fn demo(value: int) -> int {\n",
+        "    macro {\n",
+        "        let amount = 2\n",
+        "        amount |> adjust(value)\n",
+        "    }\n",
+        "}\n",
+    );
+    let facts = inspect_src(source, Unit::Lib, &InspectQuery::default());
+    assert_eq!(facts["ok"], true, "{facts}");
+    let [call] = facts["macros"].as_array().unwrap().as_slice() else {
+        panic!("expected one authored macro call: {facts}")
+    };
+    assert_eq!(call["name"], "adjust");
+    assert!(call["loc"].as_str().unwrap().starts_with("0:3:"));
+    assert!(call["reference"].as_str().unwrap().starts_with("0:5:"));
+    assert_eq!(call["inputs"][0]["mode"], "meta");
+    assert!(call["inputs"][0].get("evaluation_order").is_none());
+    assert_eq!(call["inputs"][1]["evaluation_order"], 1);
+}
+
+#[test]
 fn inspect_macro_distinguishes_static_quoted_and_domain_inputs() {
     let source = concat!(
         "quote fn ignore(meta size: int, lazy: quote<int>) -> int { size }\n",

@@ -237,7 +237,9 @@ pub fn opaque_macro_inputs(tree: &Ast) -> Vec<Span> {
                 }
             }
             MacroExpression::FunctionBody { body, .. } => spans.push(body.span()),
-            MacroExpression::Template(_) | MacroExpression::Splice(_) => {}
+            MacroExpression::Template(_)
+            | MacroExpression::Splice(_)
+            | MacroExpression::Block(_) => {}
         }
     }
     spans

@@ -1050,8 +1050,16 @@ impl<'source> AstHasher<'source> {
             Expr::Macro(expression) => {
                 self.mix(43);
                 match expression.as_ref() {
+                    MacroExpression::Block(id) => {
+                        self.mix(4);
+                        self.hash_expr(ast, *id);
+                    }
                     MacroExpression::Call(call) => {
                         self.mix(0);
+                        if let Some(locals) = &call.block {
+                            self.mix(4);
+                            self.hash_stmts(ast, locals);
+                        }
                         self.hash_path(ast, &call.path);
                         self.mix(call.arguments.len());
                         for input in &call.arguments {
@@ -1082,7 +1090,20 @@ impl<'source> AstHasher<'source> {
                         self.mix_span(group.span());
                     }
                 }
-                self.hash_macro_tokens(node.span);
+                match expression.as_ref() {
+                    MacroExpression::Call(call) if !self.compare_layout && call.block.is_some() => {
+                        self.mix_bool(
+                            call.arguments
+                                .first()
+                                .is_some_and(|arg| arg.argument.pipe_span.is_some()),
+                        );
+                        if let Some(body) = &call.body {
+                            self.hash_macro_tokens(body.span());
+                        }
+                    }
+                    MacroExpression::Block(_) if !self.compare_layout => {}
+                    _ => self.hash_macro_tokens(node.span),
+                }
             }
             Expr::Path(p) => {
                 self.mix(1);
@@ -1856,9 +1877,22 @@ fn language_entries() -> Vec<(String, FileKind, Vec<u8>)> {
             "invalid_variant_splice",
             "type sum Unknown { macro[names] }",
         ),
+        ("invalid_foreign_template", "ffi(c) Unknown { macro { } }"),
         (
-            "invalid_foreign_template",
-            "ffi(c) Unknown { macro { declarations } }",
+            "macro_block_pipeline",
+            r#"type sum State { macro { let names = ["Open", "Closed"]; names |> Macro::each(\name -> quote { quote[Macro::identifier(name)] }) } }"#,
+        ),
+        (
+            "macro_block_tail_and_domain",
+            "fn f(n: U8) -> int { macro { bits(n) { n[0..4] } } + macro { let x = 1; quote(x) } }",
+        ),
+        (
+            "macro_block_pattern_or_arm",
+            "fn f(n: int) -> int { match n { macro { one() } if true -> 1; macro { two() } | 3 -> 2; macro { rest() } } }",
+        ),
+        (
+            "macro_block_missing_tail",
+            "fn f() -> int { macro { let n = 1 } }",
         ),
         (
             "missing_arm_separator",

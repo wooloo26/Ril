@@ -68,8 +68,14 @@ impl TypedProgram {
                 && !(span.start <= definition.name.span.start
                     && definition.name.span.end <= span.end)
                 && let std::collections::hash_map::Entry::Vacant(slot) = slots.locals.entry(id)
-                && let Some(value) = lookup(&definition.name.value)
             {
+                let Some(value) = lookup(&definition.name.value) else {
+                    return Err(Signal::Error(
+                        Code::E0814,
+                        reference,
+                        "a static computation cannot read a runtime binding",
+                    ));
+                };
                 slot.insert(value);
             }
         }

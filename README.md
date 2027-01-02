@@ -117,7 +117,7 @@ pub fn describe<T>(x: T) -> str {
 
 ## Templates and bit layouts
 
-A `quote fn` declares a template. Use `macro(...)` to expand it into ordinary Ril. Strict arguments run once in source order. A quoted argument carries code that runs wherever the template inserts it. The result goes through the same type, access and effect checks as a handwritten expression.
+A `quote fn` declares a template. Expand it with `macro(...)`, or use `macro { ... }` for local static bindings followed by one expansion. Strict arguments run once in source order. A quoted argument carries code that runs wherever the template inserts it. The result goes through the same type, access and effect checks as a handwritten expression.
 
 ```ril
 quote fn twice(value: int) -> (int, int) {
@@ -133,7 +133,10 @@ macro(bits) fn header(byte: U8) @no(gc) -> (0..2, 0..8, 0..16) {
 }
 
 let _: (int, int) = macro(twice(21 + 21))
-let _: int = macro(cached(None, quote(21 + 21)))
+let _: int = macro {
+    let default_value = 21 + 21
+    cached(None, quote(default_value))
+}
 let _: bool = header(0xb5) == (1, 3, 5)
 let _: int = macro(bits { integer shift_right {-3} 1 })
 ```

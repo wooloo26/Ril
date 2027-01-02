@@ -488,6 +488,42 @@ fn main() -> () { let _ = Choice::First }
 }
 
 #[test]
+fn macro_block_locals_keep_static_imports_live_without_scanning_the_dsl() {
+    let source = r#"use pkg/data as Table
+use pkg/unrelated as Ignored
+quote fn choose(meta n: int, body: Macro::Body) -> int { n }
+fn main() -> () {
+    let _ = macro {
+        let offset: Table::Count = 2
+        choose(offset) { Ignored }
+    }
+}
+"#;
+    let mut package = make_pkg(Unit::Bin, source);
+    package.insert("pkg/data.ril".into(), b"pub type Count = int".to_vec());
+    package.insert("pkg/unrelated.ril".into(), b"pub type Other = str".to_vec());
+    let report = Compiler::default().lint_package(&package, &LintConfig::default());
+    assert!(
+        report.partial.diagnostics.is_empty(),
+        "{:?}",
+        report.partial.diagnostics
+    );
+    let unused: Vec<_> = report
+        .lint
+        .diagnostics
+        .iter()
+        .filter(|issue| issue.rule == "unused_import")
+        .map(|issue| source.get(issue.primary.start..issue.primary.end))
+        .collect();
+    assert_eq!(
+        unused,
+        [Some("use pkg/unrelated as Ignored")],
+        "{:?}",
+        report.lint.diagnostics
+    );
+}
+
+#[test]
 fn static_data_pattern_guard_retains_its_private_helper() {
     let source = r#"meta fn positive(value: int) -> bool { value > 0 }
 meta fn choose(value: int) -> quote<int> {

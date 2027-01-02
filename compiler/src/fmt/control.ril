@@ -14,6 +14,7 @@ use pkg/ast/nodes::(
     LoopInit,
     LoopSpec,
     MatchArm,
+    MacroPosition,
     Obligations,
     Parameter,
     RecurArg,
@@ -24,6 +25,7 @@ use pkg/fmt/context::(Fmt, SpannedDoc)
 use pkg/fmt/decl
 use pkg/fmt/docs
 use pkg/fmt/docs::(DocId)
+use pkg/fmt/expansion
 use pkg/fmt/fmt_expr
 use pkg/fmt/pat
 use pkg/fmt/stmt
@@ -341,9 +343,9 @@ fn match_arm_span(arm: MatchArm) @Fmt -> Span {
 }
 
 fn print_match_arms_block(arms: []MatchArm, open_start: int, block_end: int) @Fmt -> DocId {
-    Context::braced_block(
-        open_start,
-        block_end,
+    Expansion::braced(
+        MacroPosition::MatchArms,
+        (open_start, block_end),
         arms,
         match_arm_span,
         \arm, _ -> print_match_arm(arm),

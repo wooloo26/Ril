@@ -509,3 +509,38 @@ pub fn wildcard_arm_start(ti: TokenIndex, body_start: int) @no(gc) -> int {
     }
     body_start
 }
+
+-- Locate the last expression in a macro block, excluding its outer
+-- delimiters and trailing separators. Retain any grouped pipeline target.
+pkg fn macro_tail(ti: TokenIndex, outer: Span, from: int, end: int) -> ?Span {
+    let first = first_at_or_after(ti, from)
+    let after = first_at_or_after(ti, end)
+    var start: ?int = None
+    var limit = from
+    per first..len(ti._.code_tokens) as index {
+        if index + 1 >= after { leave }
+        let token = ti._.code_tokens[index]
+        if token._.kind != Kind::Semi {
+            if start == None { start = Some(token._.span._.start) }
+            limit = token._.span._.end
+        }
+    }
+    if let Some(begin) = start { Some(Spans::make_span(outer._.file, begin, limit)) } else { None }
+}
+
+-- Moving margins is safe only across token boundaries. Domain macros
+-- and multiline literals may observe spaces at the start of a line.
+pkg fn can_indent_template(ti: TokenIndex, source: SourceFile, group: Span) -> bool {
+    let first = first_at_or_after(ti, group._.start)
+    if kind(ti, first) != Some(Kind::LeftBrace) || !has_newline_in_span(source, group) {
+        return false
+    }
+    per first..len(ti._.code_tokens) as index {
+        let token = ti._.code_tokens[index]
+        if token._.span._.start >= group._.end { leave }
+        if token._.kind == Kind::Keyword(Kw::Macro) || has_newline_in_span(source, token._.span) {
+            return false
+        }
+    }
+    true
+}

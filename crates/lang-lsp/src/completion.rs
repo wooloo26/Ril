@@ -61,6 +61,7 @@ const KEYWORDS: &[(&str, &str)] = &[
     ("quote[]", "quote[${1:fragment}]$0"),
     ("quote<>", "quote<${1:T}>$0"),
     ("macro", "macro(${1:name}($0))"),
+    ("macro {}", "macro {\n    $0\n}"),
     ("eff", "eff ${1:Name} {\n    fn ${2:op}(${3}) -> ${4:()}\n}"),
     ("eff(sub)", "eff(sub) ${1:Name}"),
     ("eff(pkg)", "eff(pkg) ${1:Name}"),

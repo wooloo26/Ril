@@ -3,7 +3,7 @@
 
 -- Parse Ril signatures and arguments. A macro's domain text stays in the
 -- source file until the consumer interprets the balanced group.
-use pkg/ast/ids::(ExprId, Mode, TypeId)
+use pkg/ast/ids::(ExprId, Mode, StmtId, TypeId, Visibility)
 use pkg/ast/nodes::(
     Argument,
     Expr,
@@ -20,16 +20,21 @@ use pkg/ast/nodes::(
     MacroParameterType,
     MacroPosition,
     Path,
+    Stmt,
+    StmtKind,
     TypeNode,
 )
 use pkg/diag
 use pkg/diag::(Code, Diagnostic)
+use pkg/parser/control
 use pkg/parser/decl
 use pkg/parser/eff_ffi_import
+use pkg/parser/lookahead
 use pkg/parser/parse_expr
 use pkg/parser/parse_path
+use pkg/parser/parse_stmt
 use pkg/parser/state
-use pkg/parser/state::(Angle, Layout, Parser)
+use pkg/parser/state::(Angle, DeclContext, Layout, Parser)
 use pkg/parser/ty
 use pkg/spans::Span
 use pkg/token
@@ -354,9 +359,7 @@ fn argument() @Parser -> !<MacroArgument, Diagnostic> {
     Ok(MacroArgument.{ quote_span, argument: Argument.{ name, ..parsed } })
 }
 
-fn call() @Parser -> !<MacroExpression, Diagnostic> {
-    ^State::open_delim("(", ")", Layout::List)
-    State::skip_lines()
+fn call(prefix: ?[]StmtId) @Parser -> !<MacroExpression, Diagnostic> {
     let path = ^ParsePath::parse_path(Angle::TypeAngle, false)
     State::skip_lines()
     let explicit_arguments = State::at_kind(Kind::LeftParen)
@@ -371,20 +374,140 @@ fn call() @Parser -> !<MacroExpression, Diagnostic> {
     if !explicit_arguments && body == None {
         return Err(State::unexpected("a macro call needs arguments or a domain body"))
     }
-    State::skip_lines()
-    ^State::close_delim(")")
-    Ok(MacroExpression::Call(path, arguments, body))
+    Ok(MacroExpression::Call(path, arguments, body, prefix))
+}
+
+-- Ordinary pipelines keep quote(...) as a token group. At an expansion
+-- boundary decode that group with the same rules as a direct argument.
+fn piped_argument(input: Argument) @Parser -> !<MacroArgument, Diagnostic> {
+    let node = Parser::expr(input.value)
+    let plain = MacroArgument.{ quote_span: None, argument: input }
+    if Parser::is_grouped(input.value) { return Ok(plain) }
+    let Expr::Macro(MacroExpression::Template(_)) = node._.value else { return Ok(plain) }
+    let tokens = Parser::tokens()
+    let at = loop 0..len(tokens) as lo..hi {
+        let middle = lo + (hi - lo) / 2
+        if tokens[middle]._.span._.start < node._.span._.start {
+            recur((middle + 1)..hi)
+        }
+        recur(lo..middle)
+    } else {
+        lo
+    }
+    if !State::is_token_kind_at(at, Kind::Keyword(Kw::Quote)) { return Ok(plain) }
+    if let Some(mode) = input.mode_span {
+        return Err(Diag::error(Code::E0120, mode, "invalid macro argument modifier"))
+    }
+    let saved = Parser::pos()
+    let last = Parser::last()
+    defer Parser::set_pos(saved)
+    defer Parser::set_last(last)
+    Parser::set_pos(at)
+    if State::next_text() == "{{" {
+        let keyword = State::bump_span()
+        let value = ^Control::parse_block()
+        return Ok(MacroArgument.{
+            quote_span: Some(keyword),
+            argument: Argument.{ value, ..input },
+        })
+    }
+    let parsed = ^argument()
+    Ok(MacroArgument.{
+        quote_span: parsed.quote_span,
+        argument: Argument.{ value: parsed.argument.value, ..input },
+    })
+}
+
+fn piped_call(tail: ExprId, prefix: []StmtId) @Parser -> new !<?MacroExpression, Diagnostic> {
+    let Expr::Pipeline(first, pipe, mode, mode_span, target, propagate) = Parser::expr(
+        tail
+    )._.value else { return Ok(None) }
+    if propagate != None {
+        return Err(Diag::error(Code::E0120, pipe, "a macro target cannot propagate"))
+    }
+    let (callee, rest) = match Parser::expr(target)._.value {
+        Expr::Call(callee, arguments) -> (callee, arguments)
+        _ -> (target, [])
+    }
+    let Expr::PathExpr(path) = Parser::expr(callee)._.value else { return Ok(None) }
+    let input = Argument.{ name: None, mode, mode_span, pipe_span: Some(pipe), value: first }
+    let mut arguments = [^piped_argument(input)]
+    per rest as item {
+        Array::push(mut arguments, ^piped_argument(item))
+    }
+    Ok(Some(MacroExpression::Call(path, arguments, None, Some(prefix))))
+}
+
+fn block() @Parser -> !<MacroExpression, Diagnostic> {
+    let opening = ^State::open_delim("{{", "}}", Layout::Block)
+    State::separators()
+    let prefix = {
+        let mut statements: []StmtId = []
+        loop @diverge {
+            if State::is_text("let") {
+                let binding = ^ParseStmt::parse_statement_nested(DeclContext::Block)
+                Array::push(mut statements, binding)
+                if !State::separators() && !State::is_text("}}") {
+                    return Err(State::unexpected(
+                        "expected a newline or semicolon after the binding"
+                    ))
+                }
+                recur()
+            }
+        }
+        statements
+    }
+    -- A named invocation may own opaque domain syntax. Commit only when the
+    -- call is the entire tail, otherwise read a single ordinary expression.
+    if let Kind::Ident(_) = State::current()._.kind {
+        let checkpoint = State::checkpoint()
+        if let Ok(invocation) = call(Some(prefix)) {
+            State::separators()
+            if State::is_text("}}") {
+                State::commit(checkpoint)
+                ^State::close_delim("}}")
+                return Ok(invocation)
+            }
+        }
+        State::rollback(checkpoint)
+    }
+    if State::is_text("}}") {
+        return Err(State::unexpected("expected a final macro call or fragment"))
+    }
+    let tail = ^ParseExpr::parse_expr()
+    State::separators()
+    if !State::is_text("}}") {
+        return Err(State::unexpected("expected one final macro call or fragment"))
+    }
+    ^State::close_delim("}}")
+    if let Some(invocation) = ^piped_call(tail, prefix) {
+        return Ok(invocation)
+    }
+    let statement = Parser::add_stmt(
+        Parser::expr(tail)._.span,
+        Stmt.{ visibility: Visibility::Private, attrs: [], kind: StmtKind::ExprStmt(tail) },
+    )
+    let statements = {
+        let mut result = prefix[..]
+        Array::push(mut result, statement)
+        result
+    }
+    Ok(MacroExpression::Block(Parser::add_expr(
+        State::join_last(opening),
+        Expr::Block(statements, []),
+    )))
 }
 
 pkg fn pattern_ahead() @Parser -> bool {
-    if State::next_text() != "(" {
-        return false
-    }
+    if !Lookahead::is_macro_invocation() { return false }
+    let braced = State::next_text() == "{{"
+    let closing = if braced { Kind::RightBrace } else { Kind::RightParen }
     let tokens = Parser::tokens()
     per Parser::pos() + 1..len(tokens) as index, 0 as depth {
         match tokens[index]._.kind {
-            Kind::LeftParen -> depth + 1
-            Kind::RightParen -> {
+            Kind::LeftParen if !braced -> depth + 1
+            Kind::LeftBrace | Kind::DotLeftBrace if braced -> depth + 1
+            kind if kind == closing -> {
                 if depth == 1 {
                     let next = index + 1
                     return State::is_token_kind_at(next, Kind::Pipe) ||
@@ -401,7 +524,7 @@ pkg fn pattern_ahead() @Parser -> bool {
 }
 
 pkg fn insertion(position: MacroPosition, opening: Span, index: Nat) @Parser -> !<(), Diagnostic> {
-    if State::next_text() != "(" {
+    if !Lookahead::is_macro_invocation() {
         return Err(State::unexpected("expected a macro invocation in this list"))
     }
     let invocation = ^expression()
@@ -412,10 +535,18 @@ pkg fn insertion(position: MacroPosition, opening: Span, index: Nat) @Parser -> 
 pkg fn expression() @Parser -> !<ExprId, Diagnostic> {
     let start = State::cur_span()
     if State::eat_text("macro") {
-        if !State::at_kind(Kind::LeftParen) {
-            return Err(State::unexpected("expected a macro invocation"))
+        let invocation = match State::current()._.kind {
+            Kind::LeftParen -> {
+                ^State::open_delim("(", ")", Layout::List)
+                State::skip_lines()
+                let result = ^call(None)
+                State::skip_lines()
+                ^State::close_delim(")")
+                result
+            }
+            Kind::LeftBrace -> ^block()
+            _ -> return Err(State::unexpected("expected a macro invocation"))
         }
-        let invocation = ^call()
         return Ok(Parser::add_expr(State::join_last(start), Expr::Macro(invocation)))
     }
     ^State::require_text("quote")

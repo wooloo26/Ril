@@ -11,6 +11,7 @@ use pkg/ast/nodes::(
     Argument,
     Expr,
     InTarget,
+    MacroExpression,
     MacroPosition,
     Member,
     Path,
@@ -25,6 +26,7 @@ use pkg/fmt/control
 use pkg/fmt/control::(MatchSpec)
 use pkg/fmt/docs
 use pkg/fmt/docs::(DocId)
+use pkg/fmt/expansion
 use pkg/fmt/pat
 use pkg/fmt/tokens
 use pkg/fmt/ty
@@ -55,12 +57,10 @@ pkg fn print_expr(id: ExprId) @Fmt -> DocId {
     let spanned = Arena::expr(Fmt::ast(), id)
     let sp = spanned._.span
     let expr = spanned._.value
-    if let Expr::Record(..) = expr &&
-        Arena::has_macro_insertion(Fmt::ast(), sp, MacroPosition::RecordValues) {
+    if let Expr::Record(..) = expr && Expansion::preserve_list(sp, MacroPosition::RecordValues) {
         return Context::macro_syntax(sp)
     }
-    if let Expr::MatchExpr(..) = expr &&
-        Arena::has_macro_insertion(Fmt::ast(), sp, MacroPosition::MatchArms) {
+    if let Expr::MatchExpr(..) = expr && Expansion::preserve_list(sp, MacroPosition::MatchArms) {
         return Context::macro_syntax(sp)
     }
     let self_is_parens = match expr {
@@ -70,6 +70,10 @@ pkg fn print_expr(id: ExprId) @Fmt -> DocId {
     let pdepth = Tokens::paren_depth(Fmt::tokens(), sp, self_is_parens)
 
     let doc = match expr {
+        Expr::Macro(MacroExpression::Block(block)) ->
+            Context::concat([Context::text("macro "), Control::print_block(block, false)])
+        Expr::Macro(MacroExpression::Call(path, arguments, body, Some(prefix))) ->
+            Expansion::print_call(prefix, path, arguments, body, sp)
         Expr::Macro(_) -> return Context::macro_syntax(sp)
         Expr::PathExpr(path) -> Ty::print_path(path)
         Expr::Unit -> Context::text("()")
@@ -199,7 +203,7 @@ pkg fn print_expr(id: ExprId) @Fmt -> DocId {
             Context::concat(ref parts)
         }
         Expr::TupleExpr(items) -> {
-            if len(items) == 1 { return Context::macro_syntax(sp) }
+            if len(items) == 1 { return Expansion::single_tuple(items[0], sp) }
             let docs = print_expr_items(items)
             Context::delimited_list("(", ")", docs, (sp._.start, sp._.end))
         }
@@ -544,7 +548,15 @@ fn print_record_expr(
         None -> Docs::EMPTY
     }
     let mut items: []SpannedDoc = []
-    per fields as f {
+    per Expansion::members(MacroPosition::RecordValues, search_start, sp._.end, fields) as entry {
+        let f = match entry {
+            Expansion::Member::Inserted(id) -> {
+                let span = Arena::expr(Fmt::ast(), id)._.span
+                Array::push(mut items, SpannedDoc::(.{ span, doc: print_expr(id) }))
+                onward
+            }
+            Expansion::Member::Written(field) -> field
+        }
         var fsp = f.name._.span
         if let Some(ksp) = f.storage._.keyword_span {
             fsp = Spans::join(ksp, fsp)

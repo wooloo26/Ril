@@ -27,7 +27,7 @@ pkg fn print_pattern(id: PatternId) @Fmt -> DocId {
     let pdepth = Tokens::paren_depth(Fmt::tokens(), sp, self_is_parens)
 
     let doc = match pat {
-        Pattern::Macro(_) -> return Context::macro_syntax(sp)
+        Pattern::Macro(id) -> FmtExpr::print_expr(id)
         Pattern::Wildcard -> Context::text("_")
         Pattern::Unit -> Context::text("()")
         Pattern::Binding(storage, name) -> {

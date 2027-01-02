@@ -174,6 +174,7 @@ impl Evaluator<'_> {
         environment: &Environment,
         context: usize,
         output: &mut Vec<Piece>,
+        shadowed: &std::collections::BTreeSet<Span>,
     ) -> Result<()> {
         let mut previous = None;
         while let Some((node, rest)) = input.split_first() {
@@ -253,13 +254,14 @@ impl Evaluator<'_> {
             match node {
                 TokenTree::Group(group) => {
                     output.push(Piece::Source(group.open, context));
-                    self.render(&group.content, environment, context, output)?;
+                    self.render(&group.content, environment, context, output, shadowed)?;
                     output.push(Piece::Source(group.close, context));
                     previous = Some(group.close.kind);
                 }
                 TokenTree::Token(token) => {
                     let name = token.text(self.file.source());
                     if matches!(token.kind, Kind::Ident(_))
+                        && !shadowed.contains(&token.span)
                         && !matches!(previous, Some(Kind::Dot | Kind::ColonColon))
                         && !matches!(rest.first(), Some(TokenTree::Token(next)) if next.kind == Kind::Colon)
                         && let Some(value) = environment.get(name)
@@ -294,6 +296,61 @@ impl Evaluator<'_> {
             context,
             ..self.generated
         }
+    }
+
+    pub(super) fn write_data(
+        &mut self,
+        writer: &mut Writer,
+        token: Token,
+        origin: Origin,
+        value: &Value,
+    ) -> Result<()> {
+        self.spend(token.span, 1)?;
+        match value {
+            Value::Sequence(items) | Value::Tuple(items) => {
+                let tuple = matches!(value, Value::Tuple(_));
+                if tuple {
+                    writer.punctuation(Kind::LParen, origin);
+                } else {
+                    writer.push(Kind::LBracket, "[", false, origin);
+                }
+                for (i, item) in items.iter().enumerate() {
+                    if i != 0 {
+                        writer.punctuation(Kind::Comma, origin);
+                    }
+                    self.write_data(writer, token, origin, item)?;
+                }
+                if tuple {
+                    writer.punctuation(Kind::RParen, origin);
+                } else {
+                    writer.push(Kind::RBracket, "]", true, origin);
+                }
+            }
+            Value::Record(fields) => {
+                writer.push(Kind::DotLBrace, ".{", false, origin);
+                for (name, item) in fields.iter() {
+                    writer.binding(name, origin);
+                    writer.punctuation(Kind::Colon, origin);
+                    self.write_data(writer, token, origin, item)?;
+                    writer.punctuation(Kind::Comma, origin);
+                }
+                writer.punctuation(Kind::RBrace, origin);
+            }
+            _ => {
+                let mut pieces = Vec::new();
+                self.literal(value, token, origin.context, &mut pieces)?;
+                for piece in pieces {
+                    match piece {
+                        Piece::Source(token, _) => writer.copy(self.file, token),
+                        Piece::Inserted(kind, spelling, _, _) => {
+                            writer.push(kind, &spelling, false, origin);
+                        }
+                        Piece::Nested(index) => self.write(writer, index)?,
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     fn literal(

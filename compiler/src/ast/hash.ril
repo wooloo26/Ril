@@ -1003,8 +1003,12 @@ mut fn hash_expr(via ast: Ast, mut h: Hasher, id: ExprId) -> () {
         Expr::Macro(expression) -> {
             mix(mut h, 43)
             match expression {
-                MacroExpression::Call(path, arguments, body) -> {
+                MacroExpression::Call(path, arguments, body, prefix) -> {
                     mix(mut h, 0)
+                    if let Some(statements) = prefix {
+                        mix(mut h, 4)
+                        hash_stmts(ast, mut h, statements)
+                    }
                     hash_path(ast, mut h, path)
                     mix(mut h, len(arguments))
                     per arguments as input {
@@ -1016,6 +1020,10 @@ mut fn hash_expr(via ast: Ast, mut h: Hasher, id: ExprId) -> () {
                     }
                     mix_bool(mut h, body != None)
                     if let Some(span) = body { mix_span(mut h, span) }
+                }
+                MacroExpression::Block(block) -> {
+                    mix(mut h, 4)
+                    hash_expr(ast, mut h, block)
                 }
                 MacroExpression::FunctionBody(path, body) -> {
                     mix(mut h, 1)

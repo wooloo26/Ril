@@ -613,6 +613,9 @@ impl Walk<'_> {
                 }
             }
             Expr::Macro(call) if self.program.file(node.span.file).probing_template_inputs() => {
+                if let Some(locals) = self.static_blocks.remove(&node.span) {
+                    self.block(&locals, &[]);
+                }
                 if let lang_syntax::macro_syntax::MacroExpression::Call(call) = call.as_ref() {
                     for input in &call.arguments {
                         self.expr(input.argument.value);

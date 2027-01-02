@@ -164,6 +164,35 @@ pub fn after() -> int { answer() }
 }
 
 #[test]
+fn macro_blocks_document_public_output_but_keep_static_locals_private() -> Result<(), String> {
+    let directory = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let entry = directory.path().join("generated.ril");
+    fs::write(
+        &entry,
+        r#"pub meta fn publish(name: str) -> Macro::Declarations {
+    let id = Macro::identifier(name)
+    quote { pub fn quote[id]() -> int { 42 } }
+}
+pub macro {
+    let local_name = "answer"
+    publish(local_name)
+}
+"#,
+    )
+    .map_err(|e| e.to_string())?;
+    let report = build_path_doc(&Compiler::default(), &entry, &DocQuery::default())?;
+    let items = &report.modules.first().ok_or("missing module")?.items;
+    assert!(
+        items
+            .iter()
+            .any(|item| item.name == "answer" && item.kind == "fn"),
+        "{report:?}"
+    );
+    assert!(!report.to_text(false, true).contains("local_name"));
+    Ok(())
+}
+
+#[test]
 fn body_only_expansion_does_not_shift_filtered_documentation() -> Result<(), String> {
     let directory = tempfile::tempdir().map_err(|error| error.to_string())?;
     let entry = directory.path().join("simple.ril");

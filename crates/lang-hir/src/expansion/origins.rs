@@ -223,7 +223,7 @@ impl File {
 }
 
 impl Program {
-    pub(crate) fn template_scope(&self, source: Span) -> Option<ScopeId> {
+    pub fn template_scope(&self, source: Span) -> Option<ScopeId> {
         let root = self.roots.get(&source.file.0)?;
         let file = self.file(source.file);
         let scope = self

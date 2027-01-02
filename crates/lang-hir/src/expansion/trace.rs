@@ -111,6 +111,21 @@ impl MacroExpansion {
         }
     }
 
+    pub(super) fn block(file: &File, span: Span, context: usize) -> Self {
+        let keyword = file
+            .tokens_in(span)
+            .iter()
+            .find(|t| t.kind == lang_syntax::lexer::Kind::Keyword(lang_syntax::lexer::Kw::Macro))
+            .map_or(span, |t| t.span);
+        let path = Path {
+            segments: Vec::new(),
+            span: keyword,
+        };
+        let mut block = Self::new(file, &path, span, None, Vec::new(), context);
+        block.path = "macro".into();
+        block
+    }
+
     pub(super) fn call(file: &File, site: &CallSite<'_>, context: usize) -> Self {
         let call = site.call;
         let definition = site.definition;

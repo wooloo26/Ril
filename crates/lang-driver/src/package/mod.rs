@@ -608,6 +608,15 @@ pub macro(example) fn second(value: int) -> int {
     use another/missing
     Meta::embed_bytes("unused")
 }
+pub fn third() -> int {
+    macro {
+        let payload = Meta::embed_bytes("assets/block.bin")
+        example(payload, quote(Meta::embed_text("ignored"))) {
+            use ignored/missing
+            Meta::embed_text("raw")
+        }
+    }
+}
 use pkg/afterwards
 "##,
         )
@@ -618,7 +627,8 @@ use pkg/afterwards
             [
                 "assets/helper.txt",
                 "assets/template.txt",
-                "assets/input.bin"
+                "assets/input.bin",
+                "assets/block.bin"
             ]
         );
         assert_eq!(

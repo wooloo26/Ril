@@ -777,7 +777,7 @@ pub(crate) fn signature_help(state: &mut LspState, params: &Value) -> Option<Val
             .iter()
             .map(|parameter| json!({"label":parameter.name.value}))
             .collect::<Vec<_>>();
-        let active = active_commas.min(parameters.len().saturating_sub(1));
+        let active = active_param.min(parameters.len().saturating_sub(1));
         return Some(json!({
             "signatures":[{"label":label,"parameters":parameters,"activeParameter":active}],
             "activeSignature":0,"activeParameter":active

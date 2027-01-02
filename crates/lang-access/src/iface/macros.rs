@@ -8,7 +8,7 @@ use lang_hir::File;
 use lang_source::span::Span;
 use lang_syntax::{
     lexer::{Kind, Kw},
-    macro_syntax::MacroExpression,
+    macro_syntax::{MacroExpression, MacroPosition},
     syntax::{Expr, ExprId, StmtId, StmtKind, TypeDefinition, Visibility},
 };
 use lang_ty::TypedProgram;
@@ -62,24 +62,43 @@ pub(super) fn preserve_static_calls(
         return retained;
     }
     let ast = &file.original().ast;
-    let positions = ast
+    let mut positions = ast
         .macro_insertions()
         .iter()
         .map(|site| (ast.expr(site.expression).span, site.position))
         .collect::<BTreeMap<_, _>>();
-    let calls = ast.expressions().filter_map(|node| {
-        matches!(&node.value, Expr::Macro(value) if matches!(value.as_ref(), MacroExpression::Call(_)))
+    // Module invocations are statements, not list insertions. Publish their
+    // generated declarations with the visibility checked at the call site.
+    let modules = ast.statements().filter_map(|node| match &node.value.kind {
+        StmtKind::Sub { items, .. } => Some(items),
+        _ => None,
+    });
+    for &id in ast.items.iter().chain(modules.flatten()) {
+        if let StmtKind::Expr(id) = ast.stmt(id).value.kind
+            && matches!(ast.expr(id).value, Expr::Macro(_))
+        {
+            positions.insert(ast.expr(id).span, MacroPosition::Declarations);
+        }
+    }
+    let calls = ast
+        .expressions()
+        .filter_map(|node| {
+            let Expr::Macro(invocation) = &node.value else {
+                return None;
+            };
+            matches!(
+                invocation.as_ref(),
+                MacroExpression::Call(_) | MacroExpression::Block(_)
+            )
             .then_some(node.span)
-    }).collect::<std::collections::BTreeSet<_>>();
+        })
+        .collect::<std::collections::BTreeSet<_>>();
     for (site, expanded) in ranges {
         if !calls.contains(&site) {
             continue;
         }
         if let Some(position) = positions.get(&site)
-            && !matches!(
-                position,
-                lang_syntax::macro_syntax::MacroPosition::MatchArms
-            )
+            && !matches!(position, MacroPosition::MatchArms)
             && !ast.statements().any(|statement| {
                 statement.span.start <= site.start
                     && site.end <= statement.span.end

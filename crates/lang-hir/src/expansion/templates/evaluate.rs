@@ -166,6 +166,48 @@ impl<'a> Evaluator<'a> {
         Ok(value)
     }
 
+    pub(super) fn bind_locals(
+        &mut self,
+        tree: &Arc<Ast>,
+        statements: &[lang_syntax::syntax::StmtId],
+        local: &mut Environment,
+        context: usize,
+    ) -> Result<()> {
+        let mut bound = std::collections::BTreeSet::new();
+        for &statement in statements {
+            let statement = tree.stmt(statement);
+            let StmtKind::Binding(binding) = &statement.value.kind else {
+                return Err(error(statement.span, "expected a template binding"));
+            };
+            if !binding.storage.is_plain() || binding.fallback.is_some() {
+                return Err(error(
+                    statement.span,
+                    "expected an immutable template binding",
+                ));
+            }
+            let initializer = binding
+                .value
+                .ok_or_else(|| error(statement.span, "expected a static initializer"))?;
+            let mut value = self.operand(tree, initializer, local, context)?;
+            if let Some(annotation) = binding.ty {
+                value = self.annotated(tree, annotation, value)?;
+            }
+            let mut introduced = Environment::new();
+            bind(tree, binding.pattern, value, &mut introduced)?;
+            for (name, value) in introduced {
+                if !bound.insert(name.clone()) {
+                    return Err(Diagnostic::error(
+                        Code::E0203,
+                        tree.pattern(binding.pattern).span,
+                        format!("duplicate static binding '{name}'"),
+                    ));
+                }
+                local.insert(name, value);
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn evaluate(
         &mut self,
         tree: &Arc<Ast>,
@@ -186,28 +228,7 @@ impl<'a> Evaluator<'a> {
                     return Err(unsupported());
                 };
                 let mut local = environment.clone();
-                for &statement in before {
-                    let statement = tree.stmt(statement);
-                    let StmtKind::Binding(binding) = &statement.value.kind else {
-                        return Err(error(statement.span, "expected a template binding"));
-                    };
-                    if !binding.storage.is_plain() || binding.fallback.is_some() {
-                        return Err(error(
-                            statement.span,
-                            "expected an immutable template binding",
-                        ));
-                    }
-                    let mut value = self.operand(
-                        tree,
-                        binding.value.ok_or_else(unsupported)?,
-                        &local,
-                        context,
-                    )?;
-                    if let Some(annotation) = binding.ty {
-                        value = self.annotated(tree, annotation, value)?;
-                    }
-                    bind(tree, binding.pattern, value, &mut local)?;
-                }
+                self.bind_locals(tree, before, &mut local, context)?;
                 let StmtKind::Expr(tail) = tree.stmt(last).value.kind else {
                     return Err(unsupported());
                 };
@@ -462,7 +483,7 @@ impl<'a> Evaluator<'a> {
                 }))
             }
             Expr::Match { value, arms, .. } => {
-                let subject = self.evaluate(tree, *value, environment, context)?;
+                let subject = self.operand(tree, *value, environment, context)?;
                 self.select(tree, subject, arms, environment, context, span)
             }
             Expr::If {
