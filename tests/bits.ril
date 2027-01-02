@@ -236,22 +236,29 @@ fn main() -> () {
 -- @file pkg/mask.ril
 pub quote fn mask(input: int) -> int { input }
 
--- @case strict_runs_can_be_recovered_by_custom_planners compile-pass
-use std/bit_layout
+-- @case layouts_and_macros_share_the_same_token_type compile-pass
+use std/macro
 use std/bit_layout::Token
 meta {
-    let positions = BitLayout::individual_inputs([Token::Inputs(3, 6), Token::Input(2)])
-    Meta::assert(positions == [Token::Input(3), Token::Input(4), Token::Input(5), Token::Input(2)])
+    let positions: []Macro::Token = [Token::Input(3), Token::Input(4), Token::Input(5)]
+    Meta::assert(Macro::input_run(positions) == Some(Macro::InputRun.{
+        first: 3, end: 6, separator: None,
+    }))
 }
 
 -- @case an_integer_planner_can_reduce_its_bound_inputs run-pass backend=both
 use std/bit_layout
+use std/macro
+use std/macro::Token
 
 pub meta fn combine(view: BitLayout::View) -> BitLayout::Computation {
-    Meta::assert(view.nodes == [BitLayout::Token::Word("xor"), BitLayout::Token::Inputs(0, 3)])
+    let [Token::Word("xor"), ..inputs] = view.nodes else { Meta::compile_error("expected xor") }
+    Meta::assert(inputs == [Token::Input(0), Token::Input(1), Token::Input(2)])
+    let Some(run) = Macro::input_run(inputs) else { Meta::compile_error("expected inputs") }
+    Meta::assert(run.separator == None)
     let operation = BitLayout::Operator::Xor
     BitLayout::Computation::Integer(
-        BitLayout::IntegerExpression::ReduceInputs(operation, 0, len(view.inputs)),
+        BitLayout::IntegerExpression::ReduceInputs(operation, run.first, run.end),
     )
 }
 
@@ -265,26 +272,36 @@ fn main() -> () {
 
 -- @case a_custom_planner_can_recover_repeated_separators run-pass backend=both
 use std/bit_layout
-use std/bit_layout::Token
+use std/macro
+use std/macro::Token
 
 pub meta fn inspect(view: BitLayout::View) -> BitLayout::Computation {
-    Meta::assert(view.nodes == [Token::SeparatedInputs("plus", 0, 3)])
-    Meta::assert(BitLayout::individual_inputs(view.nodes) == [
+    Meta::assert(view.nodes == [
         Token::Input(0),
         Token::Word("plus"),
         Token::Input(1),
         Token::Word("plus"),
         Token::Input(2),
     ])
+    let Some(run) = Macro::input_run(view.nodes) else { Meta::compile_error("expected inputs") }
+    Meta::assert(run.separator == Some("plus"))
     BitLayout::Computation::Integer(
-        BitLayout::IntegerExpression::ReduceInputs(BitLayout::Operator::Or, 0, 3),
+        BitLayout::IntegerExpression::ReduceInputs(BitLayout::Operator::Or, run.first, run.end),
     )
 }
 quote fn flags(site: Macro::Call) -> BitLayout::ComputedOutput<{ inspect(site.view) }> {
     quote[Macro::layout(inspect(site.view))]
 }
+mut fn next(mut trace: []int, value: int) -> int {
+    Array::push(mut trace, value)
+    value
+}
 fn main() -> () {
-    assert(macro(flags { {1} plus {2} plus {4} }) == 7)
+    let mut trace: []int = []
+    let value = macro(flags {
+        {next(mut trace, 1)} plus {next(mut trace, 2)} plus {next(mut trace, 4)}
+    })
+    assert(value == 7 && trace == [1, 2, 4])
 }
 
 -- @case a_reduction_cannot_reference_an_unbound_slot compile-fail E0301

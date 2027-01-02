@@ -587,7 +587,7 @@ impl Checker<'_> {
         }
         let val = self.evaluate_static(&meta_env, iterable)?;
         match val {
-            Value::Array(items) => Ok(items),
+            Value::Array(items) => Ok(items.into_vec()),
             Value::Str(text) => Ok(text.chars().map(|ch| Value::Str(ch.to_string())).collect()),
             Value::Map(entries) => Ok(entries
                 .into_iter()

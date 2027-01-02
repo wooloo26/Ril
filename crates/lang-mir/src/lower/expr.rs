@@ -1662,7 +1662,8 @@ impl<'a> Builder<'_, 'a> {
             }
             Value::Array(items)
                 if self.is_f64_array_ty(self.global.typed.types.get(&span))
-                    || (!items.is_empty() && items.iter().all(|v| matches!(v, Value::F64(_)))) =>
+                    || (!items.is_empty()
+                        && items.iter().all(|v| matches!(v.as_ref(), Value::F64(_)))) =>
             {
                 let op = if self.arena_depth > 0 {
                     RuntimeOp::ArenaF64ArrayNew
@@ -1670,8 +1671,8 @@ impl<'a> Builder<'_, 'a> {
                     RuntimeOp::F64ArrayNew
                 };
                 let array = self.runtime(op, Vec::new());
-                for item in items {
-                    let item = self.constant(item, span)?;
+                for item in items.iter() {
+                    let item = self.constant(&item, span)?;
                     let raw = self.instruction(Instruction::UnboxF64(item));
                     self.runtime(RuntimeOp::F64ArrayPush, vec![array, raw]);
                 }
@@ -1684,8 +1685,8 @@ impl<'a> Builder<'_, 'a> {
                     RuntimeOp::ArrayNew
                 };
                 let array = self.runtime(op, Vec::new());
-                for item in items {
-                    let item = self.constant(item, span)?;
+                for item in items.iter() {
+                    let item = self.constant(&item, span)?;
                     self.runtime(RuntimeOp::Append, vec![array, item]);
                 }
                 array

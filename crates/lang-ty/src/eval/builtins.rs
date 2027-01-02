@@ -30,7 +30,7 @@ pub(super) fn eval_text(intrinsic: Intrinsic, args: &[Value], span: Span) -> Opt
         (BytesFromArray, [Value::Array(items)]) => {
             let bytes = items
                 .iter()
-                .map(|value| match value {
+                .map(|value| match value.as_ref() {
                     Value::Int(value) => value.to_u8(),
                     _ => None,
                 })
@@ -41,7 +41,7 @@ pub(super) fn eval_text(intrinsic: Intrinsic, args: &[Value], span: Span) -> Opt
         (BytesFromU8, [Value::Array(items)]) => {
             let Some(bytes) = items
                 .iter()
-                .map(|value| match value {
+                .map(|value| match value.as_ref() {
                     Value::Int(value) => value.to_u8(),
                     _ => None,
                 })
@@ -76,7 +76,8 @@ pub(super) fn eval_text(intrinsic: Intrinsic, args: &[Value], span: Span) -> Opt
                     }
                 },
                 Value::Array(items) => {
-                    let Some(sub) = items.get(off..end) else {
+                    let values = items.as_values();
+                    let Some(sub) = values.get(off..end) else {
                         return Some(Err(defect(
                             span,
                             "static Bytes::from_slice range out of bounds",
@@ -160,7 +161,7 @@ pub(super) fn eval_text(intrinsic: Intrinsic, args: &[Value], span: Span) -> Opt
                 if i > 0 {
                     out.push_str(sep);
                 }
-                let Value::Str(part) = item else {
+                let Value::Str(part) = item.as_ref() else {
                     return Some(Err(defect(span, "static String::join requires []str")));
                 };
                 out.push_str(part);
@@ -188,8 +189,8 @@ pub(super) fn eval_text(intrinsic: Intrinsic, args: &[Value], span: Span) -> Opt
         )),
         (StringFromScalars, [Value::Array(items)]) => {
             let mut out = String::with_capacity(items.len());
-            for item in items {
-                let Value::Int(n) = item else {
+            for item in items.iter() {
+                let Value::Int(n) = item.as_ref() else {
                     return Some(Ok(none()));
                 };
                 let Some(ch) = n.to_u32().and_then(char::from_u32) else {
@@ -201,8 +202,8 @@ pub(super) fn eval_text(intrinsic: Intrinsic, args: &[Value], span: Span) -> Opt
         }
         (BytesConcatAll, [Value::Array(items)]) => {
             let mut out = Vec::new();
-            for item in items {
-                let Value::Bytes(part) = item else {
+            for item in items.iter() {
+                let Value::Bytes(part) = item.as_ref() else {
                     return Some(Err(defect(
                         span,
                         "static Bytes::concat_all requires []bytes",
@@ -864,7 +865,7 @@ impl Checker<'_> {
         use lang_hir::DefinitionKind;
 
         let collect_attrs =
-            |checker: &mut Self, local: &Env, exprs: Vec<ExprId>, attr_ty: &Ty| -> Vec<Value> {
+            |checker: &mut Self, local: &Env, exprs: Vec<ExprId>, attr_ty: &Ty| -> Value {
                 let expected = checker.normalize(attr_ty);
                 let mut out = Vec::new();
                 for e in exprs {
@@ -874,7 +875,7 @@ impl Checker<'_> {
                         out.push(v);
                     }
                 }
-                out
+                Value::Array(out.into())
             };
 
         match (intrinsic, args) {
@@ -889,28 +890,28 @@ impl Checker<'_> {
                 };
                 let def = self.hir.definition(adt.definition);
                 let Some(stmt) = def.stmt else {
-                    return Ok(Value::Array(Vec::new()));
+                    return Ok(Value::Array(Vec::new().into()));
                 };
                 let local = self.instantiate_adt(&adt);
                 let exprs = self.ast(local.ctx.file).stmt(stmt).value.attrs.clone();
-                Ok(Value::Array(collect_attrs(self, &local, exprs, attr_ty)))
+                Ok(collect_attrs(self, &local, exprs, attr_ty))
             }
             (Intrinsic::ReflectAttrs, [Value::Entity(entity), Value::Type(attr_ty)]) => {
                 match entity {
                     QuotedEntity::Def(def_id) => {
                         let def = self.hir.definition(*def_id);
                         let Some(stmt) = def.stmt else {
-                            return Ok(Value::Array(Vec::new()));
+                            return Ok(Value::Array(Vec::new().into()));
                         };
                         let file = def.name.span.file;
                         if file == lang_source::span::FileId::BUILTIN {
-                            return Ok(Value::Array(Vec::new()));
+                            return Ok(Value::Array(Vec::new().into()));
                         }
                         let local = Env::new(file, def.scope);
                         let exprs = self.ast(file).stmt(stmt).value.attrs.clone();
-                        Ok(Value::Array(collect_attrs(self, &local, exprs, attr_ty)))
+                        Ok(collect_attrs(self, &local, exprs, attr_ty))
                     }
-                    QuotedEntity::Module(_) => Ok(Value::Array(Vec::new())),
+                    QuotedEntity::Module(_) => Ok(Value::Array(Vec::new().into())),
                     QuotedEntity::Field(adt, key) => {
                         let def = self.hir.definition(adt.definition);
                         let Some(stmt) = def.stmt else {
@@ -969,7 +970,7 @@ impl Checker<'_> {
                                 ));
                             }
                         };
-                        Ok(Value::Array(collect_attrs(self, &local, exprs, attr_ty)))
+                        Ok(collect_attrs(self, &local, exprs, attr_ty))
                     }
                     QuotedEntity::Variant(adt, tag) => {
                         if !self.is_fully_accessible_in(adt, env.effective_scope()) {
@@ -988,7 +989,7 @@ impl Checker<'_> {
                                 "invalid metadata coordinate",
                             ));
                         };
-                        Ok(Value::Array(collect_attrs(self, &attr_env, exprs, attr_ty)))
+                        Ok(collect_attrs(self, &attr_env, exprs, attr_ty))
                     }
                 }
             }
@@ -1315,9 +1316,8 @@ impl Checker<'_> {
         fn contains_non_meta(value: &Value) -> bool {
             match value {
                 Value::Closure { .. } | Value::Type(_) => true,
-                Value::Tuple(items) | Value::Array(items) | Value::Tag(_, items) => {
-                    items.iter().any(contains_non_meta)
-                }
+                Value::Array(items) => items.iter().any(|item| contains_non_meta(&item)),
+                Value::Tuple(items) | Value::Tag(_, items) => items.iter().any(contains_non_meta),
                 Value::Record(fields) => fields.values().any(contains_non_meta),
                 Value::Map(entries) => entries
                     .iter()

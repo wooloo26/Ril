@@ -62,10 +62,12 @@ impl Place {
         for (index, key) in self.path.iter().enumerate() {
             value = match (value, key) {
                 (Value::Record(fields), Value::Str(name)) => fields.get_mut(name),
-                (
-                    Value::Array(items) | Value::Tuple(items) | Value::Tag(_, items),
-                    Value::Int(key),
-                ) => key.to_usize().and_then(|index| items.get_mut(index)),
+                (Value::Array(items), Value::Int(key)) => key
+                    .to_usize()
+                    .and_then(|index| items.make_mut().get_mut(index)),
+                (Value::Tuple(items) | Value::Tag(_, items), Value::Int(key)) => {
+                    key.to_usize().and_then(|index| items.get_mut(index))
+                }
                 (Value::Map(entries), key) => {
                     let existing = entries
                         .iter()
@@ -645,9 +647,7 @@ impl Checker<'_> {
                 end = exclusive;
             }
             return Ok(match base {
-                Value::Array(items) => items
-                    .get(start..end)
-                    .map(|slice| Value::Array(slice.to_vec())),
+                Value::Array(items) => items.slice(start..end).map(Value::Array),
                 Value::Bytes(bytes) => bytes
                     .get(start..end)
                     .map(|slice| Value::Bytes(slice.to_vec())),
@@ -659,9 +659,9 @@ impl Checker<'_> {
         }
         let index = self.evaluate(env, slots, index, fuel)?;
         Ok(match (base, index) {
-            (Value::Array(items), Value::Int(index)) => {
-                index.to_usize().and_then(|i| items.into_iter().nth(i))
-            }
+            (Value::Array(items), Value::Int(index)) => index
+                .to_usize()
+                .and_then(|i| items.get(i).map(std::borrow::Cow::into_owned)),
             (Value::Str(text), Value::Int(index)) => index
                 .to_usize()
                 .and_then(|i| text.chars().nth(i))

@@ -40,7 +40,7 @@ pub enum Value {
     Str(String),
     Bytes(Vec<u8>),
     Tuple(Vec<Self>),
-    Array(Vec<Self>),
+    Array(crate::StaticArray),
     Record(BTreeMap<String, Self>),
     Map(Vec<(Self, Self)>),
     Tag(String, Vec<Self>),
@@ -62,9 +62,10 @@ impl Value {
     pub fn contains_closure(&self) -> bool {
         match self {
             Self::Closure(_) => true,
-            Self::Tuple(items) | Self::Array(items) | Self::Tag(_, items) => {
-                items.iter().any(Self::contains_closure)
+            Self::Array(items) => {
+                items.token_view().is_none() && items.iter().any(|item| item.contains_closure())
             }
+            Self::Tuple(items) | Self::Tag(_, items) => items.iter().any(Self::contains_closure),
             Self::Record(fields) => fields.values().any(Self::contains_closure),
             Self::Map(entries) => entries
                 .iter()
@@ -136,7 +137,14 @@ pub fn render(value: &Value) -> String {
         Value::Str(value) => inspect_string(value),
         Value::Bytes(value) => inspect_bytes(value),
         Value::Tuple(values) => format!("({})", render_list(values)),
-        Value::Array(values) => format!("[{}]", render_list(values)),
+        Value::Array(values) => format!(
+            "[{}]",
+            values
+                .iter()
+                .map(|v| render(&v))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
         Value::Record(fields) => format!(
             ".{{ {} }}",
             fields
@@ -206,7 +214,7 @@ pub fn render_preview(value: &Value) -> String {
             "[{}]",
             values
                 .iter()
-                .map(render_preview)
+                .map(|v| render_preview(&v))
                 .collect::<Vec<_>>()
                 .join(", ")
         ),
@@ -270,7 +278,7 @@ pub fn render_shape(value: &Value) -> String {
             "[{}]",
             values
                 .iter()
-                .map(render_shape)
+                .map(|v| render_shape(&v))
                 .collect::<Vec<_>>()
                 .join(", ")
         ),
@@ -352,8 +360,20 @@ pub(super) fn ieee_equal(left: &Value, right: &Value) -> bool {
     match (left, right) {
         (Value::F32(left), Value::F32(right)) => f32::from_bits(*left) == f32::from_bits(*right),
         (Value::F64(left), Value::F64(right)) => f64::from_bits(*left) == f64::from_bits(*right),
-        (Value::Tuple(left) | Value::Array(left), Value::Tuple(right) | Value::Array(right)) => {
-            items_equal(left, right)
+        (Value::Tuple(left), Value::Tuple(right)) => items_equal(left, right),
+        (Value::Array(left), Value::Array(right)) => {
+            left.len() == right.len()
+                && left
+                    .iter()
+                    .zip(right.iter())
+                    .all(|(a, b)| ieee_equal(&a, &b))
+        }
+        (Value::Tuple(tuple), Value::Array(array)) | (Value::Array(array), Value::Tuple(tuple)) => {
+            tuple.len() == array.len()
+                && tuple
+                    .iter()
+                    .zip(array.iter())
+                    .all(|(a, b)| ieee_equal(a, &b))
         }
         (Value::Record(left), Value::Record(right)) => {
             left.len() == right.len()
@@ -448,6 +468,7 @@ pub(super) fn static_argument(value: Value) -> Value {
         Value::F32(bits) if f32::from_bits(bits).is_nan() => Value::F32(f32::NAN.to_bits()),
         Value::F64(bits) if f64::from_bits(bits).is_nan() => Value::F64(f64::NAN.to_bits()),
         Value::Tuple(items) => Value::Tuple(items.into_iter().map(static_argument).collect()),
+        Value::Array(items) if items.token_view().is_some() => Value::Array(items),
         Value::Array(items) => Value::Array(items.into_iter().map(static_argument).collect()),
         Value::Tag(tag, items) => Value::Tag(tag, items.into_iter().map(static_argument).collect()),
         Value::Record(fields) => Value::Record(

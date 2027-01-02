@@ -3610,8 +3610,8 @@ impl Checker<'_> {
                 }
                 Some(lang_hir::StdType::PlatformTargets) => {
                     if let Value::Array(items) = &val {
-                        for item in items {
-                            if let Value::Str(pattern) = item
+                        for item in items.iter() {
+                            if let Value::Str(pattern) = item.as_ref()
                                 && !lang_source::target::CompileTarget::is_known_target_pattern(
                                     pattern,
                                 )
@@ -3657,7 +3657,7 @@ impl Checker<'_> {
                         && !targets.is_empty()
                     {
                         let allowed = targets.iter().any(
-                            |t| matches!(t, Value::Tag(name, _) if name.as_str() == target_tag),
+                            |t| matches!(t.as_ref(), Value::Tag(name, _) if name.as_str() == target_tag),
                         );
                         if !allowed {
                             self.error(

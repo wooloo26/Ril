@@ -988,7 +988,9 @@ impl Checker<'_> {
             }
             Expr::Range { .. } => Err(nonstatic(span)),
             Expr::Tuple(items) => self.eval_list(env, slots, items, fuel).map(Value::Tuple),
-            Expr::Array(items) => self.eval_list(env, slots, items, fuel).map(Value::Array),
+            Expr::Array(items) => self
+                .eval_list(env, slots, items, fuel)
+                .map(|items| Value::Array(items.into())),
             Expr::ArrayComp {
                 mode,
                 pattern,
@@ -1017,7 +1019,7 @@ impl Checker<'_> {
                     slots.locals.retain(|k, _| outer_keys.contains(k));
                     out.push(res?);
                 }
-                Ok(Value::Array(out))
+                Ok(Value::Array(out.into()))
             }
             Expr::MapComp {
                 mode,
@@ -1239,7 +1241,7 @@ impl Checker<'_> {
         slots: &mut Frame,
         source: ExprId,
         fuel: &mut Budget,
-    ) -> Eval<Vec<Value>> {
+    ) -> Eval<crate::StaticArray> {
         let ast = self.ast(env.ctx.file);
         let source_span = ast.expr(source).span;
         if let Expr::Range {
@@ -1257,7 +1259,7 @@ impl Checker<'_> {
             let bonus = num_bigint::BigInt::from(i32::from(inclusive));
             let diff = &hi - &lo + bonus;
             if diff <= num_bigint::BigInt::from(0) {
-                return Ok(Vec::new());
+                return Ok(Vec::new().into());
             }
             let Some(count) = num_traits::ToPrimitive::to_usize(&diff) else {
                 return Err(Signal::Error(
@@ -1271,7 +1273,7 @@ impl Checker<'_> {
                 fuel.step(source_span)?;
                 out.push(Value::Int(&lo + num_bigint::BigInt::from(offset)));
             }
-            return Ok(out);
+            return Ok(out.into());
         }
         let is_set = self
             .types

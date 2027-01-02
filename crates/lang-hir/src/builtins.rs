@@ -233,6 +233,14 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
         ),
         prim("Meta", "assert", Static, None, Some(MetaAssert), NONE),
         prim(
+            "Macro",
+            "input_run",
+            Static,
+            None,
+            Some(MacroInputRun),
+            NONE,
+        ),
+        prim(
             "Platform",
             "target_os",
             Static,
@@ -2844,6 +2852,7 @@ mod tests {
             | Intrinsic::SumCases
             | Intrinsic::CompileError
             | Intrinsic::MetaAssert
+            | Intrinsic::MacroInputRun
             | Intrinsic::Panic
             | Intrinsic::Print
             | Intrinsic::Eprint

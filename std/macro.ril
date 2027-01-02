@@ -1,4 +1,4 @@
--- Static descriptions of template insertion positions.
+-- Static descriptions of template positions and grouped macro inputs.
 
 -- The kind of syntax accepted by an insertion position.
 pub type sum ShapeKind {
@@ -38,3 +38,22 @@ pub meta fn each<Element, Fragment |> Sequence>(
         }
     }
 }
+
+-- A logical token in a macro input group. Input indices refer to the
+-- current invocation's bound slots. Nested groups occupy one position.
+pub type sum Token {
+    Word(str)
+    Number(int)
+    Input(int)
+    Parentheses([]Token)
+    Brackets([]Token)
+}
+
+-- The half-open slot range first..end and the word between adjacent inputs.
+-- A separator of None means the inputs are adjacent in the token sequence.
+pub type InputRun = .{ first: int, end: int, separator: ?str }
+
+-- Recognizes a whole sequence of at least two consecutive nonnegative input
+-- indices, optionally separated by the same word at every step. Returns None
+-- for any other sequence. The result grants no access to the input values.
+pub meta fn input_run(nodes: []Token) -> ?InputRun

@@ -110,7 +110,7 @@ impl Plan {
             (Some(Node::Elements(item)), Value::Array(values)) => {
                 let parts = values
                     .iter()
-                    .map(|value| self.render_at(value, *item))
+                    .map(|value| self.render_at(&value, *item))
                     .collect::<Vec<_>>();
                 format!("[{}]", parts.join(", "))
             }

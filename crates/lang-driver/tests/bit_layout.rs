@@ -10,9 +10,7 @@ use lang_syntax::{
     parser::{self, FileKind},
     syntax::Expr,
 };
-use lang_ty::bit_layout::{
-    Computation, Expression, Input, Plan, Token, View, build_plan, plan_for_call,
-};
+use lang_ty::bit_layout::{Computation, Expression, Input, Plan, View, build_plan, plan_for_call};
 use lang_ty::tir::TirBinaryOp;
 use num_bigint::BigInt;
 
@@ -53,21 +51,19 @@ fn strict_slot_order_and_nested_operations_are_preserved() -> Result<(), String>
     let inputs = vec![byte(Some("first")), byte(None), byte(None)];
     let view = View::from_tokens(&source, inputs.clone(), &group.content)
         .map_err(|diagnostic| diagnostic.message)?;
+    use lang_ty::Value;
+    let token = |name: &str, value| Value::Tag(name.into(), vec![value]);
+    let word = |text: &str| token("Word", Value::Str(text.into()));
+    let input = |index: usize| token("Input", Value::Int(index.into()));
+    let number = |value: usize| token("Number", Value::Int(value.into()));
+    let group_tokens = |name: &str, tokens: Vec<Value>| token(name, Value::Array(tokens.into()));
     assert_eq!(
-        view.nodes,
+        view.nodes.into_vec(),
         vec![
-            Token::Parentheses(vec![
-                Token::Word("first".into()),
-                Token::Word("|".into()),
-                Token::Input(1)
-            ]),
-            Token::Brackets(vec![
-                Token::Number(4.into()),
-                Token::Word("..".into()),
-                Token::Number(12.into())
-            ]),
-            Token::Word("xor".into()),
-            Token::Input(2),
+            group_tokens("Parentheses", vec![word("first"), word("|"), input(1)]),
+            group_tokens("Brackets", vec![number(4), word(".."), number(12)]),
+            word("xor"),
+            input(2),
         ]
     );
     let plan = plan_for_call(

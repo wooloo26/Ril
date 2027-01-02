@@ -601,8 +601,8 @@ impl Checker<'_> {
             match value {
                 Value::Array(items) => {
                     let element = self.fresh();
-                    for item in items {
-                        let actual = self.template_data_type(environment, item, caller, budget)?;
+                    for item in items.iter() {
+                        let actual = self.template_data_type(environment, &item, caller, budget)?;
                         self.require(environment, caller, &actual, &element);
                     }
                     Ok(Ty::Array(Box::new(Member::plain(self.normalize(&element)))))
@@ -750,8 +750,14 @@ impl Checker<'_> {
                     if element.mode != MemberMode::PLAIN {
                         return Err(restricted());
                     }
-                    for item in items {
-                        self.check_static_data(program, item, &element.ty, caller, budget)?;
+                    if let Some(view) = items.token_view() {
+                        view.check(|item| {
+                            self.check_static_data(program, item, &element.ty, caller, budget)
+                        })?;
+                    } else {
+                        for item in items.iter() {
+                            self.check_static_data(program, &item, &element.ty, caller, budget)?;
+                        }
                     }
                 }
                 (Ty::Tuple(fields), Value::Tuple(items)) if fields.len() == items.len() => {

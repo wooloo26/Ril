@@ -1,0 +1,107 @@
+-- @suite macro_input_runs
+-- @default_stage access
+
+-- @prelude
+use std/macro
+use std/macro::Token
+
+-- @case input_runs_are_queries_over_ordinary_arrays compile-pass
+meta {
+    let first = Token::Input(7)
+    let second = Token::Input(8)
+    let third = Token::Input(9)
+    let by = Token::Word("by")
+    Meta::assert(Macro::input_run([first, second]) == Some(Macro::InputRun.{
+        first: 7, end: 9, separator: None,
+    }))
+    Meta::assert(Macro::input_run([first, by, second]) == Some(Macro::InputRun.{
+        first: 7, end: 9, separator: Some("by"),
+    }))
+    let joined = Array::concat([first, by, second], [by, third])
+    Meta::assert(Macro::input_run(joined) == Some(Macro::InputRun.{
+        first: 7, end: 10, separator: Some("by"),
+    }))
+}
+
+-- @case an_input_run_must_cover_the_whole_group compile-pass
+meta {
+    let first = Token::Input(0)
+    let second = Token::Input(1)
+    let third = Token::Input(2)
+    let by = Token::Word("by")
+    Meta::assert(Macro::input_run([]) == None)
+    Meta::assert(Macro::input_run([first]) == None)
+    Meta::assert(Macro::input_run([Token::Input(-1), first]) == None)
+    Meta::assert(Macro::input_run([second, first]) == None)
+    Meta::assert(Macro::input_run([first, first]) == None)
+    Meta::assert(Macro::input_run([first, by, third]) == None)
+    Meta::assert(Macro::input_run([first, by, second, Token::Word("to"), third]) == None)
+    Meta::assert(Macro::input_run([first, by, second, third]) == None)
+    Meta::assert(Macro::input_run([first, second, by, third]) == None)
+    Meta::assert(Macro::input_run([first, Token::Number(1), second]) == None)
+    Meta::assert(Macro::input_run([Token::Parentheses([first, second])]) == None)
+}
+
+-- @case slices_and_rest_patterns_use_logical_indices run-pass backend=both
+use std/bit_layout
+use std/test::assert
+
+pub meta fn collect(view: BitLayout::View) -> BitLayout::Computation {
+    let [Token::Word("begin"), ..nodes, Token::Word("finish")] = view.nodes else {
+        Meta::compile_error("expected a delimited group")
+    }
+    Meta::assert(Macro::input_run(view.nodes) == None)
+    let Some(run) = Macro::input_run(nodes) else { Meta::compile_error("expected inputs") }
+    Meta::assert(run == Macro::InputRun.{ first: 1, end: 5, separator: Some("join") })
+    if len(nodes) != 7 { Meta::compile_error("expected four slots and three separators") }
+    Meta::assert(nodes[3] == Token::Word("join"))
+    Meta::assert(nodes?[4] == Some(Token::Input(3)))
+    Meta::assert(nodes?[7] == None)
+    let [Token::Input(1), Token::Word("join"), ..middle, Token::Word("join"), Token::Input(4)] =
+        nodes else { Meta::compile_error("unexpected endpoints") }
+    Meta::assert(middle == nodes[2..5])
+    Meta::assert([Token::Input(2), Token::Word("join"), Token::Input(3)] == middle)
+    Meta::assert(Macro::input_run(nodes[2..=4]) == Some(Macro::InputRun.{
+        first: 2, end: 4, separator: Some("join"),
+    }))
+    Meta::assert(Macro::input_run(nodes[1..]) == None)
+    Meta::assert(Macro::input_run(nodes[..6]) == None)
+    let copied = [per nodes as token -> token]
+    Meta::assert(copied == nodes && Macro::input_run(copied) == Some(run))
+    let changed = derive(middle, draft) {
+        if len(ref draft) > 1 { draft[1] = Token::Word("other") }
+    }
+    Meta::assert(Macro::input_run(changed) == Some(Macro::InputRun.{
+        first: 2, end: 4, separator: Some("other"),
+    }))
+    Meta::assert(nodes[3] == Token::Word("join") && middle == nodes[2..5])
+    BitLayout::Computation::Integer(
+        BitLayout::IntegerExpression::ReduceInputs(BitLayout::Operator::Or, run.first, run.end),
+    )
+}
+
+quote fn union(site: Macro::Call) -> BitLayout::ComputedOutput<{ collect(site.view) }> {
+    quote[Macro::layout(collect(site.view))]
+}
+
+fn main() -> () {
+    let ignored = 128
+    assert(macro(union(ignored) { begin {1} join {2} join {4} join {8} finish }) == 15)
+}
+
+-- @case input_run_is_available_in_a_static_callback compile-pass
+meta fn describe(
+    nodes: []Token,
+    query: fn([]Token) -> ?Macro::InputRun,
+) -> ?Macro::InputRun {
+    query(nodes)
+}
+
+meta {
+    let large = 0x1_0000_0000_0000_0000
+    let tokens = [Token::Input(large), Token::Word("then"), Token::Input(large + 1)]
+    let run = describe(tokens, \items -> Macro::input_run(items))
+    Meta::assert(run == Some(Macro::InputRun.{
+        first: large, end: large + 2, separator: Some("then"),
+    }))
+}

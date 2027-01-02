@@ -86,6 +86,7 @@ pub enum Intrinsic {
     SumCases,
     CompileError,
     MetaAssert,
+    MacroInputRun,
     IsTag,
     All,
     Pre,

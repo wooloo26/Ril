@@ -739,6 +739,9 @@ mod tests {
 
     #[test]
     fn mounted_interfaces_preserve_public_submodules_and_aliases() -> Result<(), String> {
+        // Use the complete module so the fixture exercises its actual public
+        // macro while preserving the types imported by other library modules.
+        let macros = crate::stdlib_source("macro").ok_or("missing std/macro")?;
         let (program, diagnostics) = build(&[
             (
                 "pkg/root.ril",
@@ -752,10 +755,7 @@ mod tests {
                 "pkg/facade.ril",
                 "pub use protocol::Flags::(ready as published)",
             ),
-            (
-                "std/macro.ril",
-                "pub quote fn each(value: int) -> int { value }",
-            ),
+            ("std/macro.ril", macros),
         ])?;
         assert!(diagnostics.is_empty(), "{diagnostics:?}");
         assert_eq!(

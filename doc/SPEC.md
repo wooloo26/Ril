@@ -489,7 +489,25 @@ A fixed-width layout implementation can supply a module-level `meta fn` from `Bi
 
 An adaptive planner can return `BitLayout::Computation` and use `BitLayout::ComputedOutput<{ compute(site.view) }>`. Its Ril implementation selects a fixed layout or an unbounded integer expression. The prelude imports `bits` from `std/bit_layout`. Qualified calls, aliases and function-body expansions use the same declaration. Local macro declarations can shadow the prelude.
 
-`BitLayout::Token::Inputs(first, end)` describes adjacent strict inputs in source order. Three or more consecutive inputs separated by the same word form `BitLayout::Token::SeparatedInputs(word, first, end)`. Both ranges are half-open. A planner can recover the individual tokens, including every separator, with `BitLayout::individual_inputs`. The `ReduceInputs` constructor accepts an associative bit operation and a half-open slot range containing at least two inputs. The host checks the indices and charges every operand and operator to the static budget before building a balanced tree.
+`Macro::Token` describes a bound input, word, number, parenthesized group or bracketed group. `BitLayout::View.nodes` is an ordinary `[]Macro::Token`. Every input and separator occupies its own position. A nested group occupies one position. Indexing, slicing, pattern matching, iteration and equality observe the same sequence as an array literal.
+
+`Macro::input_run(nodes)` inspects the whole supplied array or slice at the current group level. It returns `Some(Macro::InputRun.{ first, end, separator })` for at least two consecutive nonnegative input indices in increasing order, with either no intervening tokens (`None`) or exactly the same word between each pair (`Some(word)`). The half-open range `first..end` uses the original input indices. All other sequences return `None`. This query describes syntax and grants no access to input values.
+
+```ril
+use std/macro
+use std/macro::Token
+
+meta {
+    let nodes = [Token::Input(3), Token::Word("plus"), Token::Input(4)]
+    Meta::assert(len(nodes) == 3)
+    Meta::assert(Macro::input_run(nodes) == Some(Macro::InputRun.{
+        first: 3, end: 5, separator: Some("plus"),
+    }))
+    Meta::assert(Macro::input_run(nodes[1..]) == None)
+}
+```
+
+The `ReduceInputs` constructor accepts an associative bit operation and a half-open slot range containing at least two inputs. The host checks the indices and charges every operand and operator to the static budget before building a balanced tree.
 
 `macro(Macro::binary(Macro::BitAnd, left, right))` applies a checked primitive directly. Both operands are ordinary strict expressions and all integer and shift constraints apply. The standard library itself uses `bits` for integer operations.
 

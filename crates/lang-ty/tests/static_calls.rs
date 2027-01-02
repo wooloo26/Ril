@@ -76,17 +76,21 @@ meta fn head(values: []int) -> int where NonEmpty<values> { values[0] }
     for (name, arguments, expected) in [
         (
             "choose",
-            vec![Value::Array(vec![]), integer(42)],
+            vec![Value::Array(vec![].into()), integer(42)],
             integer(42),
         ),
         (
             "choose",
-            vec![Value::Array(vec![entry.clone()]), entry.clone()],
+            vec![Value::Array(vec![entry.clone()].into()), entry.clone()],
             entry.clone(),
         ),
         ("row", vec![entry.clone()], entry),
         ("positive", vec![integer(1)], integer(1)),
-        ("head", vec![Value::Array(vec![integer(9)])], integer(9)),
+        (
+            "head",
+            vec![Value::Array(vec![integer(9)].into())],
+            integer(9),
+        ),
     ] {
         let before = fuel;
         let actual = program
@@ -98,11 +102,11 @@ meta fn head(values: []int) -> int where NonEmpty<values> { values[0] }
     for (name, arguments, code) in [
         (
             "choose",
-            vec![Value::Array(vec![integer(1)]), Value::Bool(false)],
+            vec![Value::Array(vec![integer(1)].into()), Value::Bool(false)],
             Code::E0301,
         ),
         ("positive", vec![integer(0)], Code::E0364),
-        ("head", vec![Value::Array(vec![])], Code::E0364),
+        ("head", vec![Value::Array(vec![].into())], Code::E0364),
     ] {
         let before = fuel;
         let Err(errors) =
@@ -143,7 +147,7 @@ fn bit_layout_runs_from_bound_data_and_reports_errors_at_the_caller() -> Result<
     let program = check("use std/bit_layout\npub meta fn plan(value: int) -> int { value }\n")?;
     let layout = function(&program, "std/bit_layout", "plan")?;
     let local = function(&program, "pkg/caller", "plan")?;
-    let view = |nodes| {
+    let view = |nodes: Vec<Value>| {
         let slot = Value::Record(
             [
                 ("name".into(), tag("None", vec![])),
@@ -154,8 +158,8 @@ fn bit_layout_runs_from_bound_data_and_reports_errors_at_the_caller() -> Result<
         );
         Value::Record(
             [
-                ("inputs".into(), Value::Array(vec![slot])),
-                ("nodes".into(), Value::Array(nodes)),
+                ("inputs".into(), Value::Array(vec![slot].into())),
+                ("nodes".into(), Value::Array(nodes.into())),
             ]
             .into(),
         )
@@ -170,9 +174,9 @@ fn bit_layout_runs_from_bound_data_and_reports_errors_at_the_caller() -> Result<
             [
                 (
                     "roots".into(),
-                    Value::Array(vec![tag("Input", vec![integer(0), integer(8)])])
+                    Value::Array(vec![tag("Input", vec![integer(0), integer(8)])].into())
                 ),
-                ("limits".into(), Value::Array(vec![integer(256)])),
+                ("limits".into(), Value::Array(vec![integer(256)].into())),
             ]
             .into()
         )

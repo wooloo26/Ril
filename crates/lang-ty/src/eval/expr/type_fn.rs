@@ -158,12 +158,12 @@ impl Checker<'_> {
             let [Value::Array(items), predicate] = values.as_slice() else {
                 return Err(nonstatic(span));
             };
-            for item in items {
+            for item in items.iter() {
                 fuel.step(span)?;
                 match self.apply_static_type_fn_value(
                     env,
                     predicate,
-                    std::slice::from_ref(item),
+                    std::slice::from_ref(item.as_ref()),
                     span,
                     fuel,
                 )? {

@@ -328,15 +328,15 @@ fn target_skip_reason(
             continue;
         };
         let items = match val {
-            Value::Array(items) => items.as_slice(),
+            Value::Array(items) => items,
             Value::Tag(_, inner) => match inner.first() {
-                Some(Value::Array(items)) => items.as_slice(),
+                Some(Value::Array(items)) => items,
                 _ => continue,
             },
             _ => continue,
         };
         let matched = items.iter().any(
-            |item| matches!(item, Value::Str(pat) if typed.hir.target.matches_target_pattern(pat)),
+            |item| matches!(item.as_ref(), Value::Str(pat) if typed.hir.target.matches_target_pattern(pat)),
         );
         if !matched {
             return Some(format!("unavailable on target '{}'", typed.hir.target));

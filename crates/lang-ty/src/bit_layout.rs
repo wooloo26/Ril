@@ -23,20 +23,9 @@ use lang_syntax::{
 use num_bigint::{BigInt, Sign};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub enum Token {
-    Word(String),
-    Number(BigInt),
-    Input(usize),
-    Inputs(usize, usize),
-    SeparatedInputs(String, usize, usize),
-    Parentheses(Vec<Token>),
-    Brackets(Vec<Token>),
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct View {
     pub inputs: Vec<Input>,
-    pub nodes: Vec<Token>,
+    pub nodes: crate::StaticArray,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -239,7 +228,7 @@ impl View {
         Value::Record(
             [
                 ("inputs".into(), Value::Array(inputs)),
-                ("nodes".into(), token_values(&self.nodes)),
+                ("nodes".into(), Value::Array(self.nodes.clone())),
             ]
             .into(),
         )
@@ -266,112 +255,42 @@ fn convert_tokens(
     nodes: &[TokenTree],
     inputs: &[Input],
     next: &mut usize,
-) -> Result<Vec<Token>, Diagnostic> {
-    let mut converted = Vec::with_capacity(nodes.len());
+) -> Result<crate::StaticArray, Diagnostic> {
+    let mut converted = crate::macro_tokens::Builder::default();
     for node in nodes {
         let span = node.span();
         let invalid = || Diagnostic::error(Code::E0120, span, "expected a bit layout token");
         if span.file != source.id() || source.text().get(span.start..span.end).is_none() {
             return Err(invalid());
         }
-        let value = match node {
+        match node {
             TokenTree::Token(token) => match token.kind {
                 Kind::Newline => continue,
-                Kind::Int => Token::Number(number(source, *token)?),
+                Kind::Int => converted.number(number(source, *token)?),
                 Kind::Ident(_)
                 | Kind::Primitive(_)
                 | Kind::Pipe
                 | Kind::Arrow
                 | Kind::DotDot
-                | Kind::Colon => Token::Word(token.text(source).to_owned()),
+                | Kind::Colon => converted.word(token.text(source)),
                 _ => return Err(invalid()),
             },
             TokenTree::Group(group) => match group.open.kind {
                 Kind::LParen => {
-                    Token::Parentheses(convert_tokens(source, &group.content, inputs, next)?)
+                    converted.parentheses(convert_tokens(source, &group.content, inputs, next)?);
                 }
                 Kind::LBracket => {
-                    Token::Brackets(convert_tokens(source, &group.content, inputs, next)?)
+                    converted.brackets(convert_tokens(source, &group.content, inputs, next)?);
                 }
                 Kind::LBrace => {
                     let (index, _) = strict_input(source, group, inputs, next)?;
-                    Token::Input(index)
+                    converted.input(index);
                 }
                 _ => return Err(invalid()),
             },
         };
-        match value {
-            Token::Input(index) => push_input(&mut converted, index),
-            token => converted.push(token),
-        }
     }
-    Ok(converted)
-}
-
-// Compress only runs of consecutive strict slots. The separator is opaque
-// data, so custom planners can recover the exact sequence of words and inputs.
-fn push_input(tokens: &mut Vec<Token>, index: usize) {
-    match tokens.as_mut_slice() {
-        [.., Token::Inputs(_, end)] if *end == index => *end += 1,
-        [.., Token::Input(first)] if *first + 1 == index => {
-            tokens.pop();
-            tokens.push(Token::Inputs(index - 1, index + 1));
-        }
-        [
-            ..,
-            Token::SeparatedInputs(word, _, end),
-            Token::Word(separator),
-        ] if word == separator && *end == index => {
-            *end += 1;
-            tokens.pop();
-        }
-        [
-            ..,
-            Token::Input(first),
-            Token::Word(word),
-            Token::Input(second),
-            Token::Word(separator),
-        ] if word == separator && *first + 1 == *second && *second + 1 == index => {
-            let run = Token::SeparatedInputs(std::mem::take(word), *first, index + 1);
-            tokens.truncate(tokens.len() - 4);
-            tokens.push(run);
-        }
-        _ => tokens.push(Token::Input(index)),
-    }
-}
-
-fn token_values(tokens: &[Token]) -> Value {
-    Value::Array(
-        tokens
-            .iter()
-            .map(|token| {
-                let (tag, payload) = match token {
-                    Token::Word(text) => ("Word", Value::Str(text.clone())),
-                    Token::Number(number) => ("Number", Value::Int(number.clone())),
-                    Token::Input(index) => ("Input", Value::Int((*index).into())),
-                    Token::Inputs(first, end) => {
-                        return Value::Tag(
-                            "Inputs".into(),
-                            vec![Value::Int((*first).into()), Value::Int((*end).into())],
-                        );
-                    }
-                    Token::SeparatedInputs(word, first, end) => {
-                        return Value::Tag(
-                            "SeparatedInputs".into(),
-                            vec![
-                                Value::Str(word.clone()),
-                                Value::Int((*first).into()),
-                                Value::Int((*end).into()),
-                            ],
-                        );
-                    }
-                    Token::Parentheses(nodes) => ("Parentheses", token_values(nodes)),
-                    Token::Brackets(nodes) => ("Brackets", token_values(nodes)),
-                };
-                Value::Tag(tag.into(), vec![payload])
-            })
-            .collect(),
-    )
+    Ok(converted.finish())
 }
 
 impl Expression {

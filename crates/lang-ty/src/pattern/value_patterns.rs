@@ -132,10 +132,7 @@ impl Checker<'_> {
                 let Some(end) = values.len().checked_sub(after.len()) else {
                     return Ok(false);
                 };
-                let Some(middle) = values.get(before.len()..end) else {
-                    return Ok(false);
-                };
-                if rest.is_none() && !middle.is_empty() {
+                if end < before.len() || (rest.is_none() && end != before.len()) {
                     return Ok(false);
                 }
                 for (id, index) in before
@@ -148,18 +145,15 @@ impl Checker<'_> {
                     let Some(value) = values.get(index) else {
                         return Ok(false);
                     };
-                    if !self.value_pattern_at(env, id, value, bindings, child.as_deref())? {
+                    if !self.value_pattern_at(env, id, &value, bindings, child.as_deref())? {
                         return Ok(false);
                     }
                 }
                 if let Some(id) = rest {
-                    return self.value_pattern_at(
-                        env,
-                        id,
-                        &Value::Array(middle.to_vec()),
-                        bindings,
-                        None,
-                    );
+                    let Some(middle) = values.slice(before.len()..end) else {
+                        return Ok(false);
+                    };
+                    return self.value_pattern_at(env, id, &Value::Array(middle), bindings, None);
                 }
                 Ok(true)
             }

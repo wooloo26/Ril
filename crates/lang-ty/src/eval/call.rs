@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use lang_hir::{DefinitionId, DefinitionKind, PrimitivePhase};
+use lang_hir::{DefinitionId, DefinitionKind, Intrinsic, PrimitivePhase};
 use lang_source::{diag::Code, span::Span};
 use lang_syntax::syntax::{self, Argument, Expr, ExprId, StmtKind};
 
@@ -36,6 +36,29 @@ fn ty_needs_reeval(ty: &Ty) -> bool {
 }
 
 impl Checker<'_> {
+    // Direct calls and static callbacks share the enclosing evaluation budget.
+    fn eval_static_intrinsic(
+        &mut self,
+        env: &Env,
+        intrinsic: Intrinsic,
+        args: Vec<Value>,
+        span: Span,
+        fuel: &mut Budget,
+    ) -> Eval {
+        if let Some(result) = eval_text(intrinsic, &args, span) {
+            return result;
+        }
+        match intrinsic {
+            Intrinsic::MacroInputRun => {
+                let [Value::Array(nodes)] = args.as_slice() else {
+                    return Err(nonstatic(span));
+                };
+                crate::macro_tokens::input_run(nodes, fuel, span)
+            }
+            _ => self.eval_primitive(env, intrinsic, args, span),
+        }
+    }
+
     fn order_primitive_args(
         &self,
         id: DefinitionId,
@@ -208,7 +231,6 @@ impl Checker<'_> {
                     "runtime primitive in static evaluation",
                 )),
                 DefinitionKind::Primitive(_) => {
-                    use lang_hir::Intrinsic;
                     match self.hir.intrinsic(id) {
                         Some(intrinsic @ (Intrinsic::MetaEmbedStr | Intrinsic::MetaEmbedBytes)) => {
                             let [path_arg] = args else {
@@ -241,7 +263,7 @@ impl Checker<'_> {
                             let Value::Array(items) = place.slot(slots, false)? else {
                                 return Err(defect(span, "static Array::push requires an array"));
                             };
-                            items.push(item);
+                            items.make_mut().push(item);
                             Ok(Value::Unit)
                         }
                         Some(Intrinsic::BytesCopySlice) => {
@@ -298,8 +320,9 @@ impl Checker<'_> {
                                     sub.to_vec()
                                 }
                                 Value::Array(items) => {
+                                    let values = items.as_values();
                                     let Some(sub) =
-                                        soff.checked_add(cnt).and_then(|e| items.get(soff..e))
+                                        soff.checked_add(cnt).and_then(|e| values.get(soff..e))
                                     else {
                                         return Err(defect(
                                             span,
@@ -336,7 +359,7 @@ impl Checker<'_> {
                             };
                             let Some(dst_sub) = doff
                                 .checked_add(cnt)
-                                .and_then(|e| dst_items.get_mut(doff..e))
+                                .and_then(|e| dst_items.make_mut().get_mut(doff..e))
                             else {
                                 return Err(defect(
                                     span,
@@ -393,8 +416,9 @@ impl Checker<'_> {
                                     sub.to_vec()
                                 }
                                 Value::Array(items) => {
+                                    let values = items.as_values();
                                     let Some(sub) =
-                                        off.checked_add(cnt).and_then(|e| items.get(off..e))
+                                        off.checked_add(cnt).and_then(|e| values.get(off..e))
                                     else {
                                         return Err(defect(
                                             span,
@@ -429,7 +453,7 @@ impl Checker<'_> {
                                     "static Bytes::extend_slice requires mutable U8 array",
                                 ));
                             };
-                            dst_items.extend(
+                            dst_items.make_mut().extend(
                                 src_bytes
                                     .into_iter()
                                     .map(|b| Value::Int(num_bigint::BigInt::from(b))),
@@ -452,7 +476,7 @@ impl Checker<'_> {
                                     "static Bytes::extend_str requires mutable U8 array",
                                 ));
                             };
-                            dst_items.extend(
+                            dst_items.make_mut().extend(
                                 s.as_bytes()
                                     .iter()
                                     .map(|&b| Value::Int(num_bigint::BigInt::from(b))),
@@ -469,6 +493,7 @@ impl Checker<'_> {
                                 return Err(defect(span, "static Array::pop requires an array"));
                             };
                             Ok(items
+                                .make_mut()
                                 .pop()
                                 .map_or_else(none, |item| Value::Tag("Some".into(), vec![item])))
                         }
@@ -493,7 +518,7 @@ impl Checker<'_> {
                                 ));
                             };
                             if let Some(limit) = num_traits::ToPrimitive::to_usize(&new_len) {
-                                items.truncate(limit);
+                                items.make_mut().truncate(limit);
                             }
                             Ok(Value::Unit)
                         }
@@ -521,7 +546,7 @@ impl Checker<'_> {
                                 return Err(defect(span, "static Array::swap index out of bounds"));
                             };
                             if i < items.len() && j < items.len() {
-                                items.swap(i, j);
+                                items.make_mut().swap(i, j);
                                 Ok(Value::Unit)
                             } else {
                                 Err(defect(span, "static Array::swap index out of bounds"))
@@ -539,7 +564,7 @@ impl Checker<'_> {
                                     "static Array::reverse requires an array",
                                 ));
                             };
-                            items.reverse();
+                            items.make_mut().reverse();
                             Ok(Value::Unit)
                         }
                         Some(Intrinsic::ArraySort) => {
@@ -551,7 +576,7 @@ impl Checker<'_> {
                             let Value::Array(items) = place.slot(slots, false)? else {
                                 return Err(defect(span, "static Array::sort requires an array"));
                             };
-                            items.sort_by(|a, b| match (a, b) {
+                            items.make_mut().sort_by(|a, b| match (a, b) {
                                 (Value::Int(x), Value::Int(y)) => x.cmp(y),
                                 (Value::F32(xb), Value::F32(yb)) => {
                                     let (x, y) = (f32::from_bits(*xb), f32::from_bits(*yb));
@@ -706,9 +731,6 @@ impl Checker<'_> {
                                 self.eval_args(env, slots, args, fuel)?
                             };
                             let ordered = self.order_primitive_args(id, raw_args, span)?;
-                            if let Some(result) = eval_text(intrinsic, &ordered, span) {
-                                return result;
-                            }
                             match intrinsic {
                                 Intrinsic::ReflectAttrs
                                 | Intrinsic::ReflectOps
@@ -718,7 +740,9 @@ impl Checker<'_> {
                                 Intrinsic::ReflectDefaultValue => {
                                     self.eval_default_value(env, &ordered, span, fuel)
                                 }
-                                _ => self.eval_primitive(env, intrinsic, ordered, span),
+                                _ => {
+                                    self.eval_static_intrinsic(env, intrinsic, ordered, span, fuel)
+                                }
                             }
                         }
                         None => Err(nonstatic(span)),
@@ -1296,6 +1320,9 @@ impl Checker<'_> {
                 let id = self
                     .resolve(path.span)
                     .unwrap_or_else(|| lang_source::ice!("resolved static callable disappeared"));
+                if let Some(intrinsic) = self.hir.intrinsic(id) {
+                    return self.eval_static_intrinsic(env, intrinsic, input, span, fuel);
+                }
                 self.eval_function(
                     env,
                     id,
@@ -1330,10 +1357,7 @@ impl Checker<'_> {
                 generics,
             } => {
                 if let Some(intrinsic) = self.hir.intrinsic(id) {
-                    if let Some(result) = eval_text(intrinsic, &input, span) {
-                        return result;
-                    }
-                    return self.eval_primitive(env, intrinsic, input, span);
+                    return self.eval_static_intrinsic(env, intrinsic, input, span, fuel);
                 }
                 self.eval_function(
                     env,

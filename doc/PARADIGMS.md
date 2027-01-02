@@ -113,6 +113,8 @@ let _: Event = Event::Running
 
 The last expression can also be a fragment. In `macro { let part = quote(20 + 1); quote { quote[part] * 2 } }`, only the final expression supplies code to the caller.
 
+A planner receives bound inputs and separating words in source order. In `{x} plus {y} plus {z}`, the three inputs and two words take five positions in `view.nodes`. Use ordinary array operations to parse them. For a complete sequence of consecutive inputs, `Macro::input_run(view.nodes)` returns the slot range and optional separator. The planner decides what `plus` means.
+
 ### Bit layouts and integer operations
 
 Read a layout from high to low. The first example takes three bytes and produces four six-bit values, as used by Base64. The second example uses `int:` to select arbitrary precision, so the right shift preserves the sign.
